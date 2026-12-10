@@ -1,2 +1,3 @@
 # Name=reason for an intentional platform-specific configuration declaration.
-# Keep empty until every difference is inspected and justified.
+# List only verified platform-specific text/OS differences; semantic mismatches are not allowed.
+GfxBackend=Android's help text documents Vulkan as an option; CFG name, default, storage length and flags match desktop.

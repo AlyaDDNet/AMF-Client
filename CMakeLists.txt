@@ -2613,7 +2613,9 @@ set_src(TCLIENT_EXTERNAL GLOB src/engine/external
 # support scoped to this translation unit on Android; the rest of the native
 # client remains compiled with its normal no-exceptions settings.
 if(TARGET_OS STREQUAL "android" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  set_source_files_properties(src/engine/external/regex.cpp PROPERTIES COMPILE_OPTIONS "-fexceptions")
+  # Its precompiled header is built without exceptions, so this translation
+  # unit must be compiled without that PCH when enabling exception handling.
+  set_source_files_properties(src/engine/external/regex.cpp PROPERTIES COMPILE_OPTIONS "-fexceptions" SKIP_PRECOMPILE_HEADERS ON)
 endif()
 
 set_src(ENGINE_GFX GLOB src/engine/gfx
