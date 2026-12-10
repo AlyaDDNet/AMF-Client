@@ -1,0 +1,12 @@
+AMF thunder audio asset
+
+Filename: data/audio/amf_thunder.wv
+Original source: Slap Alert, “Thunder” (6-second mono thunderclap and rumble)
+Source page: https://slapalert.com/sounds/thunder
+Original download: https://slapalert.com/assets/sounds/thunder.de4ea892.wav
+License: CC0 1.0 Universal (public domain dedication), as stated by the source page.
+Credit is not required; Slap Alert is recorded here for provenance.
+
+The source WAV was converted losslessly to WavPack for the DDNet data pipeline; no audio edits were made.
+Original WAV SHA-256: DE4EA892514510D19E003DD07448E7D7B99A8FE23BEF4F6981DEDB5967070193
+WavPack SHA-256: E2FABD2488C86D2CDD9724A6DDAD6199FB633F35B7FF87B898DE50EB1C250913

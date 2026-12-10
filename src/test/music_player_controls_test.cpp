@@ -1,0 +1,720 @@
+#include <array>
+#include <cmath>
+#include <utility>
+#include <vector>
+#include <game/client/components/tclient/music_player/music_player_controls.h>
+#include <game/client/components/tclient/music_player/music_player_lyrics.h>
+#include <game/client/components/tclient/music_player/music_player_lyrics_search.h>
+#include <game/client/components/tclient/music_player/music_player_layout_policy.h>
+
+#include <gtest/gtest.h>
+
+using namespace AmfMusicPlayerControls;
+
+TEST(MusicPlayerLyricsClock, DistinguishesPausedTimelineDriftFromPausedSeek)
+{
+	EXPECT_TRUE(AmfMusicLyricsClockPolicy::SnapshotAdvancedDuringPause(53000, 50000, 0, 3000));
+	EXPECT_TRUE(AmfMusicLyricsClockPolicy::SnapshotAdvancedDuringPause(53150, 50000, 0, 3000));
+	EXPECT_FALSE(AmfMusicLyricsClockPolicy::SnapshotAdvancedDuringPause(50000, 50000, 0, 3000));
+	EXPECT_FALSE(AmfMusicLyricsClockPolicy::SnapshotAdvancedDuringPause(70000, 50000, 0, 3000));
+	EXPECT_FALSE(AmfMusicLyricsClockPolicy::SnapshotAdvancedDuringPause(50010, 50000, 0, 0));
+	EXPECT_TRUE(AmfMusicLyricsClockPolicy::SnapshotMatchesPausedPosition(53000, 50000, 3000));
+	EXPECT_FALSE(AmfMusicLyricsClockPolicy::SnapshotMatchesPausedPosition(62000, 50000, 3000));
+}
+
+TEST(MusicPlayerControls, SoundCloudSeekRejectsOtherTracksAndInvalidBounds)
+{
+	const SSeekContext Context{"SoundcloudLtd.SoundCloud-MusicAudio_2xc63xn306dnw!App", "Song", "Artist", 120000};
+	EXPECT_TRUE(SoundCloudSeekContextMatches(Context, Context.m_SourceAppId, "Song", "Artist", 60000));
+	EXPECT_FALSE(SoundCloudSeekContextMatches(Context, Context.m_SourceAppId, "Other song", "Artist", 60000));
+	EXPECT_FALSE(SoundCloudSeekContextMatches(Context, Context.m_SourceAppId, "Song", "Other artist", 60000));
+	EXPECT_FALSE(SoundCloudSeekContextMatches(Context, "Spotify", "Song", "Artist", 60000));
+	EXPECT_FALSE(SoundCloudSeekContextMatches(Context, Context.m_SourceAppId, "Song", "Artist", 120001));
+	EXPECT_FALSE(SoundCloudSeekContextMatches(Context, Context.m_SourceAppId, "Song", "Artist", -1));
+}
+
+TEST(MusicPlayerControls, SoundCloudMissingTimelineDoesNotInventPosition)
+{
+	const std::string Source = "SoundcloudLtd.SoundCloud-MusicAudio_2xc63xn306dnw!App";
+	EXPECT_FALSE(HasSoundCloudPosition(Source, 0, 0, 0, 0));
+	EXPECT_TRUE(HasSoundCloudPosition(Source, 0, 120000, 0, 0));
+	EXPECT_TRUE(HasSoundCloudPosition(Source, 0, 0, 90000, 0));
+	EXPECT_TRUE(HasSoundCloudPosition(Source, 0, 0, 0, 100));
+	EXPECT_TRUE(HasSoundCloudPosition("Spotify", 0, 0, 0, 0));
+}
+
+TEST(MusicPlayerControls, SoundCloudFallbackTimelineUsesOnlyValidProviderBounds)
+{
+	const std::string Source = "SoundcloudLtd.SoundCloud-MusicAudio_2xc63xn306dnw!App";
+	EXPECT_TRUE(IsValidSoundCloudFallbackTimeline(Source, 90000, 200000));
+	EXPECT_FALSE(IsValidSoundCloudFallbackTimeline(Source, 200001, 200000));
+	EXPECT_FALSE(IsValidSoundCloudFallbackTimeline(Source, -1, 200000));
+	EXPECT_FALSE(IsValidSoundCloudFallbackTimeline(Source, 90000, 0));
+	EXPECT_FALSE(IsValidSoundCloudFallbackTimeline("Spotify", 90000, 200000));
+
+	const auto Range = BuildSoundCloudFallbackRange(Source, 90000, 200000, true);
+	ASSERT_TRUE(Range.has_value());
+	EXPECT_EQ(Range->m_StartMs, 0);
+	EXPECT_EQ(Range->m_EndMs, 200000);
+	EXPECT_TRUE(IsSeekable(*Range));
+	EXPECT_EQ(ToAbsoluteSeekPosition(*Range, 90000), 90000);
+	EXPECT_EQ(ToAbsoluteSeekPosition(*Range, 200000), 200000);
+	const auto DisplayOnlyRange = BuildSoundCloudFallbackRange(Source, 90000, 200000, false);
+	ASSERT_TRUE(DisplayOnlyRange.has_value());
+	EXPECT_FALSE(IsSeekable(*DisplayOnlyRange));
+	EXPECT_FALSE(BuildSoundCloudFallbackRange("Spotify", 90000, 200000, true).has_value());
+}
+
+TEST(MusicPlayerControls, SoundCloudFallbackSeekRejectsStaleRequestSessionAndTrack)
+{
+	SSeekContext Context{"SoundcloudLtd.SoundCloud-MusicAudio_2xc63xn306dnw!App", "Song", "Artist", 200000};
+	Context.m_FallbackRequestId = 42;
+	Context.m_FallbackSessionIdentity = 1234;
+	Context.m_FallbackTrackIdentity = "soundcloud|Song|Artist|Album";
+	const auto Matches = [&](uint64_t RequestId, uintptr_t SessionIdentity, std::string_view TrackIdentity, int64_t Duration) {
+		return SoundCloudFallbackSeekContextMatchesCurrent(Context, Context.m_SourceAppId, "Song", "Artist", 90000,
+			TrackIdentity, SessionIdentity, RequestId, Duration);
+	};
+	EXPECT_TRUE(Matches(42, 1234, Context.m_FallbackTrackIdentity, 200000));
+	EXPECT_FALSE(Matches(41, 1234, Context.m_FallbackTrackIdentity, 200000));
+	EXPECT_FALSE(Matches(42, 5678, Context.m_FallbackTrackIdentity, 200000));
+	EXPECT_FALSE(Matches(42, 1234, "soundcloud|Other song|Artist|Album", 200000));
+	EXPECT_FALSE(Matches(42, 1234, Context.m_FallbackTrackIdentity, 300000));
+}
+
+TEST(MusicPlayerControls, StaleSnapshotControlsDoNotDispatchWithoutProvider)
+{
+	struct SProvider
+	{
+		int m_Calls = 0;
+	};
+	SProvider Provider;
+	auto Action = [](SProvider &pProvider) { ++pProvider.m_Calls; };
+
+	// A previously valid snapshot can still advertise controls after provider
+	// teardown. A click must not dereference a missing provider in that state.
+	EXPECT_FALSE(DispatchControlIfAvailable(static_cast<SProvider *>(nullptr), true, true, Action));
+	EXPECT_EQ(Provider.m_Calls, 0);
+	EXPECT_FALSE(DispatchControlIfAvailable(&Provider, false, true, Action));
+	EXPECT_FALSE(DispatchControlIfAvailable(&Provider, true, false, Action));
+	EXPECT_EQ(Provider.m_Calls, 0);
+	EXPECT_TRUE(DispatchControlIfAvailable(&Provider, true, true, Action));
+	EXPECT_EQ(Provider.m_Calls, 1);
+}
+
+TEST(MusicPlayerControls, SeekUsesTimelineBoundsAndClamps)
+{
+	const SSeekRange Range{5000, 65000, 5000, 65000, true};
+	EXPECT_TRUE(IsSeekable(Range));
+	EXPECT_EQ(ToAbsoluteSeekPosition(Range, 12000), 17000);
+	EXPECT_EQ(ToAbsoluteSeekPosition(Range, -1), 5000);
+	EXPECT_EQ(ToAbsoluteSeekPosition(Range, 90000), 65000);
+}
+
+TEST(MusicPlayerControls, SeekHonorsCurrentMinAndMaxSeekTime)
+{
+	const SSeekRange Range{5000, 65000, 15000, 45000, true};
+	EXPECT_TRUE(IsSeekable(Range));
+	EXPECT_EQ(ClampSeekOffset(Range, 0), 10000);
+	EXPECT_EQ(ToAbsoluteSeekPosition(Range, 0), 15000);
+	EXPECT_EQ(ToAbsoluteSeekPosition(Range, 60000), 45000);
+	EXPECT_FALSE(IsSeekable({5000, 65000, 70000, 90000, true}));
+}
+
+TEST(MusicPlayerControls, MouseTimelinePressHoldReleaseDispatchesOneSeek)
+{
+	using AmfMusicPlayerLayoutPolicy::ComputeFullSizeControlGeometry;
+	using AmfMusicPlayerLayoutPolicy::SRect;
+	struct SRecordingProvider
+	{
+		int m_SeekCalls = 0;
+		int64_t m_PositionMs = -1;
+		uint64_t m_Generation = 0;
+		void Seek(int64_t PositionMs, uint64_t Generation, const SSeekContext &)
+		{
+			++m_SeekCalls;
+			m_PositionMs = PositionMs;
+			m_Generation = Generation;
+		}
+	};
+
+	const SRect View{100.0f, 50.0f, 104.0f, 37.5f};
+	const SRect Content{View.m_X + 1.7f, View.m_Y + 1.7f, View.m_W - 3.4f, View.m_H - 3.4f};
+	const auto Geometry = ComputeFullSizeControlGeometry(View, Content, View.m_Y + 16.55f, 1.0f, 1.0f, 0.0f, 1.0f);
+	ASSERT_TRUE(Geometry.m_ControlsFit);
+	const SSeekRange Range{0, 60000, 0, 60000, true};
+	SSliderDragState State;
+	SRecordingProvider Provider;
+	auto Frame = [&](bool Down, bool PreviousDown, float X, float Y) {
+		return SSliderDragInput{
+			MouseButtonPressed(Down, PreviousDown), Down, true, true, X, Y,
+			Geometry.m_SeekBar.m_X, Geometry.m_SeekBar.m_W,
+			Geometry.m_SeekHitbox.m_X, Geometry.m_SeekHitbox.m_Y,
+			Geometry.m_SeekHitbox.m_W, Geometry.m_SeekHitbox.m_H,
+			0.25f, 47};
+	};
+
+	const float HitY = Geometry.m_SeekHitbox.m_Y + Geometry.m_SeekHitbox.m_H * 0.5f;
+	const auto Press = UpdateSliderDrag(State, Frame(true, false, Geometry.m_SeekBar.m_X + Geometry.m_SeekBar.m_W * 0.15f, HitY));
+	EXPECT_EQ(Press, ESliderDragResult::STARTED);
+	EXPECT_TRUE(State.m_Active);
+	EXPECT_NEAR(State.m_Fraction, 0.15f, 0.001f);
+	EXPECT_EQ(Provider.m_SeekCalls, 0);
+
+	const auto MoveA = UpdateSliderDrag(State, Frame(true, true, Geometry.m_SeekBar.m_X + Geometry.m_SeekBar.m_W * 0.80f, HitY));
+	EXPECT_EQ(MoveA, ESliderDragResult::DRAGGING);
+	EXPECT_NEAR(State.m_Fraction, 0.80f, 0.001f);
+	const auto MoveB = UpdateSliderDrag(State, Frame(true, true, Geometry.m_SeekBar.m_X + Geometry.m_SeekBar.m_W * 0.40f, HitY));
+	EXPECT_EQ(MoveB, ESliderDragResult::DRAGGING);
+	EXPECT_NEAR(State.m_Fraction, 0.40f, 0.001f);
+	const auto MoveC = UpdateSliderDrag(State, Frame(true, true, Geometry.m_SeekBar.m_X, HitY));
+	EXPECT_EQ(MoveC, ESliderDragResult::DRAGGING);
+	EXPECT_FLOAT_EQ(State.m_Fraction, 0.0f);
+	const auto MoveD = UpdateSliderDrag(State, Frame(true, true, Geometry.m_SeekBar.m_X + Geometry.m_SeekBar.m_W * 1.3f, HitY));
+	EXPECT_EQ(MoveD, ESliderDragResult::DRAGGING);
+	EXPECT_FLOAT_EQ(State.m_Fraction, 1.0f);
+	EXPECT_EQ(Provider.m_SeekCalls, 0);
+
+	// The captured drag still updates and clamps after the pointer leaves both
+	// the visible rail and its hitbox; it commits once on release.
+	const auto Release = UpdateSliderDrag(State, Frame(false, true, Geometry.m_SeekBar.m_X + Geometry.m_SeekBar.m_W * 1.2f, HitY + 100.0f));
+	EXPECT_EQ(Release, ESliderDragResult::RELEASED);
+	EXPECT_FALSE(State.m_Active);
+	EXPECT_FLOAT_EQ(State.m_Fraction, 1.0f);
+	const int64_t Target = ClampSeekOffset(Range, (int64_t)std::llround(Range.m_EndMs * State.m_Fraction));
+	EXPECT_TRUE(DispatchSeekIfReleased(&Provider, Release, Target, State.m_Generation));
+	const auto Idle = UpdateSliderDrag(State, Frame(false, false, Geometry.m_SeekBar.m_X, HitY));
+	EXPECT_EQ(Idle, ESliderDragResult::IDLE);
+	EXPECT_FALSE(DispatchSeekIfReleased(&Provider, Idle, Target, State.m_Generation));
+	EXPECT_EQ(Provider.m_SeekCalls, 1);
+	EXPECT_EQ(Provider.m_PositionMs, 60000);
+	EXPECT_EQ(Provider.m_Generation, 47);
+}
+
+TEST(MusicPlayerControls, VolumeDragDispatchesEveryChangedValueDuringOneHold)
+{
+	using AmfMusicPlayerLayoutPolicy::ComputeFullSizeControlGeometry;
+	using AmfMusicPlayerLayoutPolicy::SRect;
+	struct SRecordingProvider
+	{
+		std::vector<float> m_vVolumes;
+		std::vector<uint64_t> m_vGenerations;
+		void SetSourceVolume(float Volume, uint64_t Generation)
+		{
+			m_vVolumes.push_back(Volume);
+			m_vGenerations.push_back(Generation);
+		}
+	};
+
+	const SRect View{100.0f, 50.0f, 104.0f, 37.5f};
+	const SRect Content{View.m_X + 1.7f, View.m_Y + 1.7f, View.m_W - 3.4f, View.m_H - 3.4f};
+	const auto Geometry = ComputeFullSizeControlGeometry(View, Content, View.m_Y + 16.55f, 1.0f, 1.0f, 0.0f, 1.0f);
+	ASSERT_TRUE(Geometry.m_ControlsFit);
+
+	SSliderDragState State;
+	SRecordingProvider Provider;
+	int LastDispatchedPercent = -1;
+	const uint64_t Generation = 51;
+	const float HitY = Geometry.m_VolumeHitbox.m_Y + Geometry.m_VolumeHitbox.m_H * 0.5f;
+	auto Frame = [&](bool PhysicalDown, bool PreviousDown, float Fraction, bool SnapshotCanSetVolume) {
+		const bool SameDragIdentity = !State.m_Active || State.m_Generation == Generation;
+		const bool DragEnabled = CanContinueVolumeDrag(true, true, SnapshotCanSetVolume, true,
+			State.m_Active, SameDragIdentity, Geometry.m_VolumeBar.m_W);
+		// The production CUi button state can be absent/stale while the physical
+		// mouse is held. Production therefore combines raw input and UI hold state.
+		const bool UiDown = false;
+		const bool Held = MouseButtonHeld(PhysicalDown, UiDown);
+		const bool Pressed = MouseButtonPressed(UiDown, false, PhysicalDown && !PreviousDown);
+		return SSliderDragInput{
+			Pressed, Held, DragEnabled, true,
+			Geometry.m_VolumeBar.m_X + Geometry.m_VolumeBar.m_W * Fraction, HitY,
+			Geometry.m_VolumeBar.m_X, Geometry.m_VolumeBar.m_W,
+			Geometry.m_VolumeHitbox.m_X, Geometry.m_VolumeHitbox.m_Y,
+			Geometry.m_VolumeHitbox.m_W, Geometry.m_VolumeHitbox.m_H,
+			0.5f, Generation};
+	};
+	auto ProcessFrame = [&](bool Down, bool PreviousDown, float Fraction, bool SnapshotCanSetVolume) {
+		const auto Result = UpdateSliderDrag(State, Frame(Down, PreviousDown, Fraction, SnapshotCanSetVolume));
+		DispatchSourceVolumeDuringDrag(&Provider, Result, State.m_Fraction, LastDispatchedPercent, State.m_Generation);
+		return Result;
+	};
+
+	EXPECT_EQ(ProcessFrame(true, false, 0.20f, true), ESliderDragResult::STARTED);
+	EXPECT_TRUE(State.m_Active);
+	// A transient Windows volume readback failure after the first set must not
+	// break the captured pointer gesture or drop later updates.
+	EXPECT_EQ(ProcessFrame(true, true, 0.80f, false), ESliderDragResult::DRAGGING);
+	EXPECT_TRUE(State.m_Active);
+	EXPECT_EQ(ProcessFrame(true, true, 0.40f, false), ESliderDragResult::DRAGGING);
+	EXPECT_TRUE(State.m_Active);
+	EXPECT_EQ(ProcessFrame(true, true, 1.30f, false), ESliderDragResult::DRAGGING);
+	EXPECT_FLOAT_EQ(State.m_Fraction, 1.0f);
+	EXPECT_TRUE(State.m_Active);
+	EXPECT_EQ(ProcessFrame(true, true, -0.30f, false), ESliderDragResult::DRAGGING);
+	EXPECT_FLOAT_EQ(State.m_Fraction, 0.0f);
+	EXPECT_TRUE(State.m_Active);
+	EXPECT_EQ(ProcessFrame(true, true, 0.50f, false), ESliderDragResult::DRAGGING);
+	EXPECT_NEAR(State.m_Fraction, 0.50f, 0.001f);
+	EXPECT_TRUE(State.m_Active);
+	EXPECT_EQ(ProcessFrame(false, true, 0.50f, false), ESliderDragResult::RELEASED);
+	EXPECT_FALSE(State.m_Active);
+	EXPECT_EQ(LastDispatchedPercent, -1);
+	EXPECT_EQ(ProcessFrame(false, false, 0.50f, false), ESliderDragResult::IDLE);
+
+	ASSERT_EQ(Provider.m_vVolumes.size(), 6u);
+	const std::array<float, 6> aExpected{{0.20f, 0.80f, 0.40f, 1.0f, 0.0f, 0.50f}};
+	for(size_t i = 0; i < aExpected.size(); ++i)
+	{
+		EXPECT_NEAR(Provider.m_vVolumes[i], aExpected[i], 0.001f);
+		EXPECT_EQ(Provider.m_vGenerations[i], Generation);
+	}
+}
+
+TEST(MusicPlayerControls, VolumeDragEndsWhenSourceIdentityChanges)
+{
+	EXPECT_TRUE(ShouldResetVolumeDrag(true, false, true));
+	EXPECT_TRUE(ShouldResetVolumeDrag(true, true, false));
+	EXPECT_FALSE(ShouldResetVolumeDrag(true, true, true));
+	EXPECT_FALSE(CanContinueVolumeDrag(true, true, false, true, true, false, 100.0f));
+}
+
+TEST(MusicPlayerControls, SliderDragRejectsInvalidPressAndCancelsStaleGeneration)
+{
+	SSliderDragState State;
+	const SSliderDragInput Outside{true, true, true, true, 5.0f, 5.0f, 10.0f, 100.0f, 10.0f, 0.0f, 100.0f, 10.0f, 0.5f, 8};
+	EXPECT_EQ(UpdateSliderDrag(State, Outside), ESliderDragResult::IDLE);
+	EXPECT_FALSE(State.m_Active);
+
+	SSliderDragInput Inside = Outside;
+	Inside.m_CursorX = 20.0f;
+	Inside.m_CursorY = 5.0f;
+	EXPECT_EQ(UpdateSliderDrag(State, Inside), ESliderDragResult::STARTED);
+	SSliderDragInput Stale = Inside;
+	Stale.m_Pressed = false;
+	Stale.m_Generation = 9;
+	EXPECT_EQ(UpdateSliderDrag(State, Stale), ESliderDragResult::CANCELLED);
+	EXPECT_FALSE(State.m_Active);
+}
+
+TEST(MusicPlayerLayout, LyricsTimerFollowsTextColumnCenter)
+{
+	const float TabX = AmfMusicPlayerLayoutPolicy::LyricsTimerTabX(100.0f, 100.0f, 20.0f, 120.0f, 40.0f, true);
+	EXPECT_FLOAT_EQ(TabX, 130.0f);
+	EXPECT_FLOAT_EQ(TabX + 10.0f, 140.0f);
+}
+
+TEST(MusicPlayerLayout, NonLyricsFooterKeepsPanelCenter)
+{
+	const float TabX = AmfMusicPlayerLayoutPolicy::LyricsTimerTabX(100.0f, 100.0f, 20.0f, 110.0f, 10.0f, false);
+	EXPECT_FLOAT_EQ(TabX, 140.0f);
+	EXPECT_FLOAT_EQ(TabX + 10.0f, 150.0f);
+}
+
+TEST(MusicPlayerLayout, LargeArtistTextDoesNotHideTransport)
+{
+	using namespace AmfMusicPlayerLayoutPolicy;
+	const SRect View{100.0f, 50.0f, 104.0f, FullSizeExpandedHeight(1.0f)};
+	const SRect Content{101.7f, 51.7f, 100.6f, View.m_H - 3.4f};
+	const auto Geometry = ComputeFullSizeControlGeometry(View, Content, View.m_Y + 20.2f, 1.0f, 1.0f, 0.0f, 300.0f / 1440.0f);
+	EXPECT_TRUE(Geometry.m_TransportFits);
+	EXPECT_TRUE(TransportGroupVisible(1.0f, false, false, Geometry.m_TransportFits));
+	EXPECT_GT(Geometry.m_PlayPauseHitbox.m_H, 0.0f);
+}
+
+TEST(MusicPlayerLayout, LyricsTimerTabStaysInsideViewAtEdges)
+{
+	EXPECT_FLOAT_EQ(
+		AmfMusicPlayerLayoutPolicy::LyricsTimerTabX(50.0f, 100.0f, 40.0f, 145.0f, 10.0f, true),
+		110.0f);
+	EXPECT_FLOAT_EQ(
+		AmfMusicPlayerLayoutPolicy::LyricsTimerTabX(50.0f, 20.0f, 40.0f, 50.0f, 0.0f, true),
+		50.0f);
+}
+
+TEST(MusicPlayerControls, MissingDurationOrCapabilityDisablesSeek)
+{
+	EXPECT_FALSE(IsSeekable({1000, 1000, 1000, 1000, true}));
+	EXPECT_FALSE(IsSeekable({0, 10000, 0, 10000, false}));
+	EXPECT_EQ(ToAbsoluteSeekPosition({0, 10000, 0, 10000, false}, 5000), 0);
+}
+
+TEST(MusicPlayerControls, MissingTimelineMetadataDoesNotDispatchSeek)
+{
+	struct SRecordingProvider
+	{
+		int m_SeekCalls = 0;
+		void Seek(int64_t, uint64_t, const SSeekContext &) { ++m_SeekCalls; }
+	} Provider;
+	SSliderDragState State;
+	const SSliderDragInput Input{true, true, false, true, 25.0f, 5.0f, 0.0f, 100.0f, 0.0f, 0.0f, 100.0f, 10.0f, 0.0f, 12};
+	const auto Result = UpdateSliderDrag(State, Input);
+	EXPECT_EQ(Result, ESliderDragResult::IDLE);
+	EXPECT_FALSE(DispatchSeekIfReleased(&Provider, Result, 0, 12));
+	EXPECT_EQ(Provider.m_SeekCalls, 0);
+}
+
+TEST(MusicPlayerControls, TimeFormattingUsesMinutesAndHours)
+{
+	EXPECT_EQ(FormatTime(0), "00:00");
+	EXPECT_EQ(FormatTime(75400), "01:15");
+	EXPECT_EQ(FormatTime(3661000), "1:01:01");
+}
+
+TEST(MusicPlayerControls, UnavailableVolumeDoesNotRenderPlaceholderAndValuesClamp)
+{
+	EXPECT_TRUE(FormatVolumePercent(false, 0.5f).empty());
+	EXPECT_EQ(FormatVolumePercent(true, 0.537f), "54%");
+	EXPECT_EQ(FormatVolumePercent(true, 1.5f), "100%");
+	EXPECT_EQ(FormatVolumePercent(true, -0.5f), "0%");
+}
+
+TEST(MusicPlayerControls, TimelineInterpolationPausesAndClampsWithoutProviderPolling)
+{
+	EXPECT_EQ(InterpolatedPositionMs(42000, 5000, false, 180000), 42000);
+	EXPECT_EQ(InterpolatedPositionMs(42000, 5000, true, 180000), 47000);
+	EXPECT_EQ(InterpolatedPositionMs(179000, 5000, true, 180000), 180000);
+	EXPECT_EQ(InterpolatedPositionMs(0, -10, true, 0), 0);
+}
+
+TEST(MusicPlayerControls, PausePredictionFreezesTimelineAndLyricsThenRecoversIfUnconfirmed)
+{
+	SPlaybackPausePrediction Prediction;
+	BeginPlaybackPausePrediction(Prediction, 42000, 1000, 7, "soundcloud|track-a");
+
+	const auto FrozenPosition = PlaybackPausePredictionPositionMs(Prediction, 1999, 1000, 7, "soundcloud|track-a");
+	ASSERT_TRUE(FrozenPosition.has_value());
+	EXPECT_EQ(*FrozenPosition, 42000);
+	EXPECT_FALSE(PlaybackPausePredictionPositionMs(Prediction, 2000, 1000, 7, "soundcloud|track-a").has_value());
+	EXPECT_FALSE(PlaybackPausePredictionPositionMs(Prediction, 1500, 1000, 8, "soundcloud|track-a").has_value());
+	EXPECT_FALSE(PlaybackPausePredictionPositionMs(Prediction, 1500, 1000, 7, "soundcloud|track-b").has_value());
+
+	// A stale provider position after pause confirmation must not move the shared
+	// Timeline/Lyrics clock backwards; an unconfirmed command resumes locally.
+	EXPECT_EQ(PlaybackPositionOnPause(41400, *FrozenPosition, true), 42000);
+	EXPECT_TRUE(ShouldPreserveLocalPositionOnPause(true, true, true, true, true));
+	EXPECT_FALSE(ShouldPreserveLocalPositionOnPause(true, true, false, true, true));
+	EXPECT_TRUE(IsStaleResumePosition(true, true, true, true, 41400, 42000, false));
+	EXPECT_FALSE(IsStaleResumePosition(true, true, true, true, 41400, 42000, true));
+	EXPECT_FALSE(IsStaleResumePosition(true, true, false, true, 41400, 42000, false));
+	EXPECT_EQ(InterpolatedPositionMs(42000, 1400, true, 180000), 43400);
+}
+
+TEST(MusicPlayerControls, LyricsFallbackRemovesOnlyExplicitVideoLabels)
+{
+	EXPECT_EQ(AmfLyricsSearch::RemoveOfficialSuffix("Песня (Official Music Video)"), "Песня");
+	EXPECT_EQ(AmfLyricsSearch::RemoveOfficialSuffix("Song [OFFICIAL AUDIO]"), "Song");
+	EXPECT_EQ(AmfLyricsSearch::RemoveOfficialSuffix("Song (Live)"), "Song (Live)");
+	EXPECT_EQ(AmfLyricsSearch::RemoveOfficialSuffix("Song (Remix)"), "Song (Remix)");
+	EXPECT_EQ(AmfLyricsSearch::RemoveOfficialSuffix("Song (Slowed) (Official Video)"), "Song (Slowed)");
+	EXPECT_EQ(AmfLyricsSearch::RemoveOfficialSuffix("Official Video"), "Official Video");
+}
+
+TEST(MusicPlayerControls, SoundCloudSampleAgeFeedsTheSameLocalPlaybackClock)
+{
+	EXPECT_EQ(InterpolatedPositionMs(90000, 1300, true, 200000), 91300);
+	EXPECT_EQ(InterpolatedPositionMs(90000, 1300, false, 200000), 90000);
+	EXPECT_EQ(InterpolatedPositionMs(199000, 1300, true, 200000), 200000);
+}
+
+TEST(MusicPlayerControls, SoundCloudDiscontinuityDetectionIgnoresNormalTicksAndFindsBothSeekDirections)
+{
+	EXPECT_FALSE(IsSoundCloudTimelineDiscontinuity(90000, 91000, 1000, true, 200000));
+	EXPECT_FALSE(IsSoundCloudTimelineDiscontinuity(90000, 90000, 5000, false, 200000));
+	EXPECT_TRUE(IsSoundCloudTimelineDiscontinuity(90000, 88000, 1000, true, 200000));
+	EXPECT_TRUE(IsSoundCloudTimelineDiscontinuity(90000, 150000, 1000, true, 200000));
+	EXPECT_TRUE(IsSoundCloudTimelineDiscontinuity(90000, 20000, 1000, true, 200000));
+}
+
+TEST(MusicPlayerControls, SoundCloudSeekIgnoresStaleSamplesUntilLocalTargetIsConfirmed)
+{
+	EXPECT_TRUE(ShouldIgnoreSoundCloudSampleDuringSeek(true, true, false, 90000, 20000, 1800));
+	EXPECT_FALSE(ShouldIgnoreSoundCloudSampleDuringSeek(true, true, false, 21000, 20000, 1800));
+	EXPECT_FALSE(ShouldIgnoreSoundCloudSampleDuringSeek(true, true, true, 90000, 20000, 1800));
+	EXPECT_FALSE(ShouldIgnoreSoundCloudSampleDuringSeek(false, false, false, 90000, 20000, 1800));
+}
+
+TEST(MusicPlayerControls, SoundCloudIgnoresPreSeekUiAutomationReplies)
+{
+	EXPECT_FALSE(SoundCloudSampleIsAfterSeek(true, true, 12, 12));
+	EXPECT_FALSE(SoundCloudSampleIsAfterSeek(true, false, 13, 12));
+	EXPECT_TRUE(SoundCloudSampleIsAfterSeek(true, true, 13, 12));
+	EXPECT_TRUE(SoundCloudSampleIsAfterSeek(false, false, 0, 0));
+}
+
+TEST(MusicPlayerControls, SoundCloudRejectsOldPositionEvenInPostSeekSyncEpoch)
+{
+	EXPECT_TRUE(SoundCloudSampleMatchesPreSeekClock(93000, 90000, 3000, true, 240000, 1800));
+	EXPECT_TRUE(SoundCloudSampleMatchesPreSeekClock(90000, 90000, 3000, false, 240000, 1800));
+	EXPECT_FALSE(SoundCloudSampleMatchesPreSeekClock(150000, 90000, 3000, true, 240000, 1800));
+	EXPECT_TRUE(ShouldIgnoreSoundCloudSampleDuringSeek(true, true, false, 93000, 20000, 1800));
+}
+
+TEST(MusicPlayerControls, SoundCloudTimelineCorrectionMatchesSpotifyMonotonicSmoothing)
+{
+	EXPECT_EQ(SoundCloudTimelineCorrectionMs(-900), 0);
+	EXPECT_EQ(SoundCloudTimelineCorrectionMs(40), 40);
+	EXPECT_EQ(SoundCloudTimelineCorrectionMs(500), 120);
+}
+
+TEST(MusicPlayerControls, SoundCloudFallbackRefreshIdentityDoesNotResyncEveryFrame)
+{
+	EXPECT_TRUE(IsFreshTimelineSample(true, 10, 9, 0, 0));
+	EXPECT_FALSE(IsFreshTimelineSample(true, 10, 10, 0, 0));
+	EXPECT_FALSE(IsFreshTimelineSample(true, 9, 10, 0, 0));
+	EXPECT_FALSE(IsFreshTimelineSample(true, 0, 0, 0, 0));
+	EXPECT_FALSE(IsFreshTimelineSample(false, 0, 0, 100, 100));
+	EXPECT_FALSE(IsFreshTimelineSample(false, 100, 0, 100, 100));
+	EXPECT_TRUE(IsFreshTimelineSample(false, 100, 101, 102, 101));
+}
+
+TEST(MusicPlayerControls, TimelineEventsAreCoalescedWithoutPeriodicResync)
+{
+	EXPECT_TRUE(AllowTimelineEventResync(10000, 0, 1000));
+	EXPECT_FALSE(AllowTimelineEventResync(10500, 10000, 1000));
+	EXPECT_TRUE(AllowTimelineEventResync(11000, 10000, 1000));
+	EXPECT_TRUE(AllowTimelineEventResync(100, 500, 1000)); // Monotonic source reset.
+}
+
+TEST(MusicPlayerControls, VolumeMatchRequiresExactIdentity)
+{
+	const std::vector<SAudioSessionIdentity> Sessions{{"", "", "C:/Apps/Spotify/Spotify.exe"}};
+	EXPECT_EQ(FindUniqueAudioSession("SpotifyDesktop", "c:\\apps\\spotify\\spotify.exe", Sessions), 0);
+	EXPECT_FALSE(FindUniqueAudioSession("OtherApp", "C:\\Apps\\Other.exe", Sessions));
+	EXPECT_FALSE(FindUniqueAudioSession("", "C:\\Apps\\Spotify\\Spotify.exe", Sessions));
+}
+
+TEST(MusicPlayerControls, MultipleMatchingAudioSessionsAreAmbiguous)
+{
+	const std::vector<SAudioSessionIdentity> Sessions{
+		{"", "", "C:\\Browser\\browser.exe"},
+		{"", "", "c:/browser/BROWSER.exe"},
+	};
+	EXPECT_FALSE(FindUniqueAudioSession("BrowserApp", "C:\\Browser\\browser.exe", Sessions));
+}
+
+TEST(MusicPlayerControls, PackagedAppsMatchTheirExactFamily)
+{
+	const std::vector<SAudioSessionIdentity> Sessions{
+		{"SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", "SpotifyAB.SpotifyMusic_zpdnekdrzrea0", ""},
+		{"", "OtherPackage_123", ""},
+	};
+	EXPECT_EQ(FindUniqueAudioSession("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", "", Sessions), 0);
+	EXPECT_FALSE(FindUniqueAudioSession("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Other", "", {{"", "SpotifyAB.SpotifyMusic_zpdnekdrzrea0", ""}}));
+}
+
+TEST(MusicPlayerLayout, FullSizeControlsDoNotOverlapAcrossWindowShapes)
+{
+	using AmfMusicPlayerLayoutPolicy::ComputeFullSizeControlGeometry;
+	using AmfMusicPlayerLayoutPolicy::FullSizeExpandedHeight;
+	using AmfMusicPlayerLayoutPolicy::RectanglesOverlap;
+	using AmfMusicPlayerLayoutPolicy::SRect;
+	const std::array<std::pair<float, float>, 3> aResolutions{{{1920.0f, 1080.0f}, {2560.0f, 1440.0f}, {1920.0f, 1440.0f}}};
+	const std::array<float, 3> aScales{{0.85f, 1.0f, 1.2f}};
+	for(const auto &[WindowW, WindowH] : aResolutions)
+	{
+		const float CanvasH = 300.0f;
+		const float CanvasW = CanvasH * WindowW / WindowH;
+		const float WidthScale = CanvasW / 500.0f;
+		for(const float Scale : aScales)
+		{
+			const float ExpandedHeight = FullSizeExpandedHeight(Scale);
+			const float ViewW = 104.0f * Scale * WidthScale;
+			const SRect View{(CanvasW - ViewW) * 0.5f, 100.0f, ViewW, ExpandedHeight};
+			const SRect Content{View.m_X + 1.7f * Scale, View.m_Y + 1.7f * Scale, View.m_W - 3.4f * Scale, View.m_H - 3.4f * Scale};
+			const float ArtistBottom = View.m_Y + 16.55f * Scale;
+			const std::array<float, 2> aControlsYOffsets{{0.0f, 0.75f * Scale}};
+			for(const float ControlsYOffset : aControlsYOffsets)
+			{
+				SCOPED_TRACE(testing::Message() << "resolution=" << WindowW << 'x' << WindowH << " scale=" << Scale << " controls_y=" << ControlsYOffset);
+				const auto Geometry = ComputeFullSizeControlGeometry(View, Content, ArtistBottom,
+					Scale, WidthScale, ControlsYOffset, CanvasH / WindowH);
+				ASSERT_TRUE(Geometry.m_ControlsFit);
+				EXPECT_TRUE(Geometry.m_TransportFits);
+				EXPECT_TRUE(Geometry.m_SeekFits);
+				EXPECT_TRUE(Geometry.m_VolumeFits);
+				EXPECT_FALSE(RectanglesOverlap(Geometry.m_PreviousHitbox, Geometry.m_PlayPauseHitbox));
+				EXPECT_FALSE(RectanglesOverlap(Geometry.m_PlayPauseHitbox, Geometry.m_NextHitbox));
+				EXPECT_FALSE(RectanglesOverlap(Geometry.m_PreviousHitbox, Geometry.m_CurrentTime));
+				EXPECT_FALSE(RectanglesOverlap(Geometry.m_PreviousHitbox, Geometry.m_TotalTime));
+				EXPECT_FALSE(RectanglesOverlap(Geometry.m_PlayPauseHitbox, Geometry.m_CurrentTime));
+				EXPECT_FALSE(RectanglesOverlap(Geometry.m_PlayPauseHitbox, Geometry.m_TotalTime));
+				EXPECT_FALSE(RectanglesOverlap(Geometry.m_NextHitbox, Geometry.m_CurrentTime));
+				EXPECT_FALSE(RectanglesOverlap(Geometry.m_NextHitbox, Geometry.m_TotalTime));
+				EXPECT_GE(Geometry.m_PreviousHitbox.m_Y, ArtistBottom + 0.1f * Scale - 0.001f);
+				EXPECT_GE(Geometry.m_PlayPauseHitbox.m_Y, ArtistBottom + 0.1f * Scale - 0.001f);
+				EXPECT_LE(Geometry.m_PreviousHitbox.m_Y + Geometry.m_PreviousHitbox.m_H, Geometry.m_CurrentTime.m_Y - 0.1f * Scale + 0.001f);
+				EXPECT_LE(Geometry.m_PlayPauseHitbox.m_Y + Geometry.m_PlayPauseHitbox.m_H, Geometry.m_CurrentTime.m_Y - 0.1f * Scale + 0.001f);
+				EXPECT_FALSE(RectanglesOverlap(Geometry.m_SeekHitbox, Geometry.m_PreviousHitbox));
+				EXPECT_FALSE(RectanglesOverlap(Geometry.m_SeekHitbox, Geometry.m_PlayPauseHitbox));
+				EXPECT_FALSE(RectanglesOverlap(Geometry.m_SeekHitbox, Geometry.m_NextHitbox));
+				EXPECT_FALSE(RectanglesOverlap(Geometry.m_SeekHitbox, Geometry.m_CurrentTime));
+				EXPECT_FALSE(RectanglesOverlap(Geometry.m_SeekHitbox, Geometry.m_TotalTime));
+				EXPECT_FALSE(RectanglesOverlap(Geometry.m_MuteHitbox, Geometry.m_VolumeHitbox));
+				EXPECT_FALSE(RectanglesOverlap(Geometry.m_MuteHitbox, Geometry.m_PreviousHitbox));
+				EXPECT_FALSE(RectanglesOverlap(Geometry.m_MuteHitbox, Geometry.m_PlayPauseHitbox));
+				EXPECT_FALSE(RectanglesOverlap(Geometry.m_MuteHitbox, Geometry.m_NextHitbox));
+				EXPECT_FALSE(RectanglesOverlap(Geometry.m_VolumeHitbox, Geometry.m_PreviousHitbox));
+				EXPECT_FALSE(RectanglesOverlap(Geometry.m_VolumeHitbox, Geometry.m_PlayPauseHitbox));
+				EXPECT_FALSE(RectanglesOverlap(Geometry.m_VolumeHitbox, Geometry.m_NextHitbox));
+				EXPECT_FALSE(RectanglesOverlap(Geometry.m_VolumeValue, Geometry.m_VolumeHitbox));
+				EXPECT_FALSE(RectanglesOverlap(Geometry.m_VolumeValue, Geometry.m_CurrentTime));
+				EXPECT_FALSE(RectanglesOverlap(Geometry.m_VolumeValue, Geometry.m_TotalTime));
+				EXPECT_FALSE(RectanglesOverlap(Geometry.m_VolumeHitbox, Geometry.m_SeekHitbox));
+				EXPECT_GE(Geometry.m_VolumeHitbox.m_Y, ArtistBottom);
+				EXPECT_LE(Geometry.m_VolumeHitbox.m_Y + Geometry.m_VolumeHitbox.m_H, Geometry.m_CurrentTime.m_Y);
+				const float TransportCenterY = (std::min({Geometry.m_Previous.m_Y, Geometry.m_PlayPause.m_Y, Geometry.m_Next.m_Y}) +
+					std::max({Geometry.m_Previous.m_Y + Geometry.m_Previous.m_H,
+						Geometry.m_PlayPause.m_Y + Geometry.m_PlayPause.m_H,
+						Geometry.m_Next.m_Y + Geometry.m_Next.m_H})) * 0.5f;
+				EXPECT_NEAR(Geometry.m_Mute.m_Y + Geometry.m_Mute.m_H * 0.5f, TransportCenterY, 0.001f);
+				EXPECT_NEAR(Geometry.m_VolumeBar.m_Y + Geometry.m_VolumeBar.m_H * 0.5f, TransportCenterY, 0.001f);
+				EXPECT_NEAR(Geometry.m_VolumeValue.m_Y + Geometry.m_VolumeValue.m_H * 0.5f, TransportCenterY, 0.001f);
+				EXPECT_NEAR(Geometry.m_Mute.m_X - View.m_X, View.m_W * ((224.0f - 15.0f) / 310.0f), 0.001f);
+				EXPECT_NEAR(Geometry.m_Mute.m_W, View.m_W * (9.0f / 310.0f), 0.001f);
+				EXPECT_NEAR(Geometry.m_VolumeBar.m_X - View.m_X, View.m_W * ((239.0f - 15.0f) / 310.0f), 0.001f);
+				EXPECT_NEAR(Geometry.m_VolumeBar.m_W, View.m_W * (49.0f / 310.0f), 0.001f);
+				EXPECT_NEAR(Geometry.m_VolumeValue.m_X + Geometry.m_VolumeValue.m_W * 0.5f - View.m_X,
+					View.m_W * ((309.0f - 15.0f) / 310.0f), 0.001f);
+				EXPECT_NEAR(Geometry.m_VolumeValue.m_X - (Geometry.m_VolumeBar.m_X + Geometry.m_VolumeBar.m_W),
+					View.m_W * (9.0f / 310.0f), 0.001f);
+				EXPECT_NEAR(View.m_Y + View.m_H - (Geometry.m_CurrentTime.m_Y + Geometry.m_CurrentTime.m_H), 2.8f * Scale, 0.001f);
+				EXPECT_LE(Geometry.m_SeekHitbox.m_X, Geometry.m_SeekBar.m_X);
+				EXPECT_LE(Geometry.m_SeekHitbox.m_X + Geometry.m_SeekHitbox.m_W, View.m_X + View.m_W);
+				EXPECT_LE(Geometry.m_VolumeValue.m_X + Geometry.m_VolumeValue.m_W, View.m_X + View.m_W);
+				EXPECT_GE(Geometry.m_VolumeValue.m_X, View.m_X + View.m_W * ((309.0f - 15.0f - 12.0f) / 310.0f) - 0.001f);
+				EXPECT_LE(Geometry.m_VolumeValue.m_X + Geometry.m_VolumeValue.m_W,
+					View.m_X + View.m_W - View.m_W * (4.0f / 310.0f) + 0.001f);
+				EXPECT_NEAR(Geometry.m_SeekBar.m_X - View.m_X, View.m_W * (15.0f / 310.0f), 0.001f);
+				EXPECT_NEAR(View.m_X + View.m_W - (Geometry.m_SeekBar.m_X + Geometry.m_SeekBar.m_W), View.m_W * (15.0f / 310.0f), 0.001f);
+				EXPECT_GE(Geometry.m_SeekBar.m_W, View.m_W * 0.9f);
+				EXPECT_NEAR(Geometry.m_SeekBar.m_X + Geometry.m_SeekBar.m_W * 0.5f - View.m_X,
+					View.m_W * (155.0f / 310.0f), 0.001f);
+				EXPECT_NEAR(Geometry.m_SeekBar.m_Y - View.m_Y, View.m_H * (72.5f / 97.0f), 0.001f);
+				const float SeekToTimeGap = Geometry.m_CurrentTime.m_Y - (Geometry.m_SeekBar.m_Y + Geometry.m_SeekBar.m_H);
+				EXPECT_GT(SeekToTimeGap, 2.0f * Scale);
+				EXPECT_LT(SeekToTimeGap, 3.0f * Scale);
+				EXPECT_NEAR(Geometry.m_SeekBar.m_H, std::max(CanvasH / WindowH, View.m_H * (4.0f / 97.0f)), 0.001f);
+				EXPECT_NEAR(Geometry.m_VolumeBar.m_H, std::max(CanvasH / WindowH, View.m_H * (4.0f / 97.0f)), 0.001f);
+				EXPECT_GE(Geometry.m_VolumeHitbox.m_H, 4.1f * Scale - 0.001f);
+				EXPECT_NEAR(Geometry.m_VolumeValue.m_W, View.m_W * (24.0f / 310.0f), 0.001f);
+			}
+		}
+}
+
+}
+
+TEST(MusicPlayerLayout, ProductionExpandedHeightEnablesActualRenderPredicates)
+{
+	using AmfMusicPlayerLayoutPolicy::ComputeFullSizeControlGeometry;
+	using AmfMusicPlayerLayoutPolicy::FullSizeExpandedHeight;
+	using AmfMusicPlayerLayoutPolicy::FullSizeGroupVisible;
+	using AmfMusicPlayerLayoutPolicy::SRect;
+	using AmfMusicPlayerLayoutPolicy::TransportGroupVisible;
+	const float Scale = 1.0f;
+	const float CanvasH = 300.0f;
+	const float CanvasW = CanvasH * 1920.0f / 1080.0f;
+	const float WidthScale = CanvasW / 500.0f;
+	const float ViewW = 104.0f * Scale * WidthScale;
+	const SRect View{(CanvasW - ViewW) * 0.5f, 100.0f, ViewW, FullSizeExpandedHeight(Scale)};
+	const SRect Content{View.m_X + 1.7f, View.m_Y + 1.7f, View.m_W - 3.4f, View.m_H - 3.4f};
+	const auto Geometry = ComputeFullSizeControlGeometry(View, Content, View.m_Y + 16.55f, Scale, WidthScale, 0.0f, CanvasH / 1080.0f);
+	ASSERT_TRUE(Geometry.m_TransportFits);
+	ASSERT_TRUE(Geometry.m_SeekFits);
+	ASSERT_TRUE(Geometry.m_VolumeFits);
+	EXPECT_TRUE(TransportGroupVisible(1.0f, false, false, Geometry.m_TransportFits));
+	EXPECT_TRUE(FullSizeGroupVisible(1.0f, Geometry.m_SeekFits, true));
+	EXPECT_TRUE(FullSizeGroupVisible(1.0f, Geometry.m_VolumeFits, true));
+}
+
+TEST(MusicPlayerLayout, MiniHoverContainsBodyAndVisibleTimerTabOnly)
+{
+	using AmfMusicPlayerLayoutPolicy::PointInsideBodyOrFooter;
+	using AmfMusicPlayerLayoutPolicy::SRect;
+	const SRect Body{10.0f, 10.0f, 100.0f, 30.0f};
+	const SRect Footer{40.0f, 40.0f, 40.0f, 10.0f};
+	EXPECT_TRUE(PointInsideBodyOrFooter(Body, Footer, true, 11.0f, 11.0f));
+	EXPECT_TRUE(PointInsideBodyOrFooter(Body, Footer, true, 50.0f, 45.0f));
+	EXPECT_FALSE(PointInsideBodyOrFooter(Body, Footer, true, 30.0f, 45.0f));
+	EXPECT_FALSE(PointInsideBodyOrFooter(Body, Footer, true, 90.0f, 45.0f));
+	EXPECT_FALSE(PointInsideBodyOrFooter(Body, Footer, false, 50.0f, 45.0f));
+}
+
+TEST(MusicPlayerLayout, InvalidTimelineGeometryDoesNotHideOtherFullSizeGroups)
+{
+	using AmfMusicPlayerLayoutPolicy::ComputeFullSizeControlGeometry;
+	using AmfMusicPlayerLayoutPolicy::FullSizeGroupVisible;
+	using AmfMusicPlayerLayoutPolicy::FullSizeExpandedHeight;
+	using AmfMusicPlayerLayoutPolicy::SRect;
+	using AmfMusicPlayerLayoutPolicy::TransportGroupVisible;
+	const float Scale = 1.0f;
+	const SRect View{100.0f, 50.0f, 104.0f, FullSizeExpandedHeight(Scale)};
+	const SRect Content{View.m_X + 1.7f, View.m_Y + View.m_H - 0.5f, View.m_W - 3.4f, 0.1f};
+	const auto Geometry = ComputeFullSizeControlGeometry(View, Content, View.m_Y + 16.55f, Scale, 1.0f, 0.0f, 1.0f);
+	EXPECT_FALSE(Geometry.m_SeekFits);
+	EXPECT_TRUE(Geometry.m_TransportFits);
+	EXPECT_TRUE(Geometry.m_VolumeFits);
+	EXPECT_FALSE(Geometry.m_ControlsFit);
+	EXPECT_FALSE(FullSizeGroupVisible(1.0f, Geometry.m_SeekFits, true));
+	EXPECT_TRUE(FullSizeGroupVisible(1.0f, Geometry.m_VolumeFits, true));
+	EXPECT_TRUE(TransportGroupVisible(1.0f, false, false, Geometry.m_TransportFits));
+}
+
+TEST(MusicPlayerLayout, InvalidVolumeGeometryDoesNotHideTransportOrTimeline)
+{
+	using AmfMusicPlayerLayoutPolicy::ComputeFullSizeControlGeometry;
+	using AmfMusicPlayerLayoutPolicy::FullSizeGroupVisible;
+	using AmfMusicPlayerLayoutPolicy::FullSizeExpandedHeight;
+	using AmfMusicPlayerLayoutPolicy::SRect;
+	using AmfMusicPlayerLayoutPolicy::TransportGroupVisible;
+	const float Scale = 1.0f;
+	const SRect View{100.0f, 50.0f, 30.0f, FullSizeExpandedHeight(Scale)};
+	const SRect Content{View.m_X + 1.7f, View.m_Y + 1.7f, View.m_W - 3.4f, View.m_H - 3.4f};
+	const auto Geometry = ComputeFullSizeControlGeometry(View, Content, View.m_Y + 16.55f, Scale, 1.0f, 0.0f, 1.0f);
+	EXPECT_FALSE(Geometry.m_VolumeFits);
+	EXPECT_TRUE(Geometry.m_TransportFits);
+	EXPECT_TRUE(Geometry.m_SeekFits);
+	EXPECT_FALSE(Geometry.m_ControlsFit);
+	EXPECT_FALSE(FullSizeGroupVisible(1.0f, Geometry.m_VolumeFits, true));
+	EXPECT_TRUE(FullSizeGroupVisible(1.0f, Geometry.m_SeekFits, true));
+	EXPECT_TRUE(TransportGroupVisible(1.0f, false, false, Geometry.m_TransportFits));
+}
+
+TEST(MusicPlayerLayout, FullSizeControlsStayHiddenUntilExpandedGeometryFits)
+{
+	using AmfMusicPlayerLayoutPolicy::ComputeFullSizeControlGeometry;
+	using AmfMusicPlayerLayoutPolicy::SRect;
+	const SRect View{100.0f, 50.0f, 104.0f, 25.0f};
+	const SRect Content{View.m_X + 1.7f, View.m_Y + 1.7f, View.m_W - 3.4f, View.m_H - 3.4f};
+	const auto Geometry = ComputeFullSizeControlGeometry(View, Content, View.m_Y + 16.55f, 1.0f, 1.0f, 0.0f, 1.0f);
+	EXPECT_FALSE(Geometry.m_ControlsFit);
+}
+
+TEST(MusicPlayerLayout, FullSizeHeightGrowthKeepsTheLegacyTopAndExtendsDownward)
+{
+	const std::array<float, 3> aScales{{0.8f, 1.0f, 1.3f}};
+	const std::array<float, 3> aRequestedY{{100.0f, 550.0f, 590.0f}};
+	const std::array<float, 3> aExpand{{0.0f, 0.5f, 1.0f}};
+	for(const float Scale : aScales)
+	{
+		const float CompactHeight = 15.5f * Scale;
+		const float OldExpandedHeight = 31.0f * Scale;
+		const float NewExpandedHeight = 35.5f * Scale;
+		for(const float RequestedY : aRequestedY)
+		{
+			for(const float Expand : aExpand)
+			{
+				const float OldHeight = CompactHeight + (OldExpandedHeight - CompactHeight) * Expand;
+				const float NewHeight = CompactHeight + (NewExpandedHeight - CompactHeight) * Expand;
+				const float OldTop = std::clamp(RequestedY, 0.0f, std::max(0.0f, 600.0f - OldHeight));
+				const float NewTop = AmfMusicPlayerLayoutPolicy::FullSizeViewYForLegacyTop(RequestedY, 600.0f, OldHeight, NewHeight);
+				const float ExpectedTop = std::min(OldTop, std::max(0.0f, 600.0f - NewHeight));
+				EXPECT_FLOAT_EQ(NewTop, ExpectedTop);
+				EXPECT_LE(NewTop + NewHeight, 600.0f);
+				if(NewTop == OldTop)
+					EXPECT_NEAR((NewTop + NewHeight) - (OldTop + OldHeight), (NewExpandedHeight - OldExpandedHeight) * Expand, 0.001f);
+				else
+					EXPECT_NEAR(NewTop + NewHeight, 600.0f, 0.001f);
+			}
+		}
+	}
+}
