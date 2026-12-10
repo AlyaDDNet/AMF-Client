@@ -56,6 +56,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <numeric>
@@ -252,6 +253,7 @@ namespace
 	{
 		bool m_Valid = false;
 		std::string m_ServiceId;
+		std::string m_MprisTrackId;
 		std::string m_Title;
 		std::string m_Artist;
 		std::string m_Album;
@@ -688,7 +690,7 @@ namespace
 
 	static std::string BuildSnapshotTrackKey(const SNowPlayingSnapshot &Snapshot)
 	{
-		return Snapshot.m_ServiceId + "|" + Snapshot.m_Title + "|" + Snapshot.m_Artist + "|" + std::to_string(Snapshot.m_DurationMs);
+		return Snapshot.m_ServiceId + "|" + Snapshot.m_MprisTrackId + "|" + Snapshot.m_Title + "|" + Snapshot.m_Artist + "|" + std::to_string(Snapshot.m_DurationMs);
 	}
 
 #if BC_MUSICPLAYER_HAS_WINRT
@@ -750,6 +752,13 @@ namespace
 	{
 		DBusConnection *m_pConnection = nullptr;
 		std::string m_CurrentService;
+		std::string m_CapabilityService;
+		std::string m_TrackIdentity;
+		uint64_t m_TrackGeneration = 0;
+		bool m_CanControl = false;
+		bool m_CanControlKnown = false;
+		std::chrono::steady_clock::time_point m_NextCanControlCheck;
+		float m_LastNonMutedVolume = 0.0f;
 		SNowPlayingSnapshot m_LastSnapshot;
 		bool m_ShuffleForcedForCurrentService = false;
 
@@ -808,6 +817,16 @@ namespace
 			dbus_message_iter_get_basic(&ValueIter, &Value);
 			Out = Value != 0;
 			return true;
+		}
+
+		static bool VariantToDouble(DBusMessageIter VariantIter, double &Out)
+		{
+			DBusMessageIter ValueIter;
+			dbus_message_iter_recurse(&VariantIter, &ValueIter);
+			if(dbus_message_iter_get_arg_type(&ValueIter) != DBUS_TYPE_DOUBLE)
+				return false;
+			dbus_message_iter_get_basic(&ValueIter, &Out);
+			return std::isfinite(Out);
 		}
 
 		static bool VariantToInt64(DBusMessageIter VariantIter, int64_t &Out)
@@ -900,6 +919,10 @@ namespace
 					{
 						VariantToString(ValueVariantIter, Out.m_Album);
 					}
+					else if(str_comp(pKey, "mpris:trackid") == 0)
+					{
+						VariantToString(ValueVariantIter, Out.m_MprisTrackId);
+					}
 					else if(str_comp(pKey, "mpris:length") == 0)
 					{
 						int64_t DurationUs = 0;
@@ -957,6 +980,113 @@ namespace
 			return pReply;
 		}
 
+		bool SendMethodMessage(DBusMessage *pMsg) const
+		{
+			if(pMsg == nullptr || m_pConnection == nullptr)
+			{
+				if(pMsg != nullptr)
+					dbus_message_unref(pMsg);
+				return false;
+			}
+
+			DBusError Error;
+			dbus_error_init(&Error);
+			DBusMessage *pReply = dbus_connection_send_with_reply_and_block(m_pConnection, pMsg, 1000, &Error);
+			dbus_message_unref(pMsg);
+			if(dbus_error_is_set(&Error))
+			{
+				dbus_error_free(&Error);
+				if(pReply != nullptr)
+					dbus_message_unref(pReply);
+				return false;
+			}
+			if(pReply != nullptr)
+				dbus_message_unref(pReply);
+			return true;
+		}
+
+		bool ReadCanControl(const std::string &Service, bool &Out)
+		{
+			Out = false;
+			DBusMessage *pReply = CallMethod(Service.c_str(), "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "GetAll", "org.mpris.MediaPlayer2");
+			if(pReply == nullptr)
+				return false;
+
+			bool Found = false;
+			DBusMessageIter RootIter;
+			if(dbus_message_iter_init(pReply, &RootIter) && dbus_message_iter_get_arg_type(&RootIter) == DBUS_TYPE_ARRAY)
+			{
+				DBusMessageIter ArrayIter;
+				dbus_message_iter_recurse(&RootIter, &ArrayIter);
+				while(dbus_message_iter_get_arg_type(&ArrayIter) == DBUS_TYPE_DICT_ENTRY)
+				{
+					DBusMessageIter EntryIter;
+					DBusMessageIter ValueVariantIter;
+					const char *pKey = nullptr;
+					if(NextDictEntry(ArrayIter, EntryIter, pKey, ValueVariantIter) && str_comp(pKey, "CanControl") == 0)
+					{
+						Found = VariantToBool(ValueVariantIter, Out);
+						break;
+					}
+					if(!dbus_message_iter_next(&ArrayIter))
+						break;
+				}
+			}
+			dbus_message_unref(pReply);
+			return Found;
+		}
+
+		bool SetPlayerVolume(float Volume)
+		{
+			if(m_CurrentService.empty() || !EnsureConnection())
+				return false;
+			DBusMessage *pMsg = dbus_message_new_method_call(
+				m_CurrentService.c_str(), "/org/mpris/MediaPlayer2",
+				"org.freedesktop.DBus.Properties", "Set");
+			if(pMsg == nullptr)
+				return false;
+
+			const char *pInterface = "org.mpris.MediaPlayer2.Player";
+			const char *pProperty = "Volume";
+			double Value = std::clamp(static_cast<double>(Volume), 0.0, 1.0);
+			DBusMessageIter ArgsIter;
+			DBusMessageIter VariantIter;
+			dbus_message_iter_init_append(pMsg, &ArgsIter);
+			if(!dbus_message_iter_append_basic(&ArgsIter, DBUS_TYPE_STRING, &pInterface) ||
+				!dbus_message_iter_append_basic(&ArgsIter, DBUS_TYPE_STRING, &pProperty) ||
+				!dbus_message_iter_open_container(&ArgsIter, DBUS_TYPE_VARIANT, DBUS_TYPE_DOUBLE_AS_STRING, &VariantIter) ||
+				!dbus_message_iter_append_basic(&VariantIter, DBUS_TYPE_DOUBLE, &Value) ||
+				!dbus_message_iter_close_container(&ArgsIter, &VariantIter))
+			{
+				dbus_message_unref(pMsg);
+				return false;
+			}
+			return SendMethodMessage(pMsg);
+		}
+
+		bool SetPlayerPosition(int64_t PositionMs)
+		{
+			if(m_CurrentService.empty() || m_LastSnapshot.m_MprisTrackId.empty() || !EnsureConnection())
+				return false;
+			DBusMessage *pMsg = dbus_message_new_method_call(
+				m_CurrentService.c_str(), "/org/mpris/MediaPlayer2",
+				"org.mpris.MediaPlayer2.Player", "SetPosition");
+			if(pMsg == nullptr)
+				return false;
+
+			const char *pTrackId = m_LastSnapshot.m_MprisTrackId.c_str();
+			const dbus_int64_t PositionUs = static_cast<dbus_int64_t>(PositionMs * 1000);
+			if(!dbus_message_append_args(pMsg,
+				DBUS_TYPE_OBJECT_PATH, &pTrackId,
+				DBUS_TYPE_INT64, &PositionUs,
+				DBUS_TYPE_INVALID))
+			{
+				dbus_message_unref(pMsg);
+				return false;
+			}
+			return SendMethodMessage(pMsg);
+		}
+
 		std::vector<std::string> ListServices()
 		{
 			std::vector<std::string> vServices;
@@ -1010,6 +1140,10 @@ namespace
 
 			DBusMessageIter ArrayIter;
 			dbus_message_iter_recurse(&RootIter, &ArrayIter);
+			bool MprisCanSeek = false;
+			bool MprisCanPlay = false;
+			bool MprisCanPause = false;
+			bool HasPosition = false;
 			while(dbus_message_iter_get_arg_type(&ArrayIter) == DBUS_TYPE_DICT_ENTRY)
 			{
 				DBusMessageIter EntryIter;
@@ -1034,23 +1168,30 @@ namespace
 					{
 						int64_t PositionUs = 0;
 						if(VariantToInt64(ValueVariantIter, PositionUs))
+						{
+							HasPosition = true;
 							Out.m_PositionMs = std::max<int64_t>(0, PositionUs / 1000);
+						}
 					}
 					else if(str_comp(pKey, "CanGoPrevious") == 0)
 						VariantToBool(ValueVariantIter, Out.m_CanPrev);
 					else if(str_comp(pKey, "CanGoNext") == 0)
 						VariantToBool(ValueVariantIter, Out.m_CanNext);
 					else if(str_comp(pKey, "CanPlay") == 0)
-					{
-						bool CanPlay = false;
-						if(VariantToBool(ValueVariantIter, CanPlay))
-							Out.m_CanPlayPause = Out.m_CanPlayPause || CanPlay;
-					}
+						VariantToBool(ValueVariantIter, MprisCanPlay);
 					else if(str_comp(pKey, "CanPause") == 0)
+						VariantToBool(ValueVariantIter, MprisCanPause);
+					else if(str_comp(pKey, "CanSeek") == 0)
+						VariantToBool(ValueVariantIter, MprisCanSeek);
+					else if(str_comp(pKey, "Volume") == 0)
 					{
-						bool CanPause = false;
-						if(VariantToBool(ValueVariantIter, CanPause))
-							Out.m_CanPlayPause = Out.m_CanPlayPause || CanPause;
+						double Volume = 0.0;
+						if(VariantToDouble(ValueVariantIter, Volume))
+						{
+							Out.m_SourceVolume = static_cast<float>(std::clamp(Volume, 0.0, 1.0));
+							Out.m_SourceMuted = Out.m_SourceVolume <= 0.001f;
+							Out.m_CanSetVolume = true;
+						}
 					}
 					else if(str_comp(pKey, "Metadata") == 0)
 						ParseMetadata(ValueVariantIter, Out);
@@ -1061,15 +1202,21 @@ namespace
 			}
 
 			dbus_message_unref(pReply);
+			Out.m_CanPlayPause = Out.m_PlaybackState == EMusicPlaybackState::PLAYING ? MprisCanPause : MprisCanPlay;
+			Out.m_TimelineStartMs = 0;
+			Out.m_TimelineEndMs = Out.m_DurationMs;
+			Out.m_PositionMs = std::clamp(Out.m_PositionMs, int64_t{0}, Out.m_DurationMs);
+			Out.m_IsPlaybackPositionEnabled = HasPosition && Out.m_DurationMs > 0;
+			Out.m_CanSeek = MprisCanSeek && !Out.m_MprisTrackId.empty() && Out.m_IsPlaybackPositionEnabled;
 			Out.m_Valid = Out.m_PlaybackState != EMusicPlaybackState::STOPPED && (!Out.m_Title.empty() || !Out.m_Artist.empty() || !Out.m_Album.empty());
 			if(Out.m_Art.m_Key.empty() && Out.m_Art.m_Type == SMusicArt::EType::NONE)
-				Out.m_Art.m_Key = Out.m_ServiceId + "|" + Out.m_Title + "|" + Out.m_Artist;
+				Out.m_Art.m_Key = Out.m_ServiceId + "|" + Out.m_MprisTrackId + "|" + Out.m_Title + "|" + Out.m_Artist;
 			return Out.m_Valid;
 		}
 
 		void SendPlayerMethod(const char *pMethod)
 		{
-			if(m_CurrentService.empty() || !EnsureConnection())
+			if(m_CurrentService.empty() || !m_CanControlKnown || !m_CanControl || !EnsureConnection())
 				return;
 			if(DBusMessage *pReply = CallMethod(m_CurrentService.c_str(), "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", pMethod))
 				dbus_message_unref(pReply);
@@ -1077,7 +1224,7 @@ namespace
 
 		bool SetShuffle(bool Enabled)
 		{
-			if(m_CurrentService.empty() || !EnsureConnection())
+			if(m_CurrentService.empty() || !m_CanControlKnown || !m_CanControl || !EnsureConnection())
 				return false;
 
 			DBusMessage *pMsg = dbus_message_new_method_call(
@@ -1173,6 +1320,11 @@ namespace
 			if(BestScore < 0)
 			{
 				m_CurrentService.clear();
+				m_CapabilityService.clear();
+				m_TrackIdentity.clear();
+				m_CanControl = false;
+				m_CanControlKnown = false;
+				m_LastNonMutedVolume = 0.0f;
 				m_LastSnapshot = SNowPlayingSnapshot();
 				m_ShuffleForcedForCurrentService = false;
 				return false;
@@ -1180,6 +1332,42 @@ namespace
 
 			if(m_CurrentService != Out.m_ServiceId)
 				m_ShuffleForcedForCurrentService = false;
+			if(m_CapabilityService != Out.m_ServiceId)
+			{
+				m_CapabilityService = Out.m_ServiceId;
+				m_CanControl = false;
+				m_CanControlKnown = false;
+				m_NextCanControlCheck = std::chrono::steady_clock::time_point();
+				m_LastNonMutedVolume = 0.0f;
+			}
+			if(!m_CanControlKnown && std::chrono::steady_clock::now() >= m_NextCanControlCheck)
+			{
+				bool CanControl = false;
+				if(ReadCanControl(Out.m_ServiceId, CanControl))
+				{
+					m_CanControl = CanControl;
+					m_CanControlKnown = true;
+				}
+				else
+					m_NextCanControlCheck = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+			}
+			Out.m_CanPrev = Out.m_CanPrev && m_CanControlKnown && m_CanControl;
+			Out.m_CanPlayPause = Out.m_CanPlayPause && m_CanControlKnown && m_CanControl;
+			Out.m_CanNext = Out.m_CanNext && m_CanControlKnown && m_CanControl;
+			Out.m_CanSeek = Out.m_CanSeek && m_CanControlKnown && m_CanControl;
+			Out.m_CanSetVolume = Out.m_CanSetVolume && m_CanControlKnown && m_CanControl;
+			if(Out.m_CanSetVolume && !Out.m_SourceMuted)
+				m_LastNonMutedVolume = Out.m_SourceVolume;
+
+			const std::string TrackIdentity = Out.m_ServiceId + "\n" + Out.m_MprisTrackId + "\n" + Out.m_Title + "\n" + Out.m_Artist;
+			if(TrackIdentity != m_TrackIdentity)
+			{
+				m_TrackIdentity = TrackIdentity;
+				++m_TrackGeneration;
+				if(m_TrackGeneration == 0)
+					++m_TrackGeneration;
+			}
+			Out.m_Generation = m_TrackGeneration;
 			m_CurrentService = Out.m_ServiceId;
 			m_LastSnapshot = Out;
 			return true;
@@ -1187,14 +1375,55 @@ namespace
 
 		void Previous() override
 		{
+			if(!m_LastSnapshot.m_CanPrev)
+				return;
 			DisableShuffleForOrderedNavigation();
 			SendPlayerMethod("Previous");
 		}
-		void PlayPause() override { SendPlayerMethod("PlayPause"); }
+		void PlayPause() override
+		{
+			if(m_LastSnapshot.m_CanPlayPause)
+				SendPlayerMethod("PlayPause");
+		}
 		void Next() override
 		{
+			if(!m_LastSnapshot.m_CanNext)
+				return;
 			DisableShuffleForOrderedNavigation();
 			SendPlayerMethod("Next");
+		}
+		void Seek(int64_t PositionMs, uint64_t Generation, const AmfMusicPlayerControls::SSeekContext &Context) override
+		{
+			if(Generation == 0 || Generation != m_LastSnapshot.m_Generation || !m_LastSnapshot.m_CanSeek ||
+				PositionMs < 0 || PositionMs > m_LastSnapshot.m_DurationMs ||
+				PositionMs > std::numeric_limits<dbus_int64_t>::max() / 1000)
+				return;
+			if((!Context.m_Title.empty() || !Context.m_Artist.empty()) &&
+				(Context.m_Title != m_LastSnapshot.m_Title || Context.m_Artist != m_LastSnapshot.m_Artist))
+				return;
+			SetPlayerPosition(PositionMs);
+		}
+		void SetSourceVolume(float Volume, uint64_t Generation) override
+		{
+			if(Generation == 0 || Generation != m_LastSnapshot.m_Generation || !m_LastSnapshot.m_CanSetVolume)
+				return;
+			Volume = std::clamp(Volume, 0.0f, 1.0f);
+			if(Volume > 0.001f)
+				m_LastNonMutedVolume = Volume;
+			SetPlayerVolume(Volume);
+		}
+		void ToggleSourceMute(uint64_t Generation) override
+		{
+			if(Generation == 0 || Generation != m_LastSnapshot.m_Generation || !m_LastSnapshot.m_CanSetVolume)
+				return;
+			if(m_LastSnapshot.m_SourceMuted)
+			{
+				if(m_LastNonMutedVolume > 0.001f)
+					SetPlayerVolume(m_LastNonMutedVolume);
+				return;
+			}
+			m_LastNonMutedVolume = m_LastSnapshot.m_SourceVolume;
+			SetPlayerVolume(0.0f);
 		}
 	};
 #endif

@@ -1,3 +1,7 @@
 # Name=reason for an intentional platform-specific configuration declaration.
 # List only verified platform-specific text/OS differences; semantic mismatches are not allowed.
-GfxBackend=Android's help text documents Vulkan as an option; CFG name, default, storage length and flags match desktop.
+ClTouchControls=Touch controls default on for Android touch devices; desktop input defaults remain off.
+GfxBackend=Android defaults to GLES for broad device compatibility; Vulkan remains an optional backend.
+InpImeNativeUi=Windows-only native IME UI integration; Linux and Android use their platform input paths.
+SvConnLoggingServer=Unix-domain socket server endpoint; available on Linux and Android, not Windows.
+TcAllowAnyRes=Enabled by default on Unix platforms; disabled on Windows because the feature is documented as buggy there.
