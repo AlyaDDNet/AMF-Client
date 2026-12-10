@@ -2521,9 +2521,9 @@ set_src(ENGINE_SHARED GLOB_RECURSE src/engine/shared
   global_uuid_manager.cpp
   host_lookup.cpp
   host_lookup.h
+  http.h
   http_curl.cpp
   http_curl.h
-    http.h
     http_emscripten.cpp
     http_emscripten.h
   huffman.cpp

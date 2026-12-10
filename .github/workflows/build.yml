@@ -383,7 +383,7 @@ jobs:
         export ANDROID_HOME="/home/runner/Android/Sdk"
         unset ANDROID_SDK_ROOT
         export PATH=/home/runner/cmake/bin:$PATH
-        bash scripts/android/cmake_android.sh all DDNet org.ddnet.client Release build-android
+        bash scripts/android/cmake_android.sh all AMFClient org.ddnet.client Release build-android
         mkdir artifacts
         mv build-android/DDNet.apk artifacts
 
