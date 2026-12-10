@@ -127,7 +127,7 @@ jobs:
       - name: Configure, build and test
         shell: pwsh
         run: |
-          cmake -S . -B build/debug -A x64 -DEXCEPTION_HANDLING=ON -DVULKAN=ON -DDOWNLOAD_GTEST=ON -DPREFER_BUNDLED_LIBS=ON
+          cmake -S . -B build/debug -A x64 -DCMAKE_BUILD_TYPE=Debug -DEXCEPTION_HANDLING=ON -DVULKAN=ON -DDOWNLOAD_GTEST=ON -DPREFER_BUNDLED_LIBS=ON
           cmake --build build/debug --config Debug --target everything --parallel 2
           cmake --build build/debug --config Debug --target run_tests_verbose --parallel 2
 

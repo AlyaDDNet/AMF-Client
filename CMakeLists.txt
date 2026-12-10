@@ -845,6 +845,7 @@ if(TARGET_OS STREQUAL "windows")
   list(APPEND PLATFORM_LIBS ws2_32.lib) # Windows sockets
   list(APPEND PLATFORM_LIBS advapi32.lib) # Reg* and Crypt* functions
   list(APPEND PLATFORM_LIBS bcrypt.lib userenv.lib) # for Rust (https://github.com/rust-lang/rust/issues/91974)
+  list(APPEND PLATFORM_LIBS synchronization.lib) # WaitOnAddress and WakeByAddress* used by the Rust standard library
   list(APPEND PLATFORM_LIBS ole32.lib) # CoInitialize(Ex)
   list(APPEND PLATFORM_LIBS windowscodecs.lib) # WIC-based system app icon conversion
   list(APPEND PLATFORM_LIBS shell32.lib)
@@ -2610,13 +2611,19 @@ set_src(TCLIENT_EXTERNAL GLOB src/engine/external
 )
 
 # std::regex reports malformed patterns through std::regex_error, and the
-# AMF media provider catches platform API failures. Keep exception support
-# limited to these translation units; do not change global no-exceptions flags.
+# AMF media providers and the scripting engine rely on exception-based error
+# handling. Keep exception support limited to these translation units; do not
+# change global no-exceptions flags.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   if(TARGET_OS STREQUAL "android" OR TARGET_OS STREQUAL "linux")
     # Their precompiled header is built without exceptions.
-    set_source_files_properties(src/engine/external/regex.cpp PROPERTIES COMPILE_OPTIONS "-fexceptions" SKIP_PRECOMPILE_HEADERS ON)
-    set_source_files_properties(src/game/client/components/tclient/music_player/music_player.cpp PROPERTIES COMPILE_OPTIONS "-fexceptions" SKIP_PRECOMPILE_HEADERS ON)
+    set_source_files_properties(
+      src/engine/external/regex.cpp
+      src/game/client/components/tclient/music_player/music_player.cpp
+      src/game/client/components/tclient/scripting.cpp
+      src/game/client/components/tclient/scripting/impl.cpp
+      PROPERTIES COMPILE_OPTIONS "-fexceptions" SKIP_PRECOMPILE_HEADERS ON
+    )
   endif()
 endif()
 
