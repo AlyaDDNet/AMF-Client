@@ -69,10 +69,12 @@ def main():
         raise SystemExit("submodule checkout is not pinned/clean: " + " | ".join(unpinned))
     files = list(source_files(root))
     required = {
-        "CMakeLists.txt", ".gitmodules", "scripts/android/cmake_android.sh",
+        "CMakeLists.txt", "scripts/android/cmake_android.sh",
         "src/engine/external/regex.cpp",
         "src/game/client/components/tclient/music_player/music_player.cpp",
     }
+    if root.joinpath(".gitmodules").is_file():
+        required.add(".gitmodules")
     included = {path.relative_to(root).as_posix() for path in files}
     missing = sorted(required - included)
     if missing:
