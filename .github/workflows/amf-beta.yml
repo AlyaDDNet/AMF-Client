@@ -53,7 +53,7 @@ jobs:
       - name: Validate portable, server map and client startup
         shell: pwsh
         run: |
-          $package = Get-ChildItem build/release -Filter '*win64.zip' -Recurse | Select-Object -First 1
+          $package = Get-ChildItem build/release -Filter 'AMFClient-2.1.0-Nova-Portable.zip' -Recurse | Select-Object -First 1
           if (-not $package) { throw 'CPack did not produce the Windows portable ZIP.' }
           $stage = Join-Path $env:RUNNER_TEMP 'portable-smoke'
           Expand-Archive -LiteralPath $package.FullName -DestinationPath $stage

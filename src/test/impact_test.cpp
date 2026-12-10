@@ -1790,11 +1790,26 @@ TEST(ImpactPresentation, ResetSoundAppliesOnlyToResetRelatedToastResults)
 	EXPECT_FALSE(CImpactSystem::IsResetRelatedToastResult(ERunResult::NONE));
 }
 
+static std::filesystem::path FindTestDataAsset(const std::filesystem::path &RelativePath)
+{
+	std::filesystem::path Directory = std::filesystem::current_path();
+	while(true)
+	{
+		const std::filesystem::path Candidate = Directory / RelativePath;
+		if(std::filesystem::is_regular_file(Candidate))
+			return Candidate;
+		const std::filesystem::path Parent = Directory.parent_path();
+		if(Parent.empty() || Parent == Directory)
+			return Candidate;
+		Directory = Parent;
+	}
+}
+
 TEST(ImpactPresentation, ResetToastSoundTriggerUsesValidSample)
 {
 	EXPECT_GE(SOUND_AMF_RUN_RESET, 0);
 	EXPECT_LT(SOUND_AMF_RUN_RESET, NUM_SOUNDS);
-	const std::filesystem::path SamplePath = std::filesystem::path(__FILE__).parent_path() / "../../data/audio/amf_run_reset.wv";
+	const std::filesystem::path SamplePath = FindTestDataAsset("data/audio/amf_run_reset.wv");
 	std::ifstream Sample(SamplePath, std::ios::binary | std::ios::ate);
 	ASSERT_TRUE(Sample.is_open()) << SamplePath.string();
 	ASSERT_GT(Sample.tellg(), 32);
@@ -5034,7 +5049,8 @@ TEST(ImpactPhase4Aggregation, ProvenRescueAssistRemainsUnsupportedWithoutStrictL
 	EXPECT_EQ(pHelper->m_ProvenRescueAssistSupport, EPhase4FeatureSupport::UNSUPPORTED);
 	EXPECT_FALSE(pHelper->m_ProvenRescueAssistsKnown);
 	EXPECT_EQ(pHelper->m_ProvenRescueAssists, 0);
-	EXPECT_NE(FormatPhase4ScoringFeatures(Features).find("proven_rescue_assists=UNSUPPORTED:UNKNOWN"), std::string::npos);
+	const std::string FormattedFeatures = FormatPhase4ScoringFeatures(Features);
+	EXPECT_NE(FormattedFeatures.find("proven_rescue_assists=UNSUPPORTED:UNKNOWN"), std::string::npos) << FormattedFeatures;
 }
 
 TEST(ImpactPhase4Aggregation, ActiveSnapshotIsNotFinalScoringInput)

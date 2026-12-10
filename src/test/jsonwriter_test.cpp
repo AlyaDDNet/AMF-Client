@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include <limits>
+#include <string>
 
 class JsonFileWriter // NOLINT(readability-identifier-naming)
 {
@@ -88,7 +89,14 @@ public:
 };
 
 using JsonWriterTestFixures = ::testing::Types<JsonFileWriter, JsonStringWriter>;
-TYPED_TEST_SUITE(JsonWriters, JsonWriterTestFixures);
+struct JsonWriterTypeNameGenerator
+{
+	static std::string GetName(int Index)
+	{
+		return Index == 0 ? "FileWriter" : "StringWriter";
+	}
+};
+TYPED_TEST_SUITE(JsonWriters, JsonWriterTestFixures, JsonWriterTypeNameGenerator);
 
 TYPED_TEST(JsonWriters, Empty)
 {
