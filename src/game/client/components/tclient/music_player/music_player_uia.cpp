@@ -49,10 +49,10 @@ namespace
 {
 	constexpr std::string_view SOUND_CLOUD_PREFIX = "SoundcloudLtd.SoundCloud-MusicAudio_";
 	constexpr uint32_t WIRE_MAGIC = 0x414D4655; // "AMFU"
-	constexpr DWORD PIPE_CONNECT_TIMEOUT_MS = 1500;
-	constexpr DWORD REQUEST_TIMEOUT_MS = 3500;
-	constexpr DWORD UIA_CONNECTION_TIMEOUT_MS = 1000;
-	constexpr DWORD UIA_TRANSACTION_TIMEOUT_MS = 1500;
+	constexpr uint32_t PIPE_CONNECT_TIMEOUT_MS = 1500;
+	constexpr uint32_t REQUEST_TIMEOUT_MS = 3500;
+	constexpr uint32_t UIA_CONNECTION_TIMEOUT_MS = 1000;
+	constexpr uint32_t UIA_TRANSACTION_TIMEOUT_MS = 1500;
 	constexpr size_t MAX_CACHED_ELEMENTS = 4096;
 	constexpr size_t MAX_RAW_VIEW_ELEMENTS = 512;
 	constexpr wchar_t WORKER_SWITCH[] = L"--amf-music-player-uia-worker";
@@ -1189,6 +1189,7 @@ class CWorker::CImpl
 	SResult m_Result;
 	bool m_HasResult = false;
 	TCompletion m_Completion;
+#if defined(CONF_FAMILY_WINDOWS)
 	HANDLE m_StopEvent = nullptr;
 	HANDLE m_InterruptEvent = nullptr;
 	HANDLE m_ChildPipe = INVALID_HANDLE_VALUE;
@@ -1196,6 +1197,7 @@ class CWorker::CImpl
 	HANDLE m_ChildJob = nullptr;
 	HANDLE m_ChildChangeEvent = nullptr;
 	HANDLE m_ChildStructureEvent = nullptr;
+#endif
 	ETestMode m_TestMode = ETestMode::NONE;
 
 	void CloseCurrentChild()

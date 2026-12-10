@@ -2609,13 +2609,15 @@ set_src(TCLIENT_EXTERNAL GLOB src/engine/external
   tinyexpr.h
 )
 
-# std::regex reports malformed patterns through std::regex_error. Keep exception
-# support scoped to this translation unit on Android; the rest of the native
-# client remains compiled with its normal no-exceptions settings.
-if(TARGET_OS STREQUAL "android" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  # Its precompiled header is built without exceptions, so this translation
-  # unit must be compiled without that PCH when enabling exception handling.
-  set_source_files_properties(src/engine/external/regex.cpp PROPERTIES COMPILE_OPTIONS "-fexceptions" SKIP_PRECOMPILE_HEADERS ON)
+# std::regex reports malformed patterns through std::regex_error, and the
+# AMF media provider catches platform API failures. Keep exception support
+# limited to these translation units; do not change global no-exceptions flags.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  if(TARGET_OS STREQUAL "android" OR TARGET_OS STREQUAL "linux")
+    # Their precompiled header is built without exceptions.
+    set_source_files_properties(src/engine/external/regex.cpp PROPERTIES COMPILE_OPTIONS "-fexceptions" SKIP_PRECOMPILE_HEADERS ON)
+    set_source_files_properties(src/game/client/components/tclient/music_player/music_player.cpp PROPERTIES COMPILE_OPTIONS "-fexceptions" SKIP_PRECOMPILE_HEADERS ON)
+  endif()
 endif()
 
 set_src(ENGINE_GFX GLOB src/engine/gfx
