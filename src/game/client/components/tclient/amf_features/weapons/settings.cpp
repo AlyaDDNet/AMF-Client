@@ -42,7 +42,7 @@ void CMenus::RenderSettingsAmfEnhancedWeapons(CUIRect &Column)
 	CUIRect ResetButton;
 	Row.VSplitRight(LineSize + 8.0f, &Row, &ResetButton);
 	const bool ResetClicked = Ui()->DoButton_FontIcon(&s_ResetButton, FontIcon::ARROW_ROTATE_LEFT, 0, &ResetButton, BUTTONFLAG_LEFT);
-	GameClient()->m_Tooltips.DoToolTip(&s_ResetButton, &ResetButton, TCLocalize("Reset to defaults", "AMF Client"));
+	Ui()->DoToolTip(&s_ResetButton, &ResetButton, TCLocalize("Reset to defaults", "AMF Client"));
 	Ui()->DoLabel(&Row, TCLocalize("Enhanced Weapons", "AMF Client"), 20.0f, TEXTALIGN_ML);
 	Block.HSplitTop(MarginSmall, nullptr, &Block);
 	Block.HSplitTop(LineSize, &Row, &Block);

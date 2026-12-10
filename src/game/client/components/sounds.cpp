@@ -10,6 +10,7 @@
 
 #include <engine/engine.h>
 #include <engine/shared/config.h>
+#include <engine/shared/linereader.h>
 #include <engine/sound.h>
 #include <engine/storage.h>
 
@@ -19,6 +20,73 @@
 #include <game/client/components/menus.h>
 #include <game/client/gameclient.h>
 #include <game/localization.h>
+
+#include <cstring>
+
+namespace
+{
+bool IsSafeSoundPackName(const char *pName)
+{
+	return pName && pName[0] && str_comp(pName, ".") != 0 && str_comp(pName, "..") != 0 &&
+		std::strchr(pName, '/') == nullptr && std::strchr(pName, '\\') == nullptr && std::strchr(pName, ':') == nullptr;
+}
+
+bool ReadBestClientSoundPack(IStorage *pStorage, char *pPack, size_t PackSize)
+{
+	CLineReader Reader;
+	if(!Reader.OpenFile(pStorage->OpenFile("settings_BestClient.cfg", IOFLAG_READ, IStorage::TYPE_SAVE)))
+		return false;
+
+	char aPackLine[512];
+	pPack[0] = '\0';
+	bool SawPackSetting = false;
+	while(const char *pLine = Reader.Get())
+	{
+		if(!str_startswith(pLine, "snd_pack "))
+			continue;
+		SawPackSetting = true;
+		str_copy(aPackLine, pLine, sizeof(aPackLine));
+		char *pValue = aPackLine + 9;
+		while(*pValue == ' ' || *pValue == '\t')
+			++pValue;
+		if(*pValue == '"')
+		{
+			++pValue;
+			char *pEnd = std::strrchr(pValue, '"');
+			if(!pEnd)
+				continue;
+			*pEnd = '\0';
+		}
+		else
+		{
+			char *pEnd = pValue + str_length(pValue);
+			while(pEnd > pValue && (pEnd[-1] == ' ' || pEnd[-1] == '\t' || pEnd[-1] == '\r'))
+				*--pEnd = '\0';
+		}
+		if(IsSafeSoundPackName(pValue) && str_length(pValue) < PackSize)
+			str_copy(pPack, pValue, PackSize);
+	}
+	if(pPack[0] != '\0')
+		return true;
+	if(!SawPackSetting)
+	{
+		// BestClient's absent setting means its default sound pack.
+		str_copy(pPack, "default", PackSize);
+		return true;
+	}
+	return false;
+}
+
+bool SoundPackFolderExists(IStorage *pStorage, const char *pPack)
+{
+	char aPath[256];
+	str_format(aPath, sizeof(aPath), "assets/audio/%s", pPack);
+	if(pStorage->FolderExists(aPath, IStorage::TYPE_ALL))
+		return true;
+	str_format(aPath, sizeof(aPath), "audio/%s", pPack);
+	return pStorage->FolderExists(aPath, IStorage::TYPE_ALL);
+}
+} // namespace
 
 CSoundLoading::CSoundLoading(CGameClient *pGameClient, bool Render) :
 	m_pGameClient(pGameClient),
@@ -57,7 +125,25 @@ void CSoundLoading::Run()
 				return;
 			}
 
-			int Id = m_pGameClient->Sound()->LoadWV(g_pData->m_aSounds[s].m_aSounds[i].m_pFilename);
+			const char *pFilename = g_pData->m_aSounds[s].m_aSounds[i].m_pFilename;
+			int Id;
+			if(str_comp(pFilename, "audio/amf_thunder.wv") == 0)
+			{
+				// This client-only effect has a bundled sound and is not part of user
+				// weapon sound packs. Load the bundled sample directly so a pack that
+				// does not contain it cannot silently disable thunder.
+				void *pData = nullptr;
+				unsigned DataSize = 0;
+				if(m_pGameClient->Storage()->ReadFile(pFilename, IStorage::TYPE_ALL, &pData, &DataSize))
+				{
+					Id = m_pGameClient->Sound()->LoadWVFromMem(pData, DataSize, false, pFilename);
+					free(pData);
+				}
+				else
+					Id = -1;
+			}
+			else
+				Id = m_pGameClient->Sound()->LoadWV(pFilename);
 			g_pData->m_aSounds[s].m_aSounds[i].m_Id = Id;
 			// try to render a frame
 			if(m_Render)
@@ -136,6 +222,9 @@ void CSounds::OnInit()
 {
 	UpdateChannels();
 	ClearQueue();
+	m_SoundPackConfigLoaded = false;
+	m_SoundPackPreferenceResolved = false;
+	str_copy(m_aLoadedSoundPack, g_Config.m_SndPack);
 
 	// load sounds
 	if(g_Config.m_ClThreadsoundloading)
@@ -150,6 +239,100 @@ void CSounds::OnInit()
 		CSoundLoading(GameClient(), true).Run();
 		m_WaitForSoundJob = false;
 	}
+}
+
+void CSounds::OnUpdate()
+{
+	if(m_SoundPackPreferenceResolved)
+		return;
+
+	// Client settings are executed after component OnInit. Resolve the imported
+	// preference only now, when the saved AMF/DDNet values have finished loading.
+	m_SoundPackConfigLoaded = true;
+	char aPreviousPack[sizeof(g_Config.m_SndPack)];
+	const bool HasPreviousPack = ReadBestClientSoundPack(Storage(), aPreviousPack, sizeof(aPreviousPack));
+	const bool PreviousPackAvailable = HasPreviousPack && SoundPackFolderExists(Storage(), aPreviousPack);
+	const bool HasBaseline = g_Config.m_AmfSoundPackBestClientLastSeen[0] != '\0';
+	const bool PreviousPreferenceChanged = HasBaseline && HasPreviousPack &&
+		str_comp(g_Config.m_AmfSoundPackBestClientLastSeen, aPreviousPack) != 0;
+	const bool ImportPreviousPack = PreviousPackAvailable &&
+		SoundPackPolicy::ShouldImportPreviousPreference(
+			HasBaseline,
+			PreviousPreferenceChanged,
+			g_Config.m_SndPack,
+			aPreviousPack,
+			true,
+			g_Config.m_AmfSoundPackMigrationDone,
+			g_Config.m_AmfSoundPackUserPreference != 0);
+
+	bool PersistPreference = true;
+	if(ImportPreviousPack && str_comp(g_Config.m_SndPack, aPreviousPack) != 0)
+	{
+		char aPreviousAmfPack[sizeof(g_Config.m_SndPack)];
+		str_copy(aPreviousAmfPack, g_Config.m_SndPack);
+		str_copy(g_Config.m_SndPack, aPreviousPack);
+		if(!ConfigManager()->SaveDomain(ConfigDomain::DDNET))
+		{
+			str_copy(g_Config.m_SndPack, aPreviousAmfPack);
+			PersistPreference = false;
+		}
+	}
+
+	if(PersistPreference)
+	{
+		bool AmfStateChanged = false;
+		if(PreviousPackAvailable)
+		{
+			str_copy(m_aLastBestClientPack, aPreviousPack);
+			if(str_comp(g_Config.m_AmfSoundPackBestClientLastSeen, aPreviousPack) != 0)
+			{
+				str_copy(g_Config.m_AmfSoundPackBestClientLastSeen, aPreviousPack);
+				AmfStateChanged = true;
+			}
+		}
+		else if(!HasPreviousPack)
+		{
+			str_copy(m_aLastBestClientPack, "<none>");
+			if(!HasBaseline)
+			{
+				str_copy(g_Config.m_AmfSoundPackBestClientLastSeen, "<none>");
+				AmfStateChanged = true;
+			}
+		}
+		else
+			str_copy(m_aLastBestClientPack, aPreviousPack);
+
+		if(g_Config.m_AmfSoundPackMigrationDone < SoundPackPolicy::CURRENT_SYNC_VERSION && (PreviousPackAvailable || !HasBaseline))
+		{
+			g_Config.m_AmfSoundPackMigrationDone = SoundPackPolicy::CURRENT_SYNC_VERSION;
+			AmfStateChanged = true;
+		}
+		if(ImportPreviousPack && g_Config.m_AmfSoundPackUserPreference)
+		{
+			g_Config.m_AmfSoundPackUserPreference = 0;
+			AmfStateChanged = true;
+		}
+		if(AmfStateChanged)
+			ConfigManager()->SaveDomain(ConfigDomain::AMFCLIENT);
+	}
+	else
+		str_copy(m_aLastBestClientPack, HasPreviousPack ? aPreviousPack : "<none>");
+
+	// A config loaded after OnInit or a migrated preference may differ from the
+	// pack whose samples were loaded at startup. Reload once with the final value.
+	if(str_comp(m_aLoadedSoundPack, g_Config.m_SndPack) != 0)
+		Clear();
+	m_SoundPackPreferenceResolved = true;
+}
+
+void CSounds::MarkSoundPackPreferenceExplicit()
+{
+	if(!m_SoundPackConfigLoaded)
+		return;
+	g_Config.m_AmfSoundPackUserPreference = 1;
+	str_copy(g_Config.m_AmfSoundPackBestClientLastSeen, m_aLastBestClientPack[0] ? m_aLastBestClientPack : "<none>");
+	g_Config.m_AmfSoundPackMigrationDone = SoundPackPolicy::CURRENT_SYNC_VERSION;
+	ConfigManager()->SaveDomain(ConfigDomain::AMFCLIENT);
 }
 
 void CSounds::OnReset()
@@ -179,6 +362,7 @@ void CSounds::Clear()
 
 	Sound()->StopAll();
 	ClearQueue();
+	str_copy(m_aLoadedSoundPack, g_Config.m_SndPack);
 
 	for(int s = 0; s < g_pData->m_NumSounds; s++)
 	{

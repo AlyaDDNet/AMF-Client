@@ -1,5 +1,6 @@
 /* Copyright © 2026 BestProject Team */
 #include "music_player_lyrics.h"
+#include "music_player_lyrics_search.h"
 #include <base/math.h>
 #include <base/str.h>
 #include <base/time.h>
@@ -14,10 +15,13 @@
 #include <game/localization.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <limits>
+#include <string_view>
 
 namespace
 {
@@ -29,6 +33,89 @@ namespace
 	static constexpr int64_t LYRICS_OFFLINE_RETRY_MS = 15000;
 	static constexpr size_t LYRICS_CACHE_MAX = 64;
 	static constexpr int64_t LYRICS_SEEK_BACKWARD_RESET_MS = 100;
+	static constexpr size_t LYRICS_TEXT_WIDTH_CACHE_SIZE = 128;
+
+	struct STextWidthCacheEntry
+	{
+		const ITextRender *m_pTextRender = nullptr;
+		std::string m_Text;
+		float m_FontSize = -1.0f;
+		float m_LineWidth = -1.0f;
+		int m_Length = -2;
+		float m_Width = 0.0f;
+		float m_TextHeight = 0.0f;
+		float m_MaxCharacterHeight = 0.0f;
+		float m_MinCharacterBearingY = 0.0f;
+	};
+
+	static std::array<STextWidthCacheEntry, LYRICS_TEXT_WIDTH_CACHE_SIZE> s_aTextWidthCache;
+
+	static float CachedTextWidth(ITextRender *pTextRender, float FontSize, const char *pText, int Length = -1, float LineWidth = -1.0f,
+		float *pTextHeight = nullptr, float *pMaxCharacterHeight = nullptr, float *pMinCharacterBearingY = nullptr)
+	{
+		if(pTextRender == nullptr || pText == nullptr || pText[0] == '\0')
+		{
+			if(pTextHeight != nullptr)
+				*pTextHeight = 0.0f;
+			if(pMaxCharacterHeight != nullptr)
+				*pMaxCharacterHeight = 0.0f;
+			if(pMinCharacterBearingY != nullptr)
+				*pMinCharacterBearingY = 0.0f;
+			return 0.0f;
+		}
+
+		const std::string_view Text(pText);
+		size_t Hash = std::hash<std::string_view>{}(Text);
+		Hash ^= std::hash<float>{}(FontSize) + 0x9e3779b9 + (Hash << 6) + (Hash >> 2);
+		Hash ^= std::hash<int>{}(Length) + 0x9e3779b9 + (Hash << 6) + (Hash >> 2);
+		Hash ^= std::hash<float>{}(LineWidth) + 0x9e3779b9 + (Hash << 6) + (Hash >> 2);
+		Hash ^= std::hash<const ITextRender *>{}(pTextRender) + 0x9e3779b9 + (Hash << 6) + (Hash >> 2);
+		STextWidthCacheEntry &Entry = s_aTextWidthCache[Hash % s_aTextWidthCache.size()];
+		if(Entry.m_pTextRender == pTextRender && Entry.m_FontSize == FontSize && Entry.m_Length == Length && Entry.m_LineWidth == LineWidth && Entry.m_Text == Text)
+		{
+			if(pTextHeight != nullptr)
+				*pTextHeight = Entry.m_TextHeight;
+			if(pMaxCharacterHeight != nullptr)
+				*pMaxCharacterHeight = Entry.m_MaxCharacterHeight;
+			if(pMinCharacterBearingY != nullptr)
+				*pMinCharacterBearingY = Entry.m_MinCharacterBearingY;
+			return Entry.m_Width;
+		}
+
+		STextSizeProperties TextSizeProps{};
+		TextSizeProps.m_pHeight = &Entry.m_TextHeight;
+		TextSizeProps.m_pMaxCharacterHeightInLine = &Entry.m_MaxCharacterHeight;
+		TextSizeProps.m_pMinCharacterBearingYInLine = &Entry.m_MinCharacterBearingY;
+		Entry.m_Width = pTextRender->TextWidth(FontSize, pText, Length, LineWidth, 0, TextSizeProps);
+		Entry.m_pTextRender = pTextRender;
+		Entry.m_FontSize = FontSize;
+		Entry.m_Length = Length;
+		Entry.m_LineWidth = LineWidth;
+		Entry.m_Text = Text;
+		if(pTextHeight != nullptr)
+			*pTextHeight = Entry.m_TextHeight;
+		if(pMaxCharacterHeight != nullptr)
+			*pMaxCharacterHeight = Entry.m_MaxCharacterHeight;
+		if(pMinCharacterBearingY != nullptr)
+			*pMinCharacterBearingY = Entry.m_MinCharacterBearingY;
+		return Entry.m_Width;
+	}
+
+	static void InvalidateTextWidthCache()
+	{
+		for(STextWidthCacheEntry &Entry : s_aTextWidthCache)
+		{
+			Entry.m_pTextRender = nullptr;
+			Entry.m_Text.clear();
+			Entry.m_FontSize = -1.0f;
+			Entry.m_LineWidth = -1.0f;
+			Entry.m_Length = -2;
+			Entry.m_Width = 0.0f;
+			Entry.m_TextHeight = 0.0f;
+			Entry.m_MaxCharacterHeight = 0.0f;
+			Entry.m_MinCharacterBearingY = 0.0f;
+		}
+	}
 
 	static const char *JsonStringOrEmpty(const json_value *pValue)
 	{
@@ -163,7 +250,7 @@ float CMusicPlayerLyrics::PreferredTextSlotWidth(ITextRender *pTextRender, float
 		return ClampedMax;
 
 	const float Pad = 1.2f * Scale * WidthScale;
-	const float TextW = pTextRender->TextWidth(FontSize, pText, -1, -1.0f);
+	const float TextW = CachedTextWidth(pTextRender, FontSize, pText);
 	return std::clamp(TextW + Pad * 2.0f, 0.0f, ClampedMax);
 }
 
@@ -180,6 +267,8 @@ void CMusicPlayerLyrics::Reset()
 
 void CMusicPlayerLyrics::ClearActiveTrack()
 {
+	InvalidateTextWidthCache();
+	ResetAdvancedPairAnimation();
 	m_CurrentLineIndex = LINE_NONE;
 	m_OutgoingLineIndex = LINE_NONE;
 	m_LineTransitionT = 1.0f;
@@ -187,6 +276,9 @@ void CMusicPlayerLyrics::ClearActiveTrack()
 	m_LayoutText.clear();
 	m_vCharMetrics.clear();
 	m_BaseLineWidth = 0.0f;
+	m_LayoutTextHeight = 0.0f;
+	m_LayoutMaxCharacterHeight = 0.0f;
+	m_LayoutMinCharacterBearingY = 0.0f;
 	m_NotFoundDisplayMs = 0.0f;
 	m_OfflineDisplayMs = 0.0f;
 	m_TitleMarqueeOffset = 0.0f;
@@ -194,10 +286,14 @@ void CMusicPlayerLyrics::ClearActiveTrack()
 	m_ClockTick = 0;
 	m_ClockPlaying = false;
 	m_ClockDurationMs = 0;
+	m_ClockPauseStartedAtTick = 0;
+	m_ClockPauseOffsetMs = 0;
 }
 
 void CMusicPlayerLyrics::ClearLayoutState()
 {
+	InvalidateTextWidthCache();
+	ResetAdvancedPairAnimation();
 	m_CurrentLineIndex = LINE_NONE;
 	m_OutgoingLineIndex = LINE_NONE;
 	m_LineTransitionT = 1.0f;
@@ -205,6 +301,18 @@ void CMusicPlayerLyrics::ClearLayoutState()
 	m_LayoutText.clear();
 	m_vCharMetrics.clear();
 	m_BaseLineWidth = 0.0f;
+	m_LayoutTextHeight = 0.0f;
+	m_LayoutMaxCharacterHeight = 0.0f;
+	m_LayoutMinCharacterBearingY = 0.0f;
+}
+
+void CMusicPlayerLyrics::ResetAdvancedPairAnimation(bool SkipNextPairChange)
+{
+	m_AdvancedPairStartIndex = LINE_NONE;
+	m_AdvancedOutgoingPairStartIndex = LINE_NONE;
+	m_AdvancedPairTransitionT = 1.0f;
+	m_AdvancedPairSkipNextChange = SkipNextPairChange;
+	m_AdvancedPairSkipFirstRender = SkipNextPairChange;
 }
 
 void CMusicPlayerLyrics::Disable()
@@ -449,7 +557,7 @@ void CMusicPlayerLyrics::StartRequest(IHttp *pHttp, const char *pTitle, const ch
 	pHttp->Run(m_pRequest);
 }
 
-void CMusicPlayerLyrics::ProcessRequest()
+void CMusicPlayerLyrics::ProcessRequest(IHttp *pHttp)
 {
 	if(!m_pRequest || !m_pRequest->Done())
 		return;
@@ -482,6 +590,12 @@ void CMusicPlayerLyrics::ProcessRequest()
 		FailOffline();
 		return;
 	}
+	if(StatusCode == 404 && ApplyToActive && !m_FallbackAttempted && !m_FallbackTitle.empty() && m_FallbackDurationMs > 0)
+	{
+		m_FallbackAttempted = true;
+		StartRequest(pHttp, m_FallbackTitle.c_str(), m_FallbackArtist.c_str(), m_FallbackAlbum.c_str(), m_FallbackDurationMs);
+		return;
+	}
 
 	SCacheEntry Entry;
 	Entry.m_State = EDisplayState::NotFound;
@@ -490,9 +604,22 @@ void CMusicPlayerLyrics::ProcessRequest()
 		json_value *pRoot = pFinished->ResultJson();
 		if(pRoot != nullptr && pRoot != &json_value_none && pRoot->type == json_object)
 		{
+			bool Valid = true;
+			if(m_FallbackAttempted)
+			{
+				const json_value *pDuration = json_object_get(pRoot, "duration");
+				const double Duration = pDuration && pDuration->type == json_double ? pDuration->u.dbl :
+					pDuration && pDuration->type == json_integer ? (double)pDuration->u.integer : 0.0;
+				Valid = str_utf8_comp_nocase(JsonStringOrEmpty(json_object_get(pRoot, "trackName")), m_FallbackTitle.c_str()) == 0 &&
+					str_utf8_comp_nocase(JsonStringOrEmpty(json_object_get(pRoot, "artistName")), m_FallbackArtist.c_str()) == 0 &&
+					Duration > 0 && std::abs(Duration * 1000.0 - m_FallbackDurationMs) <= 2000.0;
+			}
 			const char *pSynced = JsonStringOrEmpty(json_object_get(pRoot, "syncedLyrics"));
-			if(ParseSyncedLyrics(pSynced, Entry.m_vLines))
+			if(Valid && ParseSyncedLyrics(pSynced, Entry.m_vLines) &&
+				(!m_FallbackAttempted || Entry.m_vLines.back().m_StartMs <= m_FallbackDurationMs + 2000))
 				Entry.m_State = EDisplayState::Ready;
+			else
+				Entry.m_vLines.clear();
 		}
 		if(pRoot)
 			json_value_free(pRoot);
@@ -518,29 +645,279 @@ int64_t CMusicPlayerLyrics::CurrentPositionMs() const
 	return Position;
 }
 
+void CMusicPlayerLyrics::ResetClockPauseCompensation()
+{
+	m_ClockPauseStartedAtTick = 0;
+	m_ClockPauseOffsetMs = 0;
+}
+
+CMusicPlayerLyrics::SFixedPair CMusicPlayerLyrics::CurrentFixedPair() const
+{
+	SFixedPair Result;
+	if(m_DisplayState != EDisplayState::Ready || m_vLines.empty())
+		return Result;
+
+	Result.m_PositionMs = CurrentPositionMs();
+	Result.m_ActiveLineIndex = FindLineIndex(Result.m_PositionMs);
+	Result.m_FirstLineIndex = Result.m_ActiveLineIndex < 0 ? 0 : (Result.m_ActiveLineIndex / 2) * 2;
+	if(Result.m_FirstLineIndex >= (int)m_vLines.size())
+		return SFixedPair{};
+	Result.m_pFirst = &m_vLines[Result.m_FirstLineIndex];
+	if(Result.m_FirstLineIndex + 1 < (int)m_vLines.size() && !m_vLines[Result.m_FirstLineIndex + 1].m_Text.empty())
+		Result.m_pSecond = &m_vLines[Result.m_FirstLineIndex + 1];
+	return Result;
+}
+
+void CMusicPlayerLyrics::RenderFixedPair(ITextRender *pTextRender, CUi *pUi, const SFixedPair &Pair,
+	const CUIRect &FirstArea, const CUIRect &SecondArea, float FontSize, float Delta, float Visibility,
+	bool SmoothHud, int AnimationDurationMs, const SLabelProperties &Props)
+{
+	if(pTextRender == nullptr || pUi == nullptr || Pair.m_pFirst == nullptr || Pair.m_FirstLineIndex < 0 ||
+		FirstArea.w <= 0.0f || FirstArea.h <= 0.0f)
+		return;
+	if(m_vColorSplits.capacity() < 3)
+		m_vColorSplits.reserve(3);
+
+	auto DrawUpcoming = [&](const SLine *pLine, const CUIRect &Area) {
+		if(pLine == nullptr || Area.w <= 0.0f || Area.h <= 0.0f)
+			return;
+		pTextRender->TextColor(LYRICS_UPCOMING_COLOR.WithAlpha(0.94f * Visibility));
+		pUi->DoLabel(&Area, pLine->m_Text.c_str(), FontSize, TEXTALIGN_MC, Props);
+	};
+	auto DrawPassed = [&](const SLine *pLine, const CUIRect &Area) {
+		if(pLine == nullptr || Area.w <= 0.0f || Area.h <= 0.0f)
+			return;
+		pTextRender->TextColor(LYRICS_PASSED_COLOR);
+		pUi->DoLabel(&Area, pLine->m_Text.c_str(), FontSize, TEXTALIGN_MC, Props);
+	};
+	auto DrawActive = [&](int LineIndex, int64_t PositionMs, const CUIRect &Area) {
+		if(LineIndex < 0 || LineIndex >= (int)m_vLines.size() || Area.w <= 0.0f || Area.h <= 0.0f)
+			return;
+		EnsureLayout(pTextRender, FontSize, LineIndex);
+		if(!m_LayoutValid || m_vCharMetrics.empty())
+			return;
+
+		const float ProgressChars = LineProgress(LineIndex, PositionMs) * (float)m_vCharMetrics.size();
+		const float CenterX = Area.x + Area.w * 0.5f;
+		const float TextStartX = ComputeTextStartX(Area.x, Area.w, CenterX, PlayheadXInLine(ProgressChars));
+		const float GlyphOverflow = std::max(0.0f, (m_LayoutMaxCharacterHeight - Area.h) * 0.5f);
+		const float DescenderOverflow = std::max(0.0f, -m_LayoutMinCharacterBearingY);
+		CUIRect Clip = Area;
+		Clip.y -= GlyphOverflow;
+		Clip.h += GlyphOverflow * 2.0f + DescenderOverflow;
+		pUi->ClipEnable(&Clip);
+		BuildColorSplits(ProgressChars, 1.0f, m_vColorSplits);
+		CTextCursor Cursor;
+		Cursor.m_FontSize = FontSize;
+		Cursor.m_Flags = TEXTFLAG_RENDER;
+		const float TextY = Area.y + (Area.h - m_LayoutMaxCharacterHeight) * 0.5f -
+			(m_LayoutTextHeight - m_LayoutMaxCharacterHeight);
+		Cursor.SetPosition(vec2(TextStartX, TextY));
+		Cursor.m_vColorSplits = m_vColorSplits;
+		pTextRender->TextColor(LYRICS_UPCOMING_COLOR);
+		pTextRender->TextEx(&Cursor, m_LayoutText.c_str(), -1);
+		pUi->ClipDisable();
+	};
+
+	auto RenderPair = [&](const SFixedPair &RenderPairData, float YOffset, bool Completed) {
+		CUIRect FirstLineArea = FirstArea;
+		CUIRect SecondLineArea = SecondArea;
+		FirstLineArea.y += YOffset;
+		SecondLineArea.y += YOffset;
+		const int FirstIndex = RenderPairData.m_FirstLineIndex;
+		const int SecondIndex = FirstIndex + 1;
+		if(Completed)
+		{
+			DrawPassed(RenderPairData.m_pFirst, FirstLineArea);
+			DrawPassed(RenderPairData.m_pSecond, SecondLineArea);
+		}
+		else if(RenderPairData.m_ActiveLineIndex == FirstIndex)
+		{
+			DrawActive(FirstIndex, RenderPairData.m_PositionMs, FirstLineArea);
+			DrawUpcoming(RenderPairData.m_pSecond, SecondLineArea);
+		}
+		else if(RenderPairData.m_pSecond != nullptr && RenderPairData.m_ActiveLineIndex == SecondIndex)
+		{
+			DrawPassed(RenderPairData.m_pFirst, FirstLineArea);
+			DrawActive(SecondIndex, RenderPairData.m_PositionMs, SecondLineArea);
+		}
+		else
+		{
+			DrawUpcoming(RenderPairData.m_pFirst, FirstLineArea);
+			DrawUpcoming(RenderPairData.m_pSecond, SecondLineArea);
+		}
+	};
+
+	bool StartedTransition = false;
+	if(!SmoothHud || AnimationDurationMs <= 0)
+	{
+		m_AdvancedPairStartIndex = Pair.m_FirstLineIndex;
+		m_AdvancedOutgoingPairStartIndex = LINE_NONE;
+		m_AdvancedPairTransitionT = 1.0f;
+		m_AdvancedPairSkipNextChange = false;
+		m_AdvancedPairSkipFirstRender = false;
+	}
+	else if(m_AdvancedPairStartIndex == LINE_NONE)
+		m_AdvancedPairStartIndex = Pair.m_FirstLineIndex;
+	else if(Pair.m_FirstLineIndex != m_AdvancedPairStartIndex)
+	{
+		const int PreviousPairStartIndex = m_AdvancedPairStartIndex;
+		const bool SkipPairChange = m_AdvancedPairSkipNextChange;
+		const bool CanAnimatePairChange = !SkipPairChange && m_AdvancedOutgoingPairStartIndex == LINE_NONE &&
+			Pair.m_FirstLineIndex == PreviousPairStartIndex + 2 && Pair.m_pSecond != nullptr &&
+			PreviousPairStartIndex >= 0 && PreviousPairStartIndex + 1 < (int)m_vLines.size();
+		if(SkipPairChange)
+		{
+			m_AdvancedPairStartIndex = Pair.m_FirstLineIndex;
+			m_AdvancedOutgoingPairStartIndex = LINE_NONE;
+			m_AdvancedPairTransitionT = 1.0f;
+			m_AdvancedPairSkipNextChange = false;
+			m_AdvancedPairSkipFirstRender = false;
+		}
+		else if(CanAnimatePairChange)
+		{
+			m_AdvancedOutgoingPairStartIndex = PreviousPairStartIndex;
+			m_AdvancedPairTransitionT = 0.0f;
+			m_AdvancedPairStartIndex = Pair.m_FirstLineIndex;
+			StartedTransition = true;
+		}
+		else
+		{
+			m_AdvancedPairStartIndex = Pair.m_FirstLineIndex;
+			m_AdvancedOutgoingPairStartIndex = LINE_NONE;
+			m_AdvancedPairTransitionT = 1.0f;
+		}
+	}
+	else if(m_AdvancedPairSkipNextChange && !m_AdvancedPairSkipFirstRender)
+		m_AdvancedPairSkipNextChange = false;
+	if(m_AdvancedPairSkipFirstRender)
+		m_AdvancedPairSkipFirstRender = false;
+
+	if(m_AdvancedOutgoingPairStartIndex == LINE_NONE || !SmoothHud || AnimationDurationMs <= 0)
+	{
+		RenderPair(Pair, 0.0f, false);
+		return;
+	}
+
+	if(!StartedTransition)
+		m_AdvancedPairTransitionT = std::min(1.0f, m_AdvancedPairTransitionT + std::max(0.0f, Delta) * 1000.0f / AnimationDurationMs);
+	if(m_AdvancedPairTransitionT >= 1.0f)
+	{
+		m_AdvancedOutgoingPairStartIndex = LINE_NONE;
+		m_AdvancedPairTransitionT = 1.0f;
+		RenderPair(Pair, 0.0f, false);
+		return;
+	}
+
+	const int OutgoingIndex = m_AdvancedOutgoingPairStartIndex;
+	if(OutgoingIndex < 0 || OutgoingIndex + 1 >= (int)m_vLines.size())
+	{
+		ResetAdvancedPairAnimation();
+		m_AdvancedPairStartIndex = Pair.m_FirstLineIndex;
+		RenderPair(Pair, 0.0f, false);
+		return;
+	}
+
+	const float PairTop = FirstArea.y;
+	const float PairBottom = SecondArea.h > 0.0f ? SecondArea.y + SecondArea.h : FirstArea.y + FirstArea.h;
+	const float PairHeight = PairBottom - PairTop;
+	if(PairHeight <= 0.0f || SecondArea.h <= 0.0f)
+	{
+		m_AdvancedOutgoingPairStartIndex = LINE_NONE;
+		m_AdvancedPairTransitionT = 1.0f;
+		RenderPair(Pair, 0.0f, false);
+		return;
+	}
+
+	SFixedPair OutgoingPair;
+	OutgoingPair.m_pFirst = &m_vLines[OutgoingIndex];
+	OutgoingPair.m_pSecond = &m_vLines[OutgoingIndex + 1];
+	OutgoingPair.m_FirstLineIndex = OutgoingIndex;
+	OutgoingPair.m_ActiveLineIndex = OutgoingIndex + 1;
+	OutgoingPair.m_PositionMs = Pair.m_PositionMs;
+
+	const float EasedT = SmoothUiEaseOutCubic(m_AdvancedPairTransitionT);
+	const float Slide = EasedT * PairHeight;
+	float PairDescenderOverflow = 0.0f;
+	auto GlyphOverflow = [&](const SLine *pLine, const CUIRect &Area) {
+		if(pLine == nullptr || Area.h <= 0.0f)
+			return 0.0f;
+		float MaxCharacterHeight = 0.0f;
+		float MinCharacterBearingY = 0.0f;
+		CachedTextWidth(pTextRender, FontSize, pLine->m_Text.c_str(), -1, -1.0f,
+			nullptr, &MaxCharacterHeight, &MinCharacterBearingY);
+		PairDescenderOverflow = std::max(PairDescenderOverflow, std::max(0.0f, -MinCharacterBearingY));
+		return std::max(0.0f, (MaxCharacterHeight - Area.h) * 0.5f);
+	};
+	const float PairClipOverflow = std::max({
+		GlyphOverflow(Pair.m_pFirst, FirstArea), GlyphOverflow(Pair.m_pSecond, SecondArea),
+		GlyphOverflow(OutgoingPair.m_pFirst, FirstArea), GlyphOverflow(OutgoingPair.m_pSecond, SecondArea)});
+	CUIRect PairClip{FirstArea.x, PairTop - PairClipOverflow, FirstArea.w,
+		PairHeight + PairClipOverflow * 2.0f + PairDescenderOverflow};
+	pUi->ClipEnable(&PairClip);
+	RenderPair(OutgoingPair, -Slide, true);
+	RenderPair(Pair, PairHeight - Slide, false);
+	pUi->ClipDisable();
+}
+
 void CMusicPlayerLyrics::SyncMediaClock(int64_t SnapshotPositionMs, int64_t DurationMs, bool Playing, bool ForceReset)
 {
 	SnapshotPositionMs = std::max<int64_t>(0, SnapshotPositionMs);
 	m_ClockDurationMs = std::max<int64_t>(0, DurationMs);
 	const int64_t Now = time_get();
 	const int64_t PreviousPositionMs = CurrentPositionMs();
-	// The player clock only moves backwards for an accepted seek/track reset;
-	// stale media samples are kept monotonic before they reach lyrics. Reset the
-	// display-line guard so a backward seek cannot leave an old line pinned.
-	if(!ForceReset && Playing && m_ClockPlaying && SnapshotPositionMs + LYRICS_SEEK_BACKWARD_RESET_MS < PreviousPositionMs)
-		ClearLayoutState();
-
-	if(ForceReset || m_ClockTick == 0 || !Playing)
+	if(ForceReset || m_ClockTick == 0)
 	{
 		m_ClockPositionMs = SnapshotPositionMs;
 		m_ClockTick = Now;
 		m_ClockPlaying = Playing;
+		m_ClockPauseStartedAtTick = 0;
+		m_ClockPauseOffsetMs = 0;
+		return;
+	}
+	if(!Playing)
+	{
+		if(m_ClockPlaying)
+		{
+			// Freeze at the last locally interpolated character position. Provider
+			// snapshots can still advance for the duration of a pause command.
+			m_ClockPositionMs = PreviousPositionMs;
+			m_ClockPauseStartedAtTick = Now;
+		}
+		else if(m_ClockPauseStartedAtTick == 0)
+			m_ClockPauseStartedAtTick = Now;
+		m_ClockTick = Now;
+		m_ClockPlaying = false;
 		return;
 	}
 
+	if(!m_ClockPlaying && m_ClockPauseStartedAtTick > 0)
+	{
+		const int64_t PauseTicks = std::max<int64_t>(0, Now - m_ClockPauseStartedAtTick);
+		const int64_t PauseDurationMs = (PauseTicks / time_freq()) * 1000 + ((PauseTicks % time_freq()) * 1000) / time_freq();
+		if(AmfMusicLyricsClockPolicy::SnapshotAdvancedDuringPause(SnapshotPositionMs, PreviousPositionMs, m_ClockPauseOffsetMs, PauseDurationMs))
+			m_ClockPauseOffsetMs += SnapshotPositionMs - (PreviousPositionMs + m_ClockPauseOffsetMs);
+		else if(!AmfMusicLyricsClockPolicy::SnapshotMatchesPausedPosition(SnapshotPositionMs, PreviousPositionMs, m_ClockPauseOffsetMs))
+			m_ClockPauseOffsetMs = 0;
+		m_ClockPauseStartedAtTick = 0;
+	}
+
+	int64_t CorrectedPositionMs = std::max<int64_t>(0, SnapshotPositionMs - m_ClockPauseOffsetMs);
+	if(m_ClockPauseOffsetMs > 0 && std::llabs(SnapshotPositionMs - (PreviousPositionMs + m_ClockPauseOffsetMs)) > 350)
+	{
+		// A discontinuity after pause compensation is a seek or provider correction.
+		m_ClockPauseOffsetMs = 0;
+		CorrectedPositionMs = SnapshotPositionMs;
+	}
+	const int64_t PositionCorrectionMs = CorrectedPositionMs - PreviousPositionMs;
+	if(PositionCorrectionMs > LYRICS_SEEK_BACKWARD_RESET_MS || PositionCorrectionMs < -LYRICS_SEEK_BACKWARD_RESET_MS)
+		ResetAdvancedPairAnimation();
+	if(m_ClockPlaying && CorrectedPositionMs + LYRICS_SEEK_BACKWARD_RESET_MS < PreviousPositionMs)
+		ClearLayoutState();
+
 	// Follow extrapolated media position 1:1. ApplySnapshot no longer sawtooths
 	// backwards on stale polls, so this stays smooth and on timing.
-	m_ClockPositionMs = SnapshotPositionMs;
+	m_ClockPositionMs = CorrectedPositionMs;
 	m_ClockTick = Now;
 	m_ClockPlaying = true;
 	if(m_ClockDurationMs > 0)
@@ -549,7 +926,7 @@ void CMusicPlayerLyrics::SyncMediaClock(int64_t SnapshotPositionMs, int64_t Dura
 
 void CMusicPlayerLyrics::Update(IHttp *pHttp, const char *pTitle, const char *pArtist, const char *pAlbum, int64_t DurationMs, int64_t SnapshotPositionMs, bool Playing)
 {
-	ProcessRequest();
+	ProcessRequest(pHttp);
 
 	m_TrackTitle = (pTitle != nullptr && pTitle[0] != '\0') ? pTitle : "";
 
@@ -573,6 +950,12 @@ void CMusicPlayerLyrics::Update(IHttp *pHttp, const char *pTitle, const char *pA
 	if(NewTrack)
 	{
 		AbortRequest();
+		m_FallbackAttempted = false;
+		m_FallbackTitle = AmfLyricsSearch::RemoveOfficialSuffix(pTitle);
+		if(m_FallbackTitle == pTitle) m_FallbackTitle.clear();
+		m_FallbackArtist = pArtist;
+		m_FallbackAlbum = pAlbum ? pAlbum : "";
+		m_FallbackDurationMs = DurationMs;
 		m_ActiveKey = Key;
 		m_vLines.clear();
 		ClearActiveTrack();
@@ -596,7 +979,10 @@ void CMusicPlayerLyrics::Update(IHttp *pHttp, const char *pTitle, const char *pA
 	if(m_DisplayState == EDisplayState::Offline && !m_pRequest)
 	{
 		if(m_OfflineRetryAt == 0 || time_get() >= m_OfflineRetryAt)
+		{
+			m_FallbackAttempted = false;
 			StartRequest(pHttp, pTitle, pArtist, pAlbum, DurationMs);
+		}
 	}
 }
 
@@ -699,12 +1085,14 @@ void CMusicPlayerLyrics::EnsureLayout(ITextRender *pTextRender, float FontSize, 
 	else
 	{
 		m_LayoutValid = false;
+		m_LayoutMinCharacterBearingY = 0.0f;
 		return;
 	}
 
 	if(Text.empty())
 	{
 		m_LayoutValid = false;
+		m_LayoutMinCharacterBearingY = 0.0f;
 		return;
 	}
 
@@ -714,7 +1102,8 @@ void CMusicPlayerLyrics::EnsureLayout(ITextRender *pTextRender, float FontSize, 
 	m_LayoutText = Text;
 	m_LayoutFontSize = FontSize;
 	m_vCharMetrics.clear();
-	m_BaseLineWidth = pTextRender->TextWidth(FontSize, Text.c_str(), -1, -1.0f);
+	m_BaseLineWidth = CachedTextWidth(pTextRender, FontSize, Text.c_str(), -1, -1.0f,
+		&m_LayoutTextHeight, &m_LayoutMaxCharacterHeight, &m_LayoutMinCharacterBearingY);
 
 	// Prefix widths via full-string slices so kerning/bearing match the final draw.
 	const char *p = Text.c_str();
@@ -728,7 +1117,7 @@ void CMusicPlayerLyrics::EnsureLayout(ITextRender *pTextRender, float FontSize, 
 		SCharMetric Metric;
 		Metric.m_ByteOffset = (int)(pPrev - Text.c_str());
 		Metric.m_ByteLength = (int)(p - pPrev);
-		Metric.m_PrefixWidth = pTextRender->TextWidth(FontSize, Text.c_str(), Metric.m_ByteOffset, -1.0f);
+		Metric.m_PrefixWidth = CachedTextWidth(pTextRender, FontSize, Text.c_str(), Metric.m_ByteOffset);
 		m_vCharMetrics.push_back(Metric);
 	}
 
@@ -860,7 +1249,7 @@ void CMusicPlayerLyrics::Render(ITextRender *pTextRender, CUi *pUi, const CUIRec
 	if(pStatusText != nullptr)
 	{
 		pTextRender->TextColor(WhiteStatusText ? LYRICS_PASSED_COLOR : LYRICS_UPCOMING_COLOR);
-		const float Width = pTextRender->TextWidth(FontSize, pStatusText, -1, -1.0f);
+		const float Width = CachedTextWidth(pTextRender, FontSize, pStatusText);
 		pTextRender->Text(Area.x + (Area.w - Width) * 0.5f, Area.y + (Area.h - FontSize) * 0.5f, FontSize, pStatusText, -1.0f);
 		return;
 	}
@@ -973,13 +1362,13 @@ void CMusicPlayerLyrics::Render(ITextRender *pTextRender, CUi *pUi, const CUIRec
 			{
 				str_format(aDigit, sizeof(aDigit), "%d", CountdownDigit(DrawIndex));
 				pText = aDigit;
-				TextW = pTextRender->TextWidth(FontSize, aDigit, -1, -1.0f);
+				TextW = CachedTextWidth(pTextRender, FontSize, aDigit);
 			}
 		}
 		else if(IsFallbackIndex(DrawIndex))
 		{
 			pText = (DrawIndex == m_CurrentLineIndex) ? m_LayoutText.c_str() : FallbackText(DrawIndex);
-			TextW = (DrawIndex == m_CurrentLineIndex) ? m_BaseLineWidth : pTextRender->TextWidth(FontSize, pText, -1, -1.0f);
+			TextW = (DrawIndex == m_CurrentLineIndex) ? m_BaseLineWidth : CachedTextWidth(pTextRender, FontSize, pText);
 		}
 		else
 		{
@@ -1027,15 +1416,15 @@ void CMusicPlayerLyrics::Render(ITextRender *pTextRender, CUi *pUi, const CUIRec
 		{
 			char aDigit[4];
 			str_format(aDigit, sizeof(aDigit), "%d", CountdownDigit(m_OutgoingLineIndex));
-			OutWidth = pTextRender->TextWidth(FontSize, aDigit, -1, -1.0f);
+			OutWidth = CachedTextWidth(pTextRender, FontSize, aDigit);
 		}
 		else if(IsFallbackIndex(m_OutgoingLineIndex))
 		{
-			OutWidth = pTextRender->TextWidth(FontSize, FallbackText(m_OutgoingLineIndex), -1, -1.0f);
+			OutWidth = CachedTextWidth(pTextRender, FontSize, FallbackText(m_OutgoingLineIndex));
 		}
 		else
 		{
-			OutWidth = pTextRender->TextWidth(FontSize, m_vLines[m_OutgoingLineIndex].m_Text.c_str(), -1, -1.0f);
+			OutWidth = CachedTextWidth(pTextRender, FontSize, m_vLines[m_OutgoingLineIndex].m_Text.c_str());
 		}
 		const float OutX = IsCountdownIndex(m_OutgoingLineIndex) ? CountdownTextCenterX - OutWidth * 0.5f : CenterX - OutWidth * 0.5f;
 		const int OutColorMode = IsMutedFallback(m_OutgoingLineIndex) ? 1 : 2;

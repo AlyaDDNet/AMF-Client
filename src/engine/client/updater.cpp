@@ -1,6 +1,9 @@
 #include "updater.h"
+#include "updater_archive_policy.h"
 #include "updater_launch_policy.h"
+#include "updater_version_policy.h"
 
+#include <base/hash.h>
 #include <base/io.h>
 #include <base/log.h>
 #include <base/math.h>
@@ -35,6 +38,8 @@ namespace
 constexpr const char *PRODUCTION_RELEASES_URL = "https://api.github.com/repos/AlyaDDNet/AMF-Client/releases?per_page=10";
 constexpr const char *UPDATE_ARCHIVE_PATH = "update/amfclient-release.zip";
 constexpr const char *DISTRIBUTION_MANIFEST_PATH = "amf_distribution_manifest.txt";
+constexpr const char *UPDATER_V2_PATH = "amfclient-updater-v2.exe";
+constexpr const char *LEGACY_UPDATER_PATH = "amfclient-updater.exe";
 constexpr const char *INSTALL_MIGRATOR_PATH = "amfclient-install-helper.exe";
 constexpr int64_t CHECK_COOLDOWN_SECONDS = 4;
 
@@ -63,75 +68,6 @@ std::string ToLowerAscii(const char *pStr)
 	return Lower;
 }
 
-void NormalizeVersionString(const char *pVersion, char *pBuf, int BufSize)
-{
-	if(BufSize <= 0)
-		return;
-	if(!pVersion)
-	{
-		pBuf[0] = '\0';
-		return;
-	}
-	while(*pVersion != '\0' && std::isspace(static_cast<unsigned char>(*pVersion)))
-		++pVersion;
-	if((pVersion[0] == 'v' || pVersion[0] == 'V') && std::isdigit(static_cast<unsigned char>(pVersion[1])))
-		++pVersion;
-	str_copy(pBuf, pVersion, BufSize);
-}
-
-std::vector<int> ExtractVersionNumbers(const char *pVersion)
-{
-	std::vector<int> vNumbers;
-	if(!pVersion)
-		return vNumbers;
-
-	int Current = -1;
-	for(const unsigned char *p = reinterpret_cast<const unsigned char *>(pVersion); *p != '\0'; ++p)
-	{
-		if(std::isdigit(*p))
-		{
-			if(Current < 0)
-				Current = 0;
-			Current = Current > 100000000 ? 1000000000 : Current * 10 + (*p - '0');
-		}
-		else if(Current >= 0)
-		{
-			vNumbers.push_back(Current);
-			Current = -1;
-		}
-	}
-	if(Current >= 0)
-		vNumbers.push_back(Current);
-	return vNumbers;
-}
-
-// Human-readable decorations (edition labels, "-beta") never decide the
-// release order. AMF updates use the structured numeric components only.
-int CompareVersionStrings(const char *pLeft, const char *pRight)
-{
-	char aLeftNormalized[64];
-	char aRightNormalized[64];
-	NormalizeVersionString(pLeft, aLeftNormalized, sizeof(aLeftNormalized));
-	NormalizeVersionString(pRight, aRightNormalized, sizeof(aRightNormalized));
-	const std::vector<int> vLeft = ExtractVersionNumbers(aLeftNormalized);
-	const std::vector<int> vRight = ExtractVersionNumbers(aRightNormalized);
-	if(!vLeft.empty() || !vRight.empty())
-	{
-		const size_t Num = std::max(vLeft.size(), vRight.size());
-		for(size_t i = 0; i < Num; ++i)
-		{
-			const int Left = i < vLeft.size() ? vLeft[i] : 0;
-			const int Right = i < vRight.size() ? vRight[i] : 0;
-			if(Left < Right)
-				return -1;
-			if(Left > Right)
-				return 1;
-		}
-		return 0;
-	}
-	return str_comp_nocase(aLeftNormalized, aRightNormalized);
-}
-
 int ScoreArchiveAsset(const char *pAssetName)
 {
 	if(!pAssetName)
@@ -154,7 +90,7 @@ int ScoreArchiveAsset(const char *pAssetName)
 	return Score;
 }
 
-bool ParseReleaseObject(const json_value *pJson, char *pVersion, int VersionSize, char *pArchiveName, int ArchiveNameSize, char *pArchiveUrl, int ArchiveUrlSize)
+bool ParseReleaseObject(const json_value *pJson, char *pVersion, int VersionSize, char *pArchiveName, int ArchiveNameSize, char *pArchiveUrl, int ArchiveUrlSize, char *pArchiveDigest, int ArchiveDigestSize)
 {
 	if(!pJson || pJson->type != json_object || json_boolean_get(json_object_get(pJson, "draft")))
 		return false;
@@ -168,6 +104,7 @@ bool ParseReleaseObject(const json_value *pJson, char *pVersion, int VersionSize
 	int BestScore = -1;
 	char aBestName[128] = "";
 	char aBestUrl[2048] = "";
+	char aBestDigest[65] = "";
 	for(int i = 0; i < json_array_length(pAssets); ++i)
 	{
 		const json_value *pAsset = json_array_get(pAssets, i);
@@ -175,27 +112,35 @@ bool ParseReleaseObject(const json_value *pJson, char *pVersion, int VersionSize
 			continue;
 		const char *pName = json_string_get(json_object_get(pAsset, "name"));
 		const char *pUrl = json_string_get(json_object_get(pAsset, "browser_download_url"));
+		const char *pDigest = json_string_get(json_object_get(pAsset, "digest"));
 		const int Score = ScoreArchiveAsset(pName);
-		if(!pName || !pUrl || Score < BestScore)
+		char aDigest[65];
+		if(!pName || !pUrl || Score < BestScore ||
+			!UpdaterArchivePolicy::IsTrustedReleaseAssetUrl(pUrl) ||
+			!UpdaterArchivePolicy::CopyGitHubSha256Digest(pDigest ? pDigest : "", aDigest, sizeof(aDigest)))
 			continue;
 		BestScore = Score;
 		str_copy(aBestName, pName, sizeof(aBestName));
 		str_copy(aBestUrl, pUrl, sizeof(aBestUrl));
+		str_copy(aBestDigest, aDigest, sizeof(aBestDigest));
 	}
 	if(BestScore < 0)
 		return false;
-	NormalizeVersionString(pReleaseVersion, pVersion, VersionSize);
+	char aNormalizedVersion[128];
+	UpdaterVersionPolicy::NormalizeVersionString(pReleaseVersion, aNormalizedVersion, sizeof(aNormalizedVersion));
+	str_copy(pVersion, aNormalizedVersion, VersionSize);
 	str_copy(pArchiveName, aBestName, ArchiveNameSize);
 	str_copy(pArchiveUrl, aBestUrl, ArchiveUrlSize);
+	str_copy(pArchiveDigest, aBestDigest, ArchiveDigestSize);
 	return true;
 }
 
-bool ParseLatestRelease(json_value *pJson, char *pVersion, int VersionSize, char *pArchiveName, int ArchiveNameSize, char *pArchiveUrl, int ArchiveUrlSize)
+bool ParseLatestRelease(json_value *pJson, char *pVersion, int VersionSize, char *pArchiveName, int ArchiveNameSize, char *pArchiveUrl, int ArchiveUrlSize, char *pArchiveDigest, int ArchiveDigestSize)
 {
 	if(!pJson)
 		return false;
 	if(pJson->type == json_object)
-		return ParseReleaseObject(pJson, pVersion, VersionSize, pArchiveName, ArchiveNameSize, pArchiveUrl, ArchiveUrlSize);
+		return ParseReleaseObject(pJson, pVersion, VersionSize, pArchiveName, ArchiveNameSize, pArchiveUrl, ArchiveUrlSize, pArchiveDigest, ArchiveDigestSize);
 	if(pJson->type != json_array)
 		return false;
 
@@ -203,19 +148,22 @@ bool ParseLatestRelease(json_value *pJson, char *pVersion, int VersionSize, char
 	char aBestVersion[64] = "";
 	char aBestArchiveName[128] = "";
 	char aBestArchiveUrl[2048] = "";
+	char aBestArchiveDigest[65] = "";
 	for(int i = 0; i < json_array_length(pJson); ++i)
 	{
 		char aCandidateVersion[64] = "";
 		char aCandidateArchiveName[128] = "";
 		char aCandidateArchiveUrl[2048] = "";
-		if(!ParseReleaseObject(json_array_get(pJson, i), aCandidateVersion, sizeof(aCandidateVersion), aCandidateArchiveName, sizeof(aCandidateArchiveName), aCandidateArchiveUrl, sizeof(aCandidateArchiveUrl)))
+		char aCandidateArchiveDigest[65] = "";
+		if(!ParseReleaseObject(json_array_get(pJson, i), aCandidateVersion, sizeof(aCandidateVersion), aCandidateArchiveName, sizeof(aCandidateArchiveName), aCandidateArchiveUrl, sizeof(aCandidateArchiveUrl), aCandidateArchiveDigest, sizeof(aCandidateArchiveDigest)))
 			continue;
-		if(!Found || CompareVersionStrings(aCandidateVersion, aBestVersion) > 0)
+		if(!Found || UpdaterVersionPolicy::CompareVersionStrings(aCandidateVersion, aBestVersion) > 0)
 		{
 			Found = true;
 			str_copy(aBestVersion, aCandidateVersion, sizeof(aBestVersion));
 			str_copy(aBestArchiveName, aCandidateArchiveName, sizeof(aBestArchiveName));
 			str_copy(aBestArchiveUrl, aCandidateArchiveUrl, sizeof(aBestArchiveUrl));
+			str_copy(aBestArchiveDigest, aCandidateArchiveDigest, sizeof(aBestArchiveDigest));
 		}
 	}
 	if(!Found)
@@ -223,6 +171,7 @@ bool ParseLatestRelease(json_value *pJson, char *pVersion, int VersionSize, char
 	str_copy(pVersion, aBestVersion, VersionSize);
 	str_copy(pArchiveName, aBestArchiveName, ArchiveNameSize);
 	str_copy(pArchiveUrl, aBestArchiveUrl, ArchiveUrlSize);
+	str_copy(pArchiveDigest, aBestArchiveDigest, ArchiveDigestSize);
 	return true;
 }
 
@@ -273,6 +222,7 @@ CUpdater::CUpdater()
 	m_aLatestVersion[0] = '\0';
 	m_aArchiveName[0] = '\0';
 	m_aArchiveUrl[0] = '\0';
+	m_aArchiveDigest[0] = '\0';
 	str_copy(m_aArchivePath, UPDATE_ARCHIVE_PATH, sizeof(m_aArchivePath));
 }
 
@@ -282,9 +232,26 @@ void CUpdater::Init()
 	m_pStorage = Kernel()->RequestInterface<IStorage>();
 	m_pHttp = Kernel()->RequestInterface<IHttp>();
 #if !defined(CONF_HEADLESS_CLIENT) && defined(CONF_FAMILY_WINDOWS)
+	CleanupLegacyUpdater();
 	if(LaunchPortableInstallMigration())
 		return;
 	m_bAutoCheckPending = true;
+#endif
+}
+
+void CUpdater::CleanupLegacyUpdater()
+{
+#if defined(CONF_FAMILY_WINDOWS)
+	if(!m_pStorage)
+		return;
+	char aUpdaterV2Path[IO_MAX_PATH_LENGTH];
+	char aLegacyUpdaterPath[IO_MAX_PATH_LENGTH];
+	m_pStorage->GetBinaryPathAbsolute(UPDATER_V2_PATH, aUpdaterV2Path, sizeof(aUpdaterV2Path));
+	m_pStorage->GetBinaryPathAbsolute(LEGACY_UPDATER_PATH, aLegacyUpdaterPath, sizeof(aLegacyUpdaterPath));
+	const bool HasUpdaterV2 = m_pStorage->FileExists(aUpdaterV2Path, IStorage::TYPE_ABSOLUTE);
+	const bool HasLegacyUpdater = m_pStorage->FileExists(aLegacyUpdaterPath, IStorage::TYPE_ABSOLUTE);
+	if(UpdaterArchivePolicy::ShouldAttemptLegacyUpdaterCleanup(HasUpdaterV2, HasLegacyUpdater))
+		m_pStorage->RemoveFile(aLegacyUpdaterPath, IStorage::TYPE_ABSOLUTE); // One quiet attempt per startup; retry naturally next time if locked.
 #endif
 }
 
@@ -418,7 +385,8 @@ void CUpdater::ParseReleaseTask()
 	char aVersion[64] = "";
 	char aArchiveName[128] = "";
 	char aArchiveUrl[2048] = "";
-	const bool Parsed = pJson && ParseLatestRelease(pJson, aVersion, sizeof(aVersion), aArchiveName, sizeof(aArchiveName), aArchiveUrl, sizeof(aArchiveUrl));
+	char aArchiveDigest[65] = "";
+	const bool Parsed = pJson && ParseLatestRelease(pJson, aVersion, sizeof(aVersion), aArchiveName, sizeof(aArchiveName), aArchiveUrl, sizeof(aArchiveUrl), aArchiveDigest, sizeof(aArchiveDigest));
 	if(pJson)
 		json_value_free(pJson);
 
@@ -429,11 +397,12 @@ void CUpdater::ParseReleaseTask()
 		SetCurrentState(IUpdater::FAIL);
 		return;
 	}
-	if(CompareVersionStrings(aVersion, CLIENT_RELEASE_VERSION) <= 0)
+	if(UpdaterVersionPolicy::CompareVersionStrings(aVersion, CLIENT_RELEASE_VERSION) <= 0)
 	{
 		m_aLatestVersion[0] = '\0';
 		m_aArchiveName[0] = '\0';
 		m_aArchiveUrl[0] = '\0';
+		m_aArchiveDigest[0] = '\0';
 		SetStatus("AMF Client is up to date");
 		SetCurrentState(IUpdater::CLEAN);
 		return;
@@ -441,6 +410,7 @@ void CUpdater::ParseReleaseTask()
 	str_copy(m_aLatestVersion, aVersion, sizeof(m_aLatestVersion));
 	str_copy(m_aArchiveName, aArchiveName, sizeof(m_aArchiveName));
 	str_copy(m_aArchiveUrl, aArchiveUrl, sizeof(m_aArchiveUrl));
+	str_copy(m_aArchiveDigest, aArchiveDigest, sizeof(m_aArchiveDigest));
 	SetStatus("AMF Client update available");
 	SetCurrentState(IUpdater::VERSION_AVAILABLE);
 }
@@ -477,11 +447,11 @@ bool CUpdater::LaunchUpdaterAndQuit()
 		SetStatus("Downloaded update archive is missing");
 		return false;
 	}
-	m_pStorage->GetBinaryPathAbsolute("amfclient-updater.exe", aUpdaterPath, sizeof(aUpdaterPath));
+	m_pStorage->GetBinaryPathAbsolute(UPDATER_V2_PATH, aUpdaterPath, sizeof(aUpdaterPath));
 	m_pStorage->GetBinaryPathAbsolute(PLAT_CLIENT_EXEC, aExePath, sizeof(aExePath));
-	if(!m_pStorage->FileExists(aUpdaterPath, IStorage::TYPE_ABSOLUTE) || !m_pStorage->FileExists(aExePath, IStorage::TYPE_ABSOLUTE))
+	if(!UpdaterArchivePolicy::CanLaunchProtectedUpdater(m_pStorage->FileExists(aUpdaterPath, IStorage::TYPE_ABSOLUTE)) || !m_pStorage->FileExists(aExePath, IStorage::TYPE_ABSOLUTE))
 	{
-		SetStatus("Updater or client executable is missing");
+		SetStatus("Protected updater v2 or client executable is missing; no legacy updater fallback is allowed");
 		return false;
 	}
 	str_copy(aInstallDir, aExePath, sizeof(aInstallDir));
@@ -573,7 +543,22 @@ void CUpdater::Update()
 	}
 	else if(m_TaskKind == ETaskKind::DOWNLOAD_ARCHIVE)
 	{
+		char aArchivePath[IO_MAX_PATH_LENGTH];
+		m_pStorage->GetBinaryPath(m_aArchivePath, aArchivePath, sizeof(aArchivePath));
+		SHA256_DIGEST ActualDigest{};
+		char aActualDigest[SHA256_MAXSTRSIZE];
+		const bool DigestMatches = m_aArchiveDigest[0] != '\0' &&
+			m_pStorage->CalculateHashes(aArchivePath, IStorage::TYPE_ABSOLUTE, &ActualDigest);
+		if(DigestMatches)
+			sha256_str(ActualDigest, aActualDigest, sizeof(aActualDigest));
 		ResetTask();
+		if(!DigestMatches || !UpdaterArchivePolicy::MatchesSha256Hex(m_aArchiveDigest, aActualDigest))
+		{
+			m_pStorage->RemoveBinaryFile(m_aArchivePath);
+			SetStatus("Downloaded update failed SHA-256 verification");
+			SetCurrentState(IUpdater::FAIL);
+			return;
+		}
 		SetPercent(100);
 		SetStatus(m_aArchiveName[0] != '\0' ? m_aArchiveName : "AMF Client update");
 		SetCurrentState(IUpdater::NEED_RESTART);

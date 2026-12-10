@@ -2,7 +2,13 @@
 #include "music_player.h"
 
 #include "music_player_artwork.h"
+#include "music_player_controls.h"
+#include "music_player_layout_policy.h"
 #include "music_player_lyrics.h"
+#include "music_player_uia.h"
+#include "media_session_lifecycle.h"
+
+#include <game/client/components/tclient/amf_font_policy.h>
 
 #include "visualizer/analyzer.h"
 #include "visualizer/service.h"
@@ -17,6 +23,7 @@
 #include <engine/engine.h>
 #include <engine/font_icons.h>
 #include <engine/graphics.h>
+#include <engine/image.h>
 #include <engine/shared/config.h>
 #include <engine/shared/http.h>
 #include <engine/shared/jobs.h>
@@ -30,12 +37,15 @@
 #include "media_decoder.h"
 #include <game/client/components/scoreboard.h>
 #include <game/client/gameclient.h>
+#include <game/client/lineinput.h>
 #include <game/client/smooth_ui.h>
 #include <game/client/ui.h>
+#include <game/client/ui_scrollregion.h>
 #include <game/localization.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -45,10 +55,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <numeric>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -65,6 +77,22 @@
 
 #if defined(CONF_FAMILY_WINDOWS) && __has_include(<winrt/Windows.Media.Control.h>)
 #define BC_MUSICPLAYER_HAS_WINRT 1
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef NOBITMAP
+#define NOBITMAP
+#endif
+#define IStorage BCMusicPlayerIStorage
+#include <windows.h>
+#include <appmodel.h>
+#include <audiopolicy.h>
+#include <endpointvolume.h>
+#include <mmdeviceapi.h>
+#include <propkey.h>
+#include <propsys.h>
+#include <shlobj_core.h>
+#undef IStorage
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Media.Control.h>
@@ -88,7 +116,6 @@ namespace
 	static constexpr float VISUALIZER_ATTACK_RATE = 46.0f;
 	static constexpr float VISUALIZER_RELEASE_RATE = 19.0f;
 	static constexpr int COVER_BAR_TINT_CELLS = MUSIC_PLAYER_MAX_VISUALIZER_BARS * COVER_BAR_SEGMENTS;
-
 	static CUIRect HudToUiRect(const CUIRect &HudRect, const CUIRect &UiScreen, float HudWidth, float HudHeight)
 	{
 		CUIRect UiRect;
@@ -124,15 +151,35 @@ namespace
 		return {true, ScreenMousePos * vec2(HudWidth, HudHeight) / WindowSize};
 	}
 
+	static std::atomic<int> s_MusicPlayerDebugLevel{0};
+
 	static bool MusicPlayerDebugEnabled(int Level)
 	{
-		return g_Config.m_AmfMusicPlayerDebug >= Level;
+		const int CurrentLevel = g_Config.m_AmfMusicPlayerDebug;
+		s_MusicPlayerDebugLevel.store(CurrentLevel, std::memory_order_relaxed);
+		return CurrentLevel >= Level;
+	}
+
+	[[gnu::format(printf, 4, 5)]]
+	static void MusicPlayerDebugLogAtLevel(int CurrentLevel, int Level, const char *pSubsystem, const char *pFmt, ...)
+	{
+		if(CurrentLevel < Level)
+			return;
+
+		char aMsg[1024];
+		va_list Args;
+		va_start(Args, pFmt);
+		str_format_v(aMsg, sizeof(aMsg), pFmt, Args);
+		va_end(Args);
+		dbg_msg("music_player", "[%s] %s", pSubsystem, aMsg);
 	}
 
 	[[gnu::format(printf, 3, 4)]]
 	static void MusicPlayerDebugLog(int Level, const char *pSubsystem, const char *pFmt, ...)
 	{
-		if(!MusicPlayerDebugEnabled(Level))
+		const int CurrentLevel = g_Config.m_AmfMusicPlayerDebug;
+		s_MusicPlayerDebugLevel.store(CurrentLevel, std::memory_order_relaxed);
+		if(CurrentLevel < Level)
 			return;
 
 		char aMsg[1024];
@@ -210,14 +257,37 @@ namespace
 		std::string m_Album;
 		int64_t m_DurationMs = 0;
 		int64_t m_PositionMs = 0;
+		int64_t m_TimelineStartMs = 0;
+		int64_t m_TimelineEndMs = 0;
+		int64_t m_MinSeekMs = 0;
+		int64_t m_MaxSeekMs = 0;
+		int64_t m_TimelineAgeMs = -1;
+		bool m_IsPlaybackPositionEnabled = false;
 		// Windows reports the media timeline together with this FileTime timestamp.
 		// It lets the HUD distinguish a fresh seek/update from the same stale
 		// timeline sample being returned again by a media provider.
 		int64_t m_TimelineUpdatedTicks = 0;
+		uint64_t m_Generation = 0;
 		EMusicPlaybackState m_PlaybackState = EMusicPlaybackState::STOPPED;
 		bool m_CanPrev = false;
 		bool m_CanPlayPause = false;
 		bool m_CanNext = false;
+		bool m_CanSeek = false;
+		bool m_SoundCloudFallbackTimeline = false;
+		// UI Automation data is accepted only as a SoundCloud fallback when the
+		// Windows media session has no usable timeline.
+		bool m_HasSoundCloudUiaMetadata = false;
+		int64_t m_SoundCloudUiaPositionMs = 0;
+		int64_t m_SoundCloudUiaDurationMs = 0;
+		uint64_t m_SoundCloudUiaRequestId = 0;
+		uint64_t m_SoundCloudUiaSyncEpoch = 0;
+		int64_t m_SoundCloudUiaSampleAtTick = 0;
+		uintptr_t m_SoundCloudUiaSessionIdentity = 0;
+		std::string m_SoundCloudUiaTrackIdentity;
+		std::string m_SourceAppUserModelId;
+		bool m_CanSetVolume = false;
+		float m_SourceVolume = 1.0f;
+		bool m_SourceMuted = false;
 		bool m_HasVisualizer = false;
 		SMusicArt m_Art;
 		BestClientVisualizer::SVisualizerFrame m_Visualizer;
@@ -456,8 +526,11 @@ namespace
 				std::lock_guard<std::mutex> Lock(m_Mutex);
 				if(m_Shutdown)
 					return;
-				m_aPublished.fill(0.18f);
 				m_Reset = true;
+			}
+			{
+				std::lock_guard<std::mutex> PublishedLock(m_PublishedMutex);
+				m_aPublished.fill(0.18f);
 			}
 			m_Cv.notify_one();
 		}
@@ -476,7 +549,7 @@ namespace
 
 		std::array<float, MUSIC_PLAYER_MAX_VISUALIZER_BARS> Levels() const
 		{
-			std::lock_guard<std::mutex> Lock(m_Mutex);
+			std::lock_guard<std::mutex> Lock(m_PublishedMutex);
 			return m_aPublished;
 		}
 
@@ -513,12 +586,16 @@ namespace
 
 				std::lock_guard<std::mutex> Lock(m_Mutex);
 				if(!m_Reset)
+				{
+					std::lock_guard<std::mutex> PublishedLock(m_PublishedMutex);
 					m_aPublished = m_aLevels;
+				}
 			}
 		}
 
 		std::thread m_Thread;
 		mutable std::mutex m_Mutex;
+		mutable std::mutex m_PublishedMutex;
 		std::condition_variable m_Cv;
 		bool m_Shutdown = false;
 		bool m_HasInput = false;
@@ -536,9 +613,13 @@ namespace
 
 		virtual void SetEnabled(bool Enabled) { (void)Enabled; }
 		virtual bool Poll(SNowPlayingSnapshot &Out) = 0;
+		virtual bool ConsumeAuthoritativeEmpty() { return false; }
 		virtual void Previous() = 0;
 		virtual void PlayPause() = 0;
 		virtual void Next() = 0;
+		virtual void Seek(int64_t PositionMs, uint64_t Generation, const AmfMusicPlayerControls::SSeekContext &Context) { (void)PositionMs; (void)Generation; (void)Context; }
+		virtual void SetSourceVolume(float Volume, uint64_t Generation) { (void)Volume; (void)Generation; }
+		virtual void ToggleSourceMute(uint64_t Generation) { (void)Generation; }
 	};
 
 	static bool IsUrlScheme(const std::string &Url, const char *pScheme)
@@ -1122,19 +1203,783 @@ namespace
 	namespace WmControl = winrt::Windows::Media::Control;
 	namespace WStreams = winrt::Windows::Storage::Streams;
 
+	class CWindowsAudioVolumeController
+	{
+		struct SVolumeState
+		{
+			std::mutex m_Mutex;
+			std::condition_variable m_Cv;
+			bool m_Shutdown = false;
+			bool m_SourceChanged = false;
+			bool m_RescanRequested = false;
+			bool m_StateRefreshRequested = false;
+			bool m_SetVolumeRequested = false;
+			bool m_ToggleMuteRequested = false;
+			std::string m_SourceAppUserModelId;
+			uint64_t m_Generation = 0;
+			float m_RequestedVolume = 1.0f;
+			uint64_t m_CommandGeneration = 0;
+			struct
+			{
+				bool m_Enabled = false;
+				float m_Volume = 1.0f;
+				bool m_Muted = false;
+				uint64_t m_Generation = 0;
+			} m_Snapshot;
+		};
+
+		static void NotifyRescan(const std::weak_ptr<SVolumeState> &WeakState)
+		{
+			if(const auto pState = WeakState.lock())
+			{
+				{
+					std::lock_guard<std::mutex> Lock(pState->m_Mutex);
+					if(pState->m_Shutdown)
+						return;
+					pState->m_RescanRequested = true;
+				}
+				pState->m_Cv.notify_one();
+			}
+		}
+
+		static void NotifyVolumeChanged(const std::weak_ptr<SVolumeState> &WeakState)
+		{
+			if(const auto pState = WeakState.lock())
+			{
+				{
+					std::lock_guard<std::mutex> Lock(pState->m_Mutex);
+					if(pState->m_Shutdown)
+						return;
+					pState->m_StateRefreshRequested = true;
+				}
+				pState->m_Cv.notify_one();
+			}
+		}
+
+		class CAudioSessionCreatedSink final : public IAudioSessionNotification
+		{
+			std::atomic<ULONG> m_References{1};
+			std::weak_ptr<SVolumeState> m_WeakState;
+
+		public:
+			explicit CAudioSessionCreatedSink(std::weak_ptr<SVolumeState> WeakState) : m_WeakState(std::move(WeakState)) {}
+			HRESULT STDMETHODCALLTYPE QueryInterface(REFIID Iid, void **ppvObject) override
+			{
+				if(!ppvObject)
+					return E_POINTER;
+				*ppvObject = nullptr;
+				if(Iid == __uuidof(IUnknown) || Iid == __uuidof(IAudioSessionNotification))
+					*ppvObject = static_cast<IAudioSessionNotification *>(this);
+				else
+					return E_NOINTERFACE;
+				AddRef();
+				return S_OK;
+			}
+			ULONG STDMETHODCALLTYPE AddRef() override { return ++m_References; }
+			ULONG STDMETHODCALLTYPE Release() override
+			{
+				const ULONG References = --m_References;
+				if(References == 0)
+					delete this;
+				return References;
+			}
+			HRESULT STDMETHODCALLTYPE OnSessionCreated(IAudioSessionControl *) override
+			{
+				NotifyRescan(m_WeakState);
+				return S_OK;
+			}
+		};
+
+		class CAudioSessionEventsSink final : public IAudioSessionEvents
+		{
+			std::atomic<ULONG> m_References{1};
+			std::weak_ptr<SVolumeState> m_WeakState;
+
+		public:
+			explicit CAudioSessionEventsSink(std::weak_ptr<SVolumeState> WeakState) : m_WeakState(std::move(WeakState)) {}
+			HRESULT STDMETHODCALLTYPE QueryInterface(REFIID Iid, void **ppvObject) override
+			{
+				if(!ppvObject)
+					return E_POINTER;
+				*ppvObject = nullptr;
+				if(Iid == __uuidof(IUnknown) || Iid == __uuidof(IAudioSessionEvents))
+					*ppvObject = static_cast<IAudioSessionEvents *>(this);
+				else
+					return E_NOINTERFACE;
+				AddRef();
+				return S_OK;
+			}
+			ULONG STDMETHODCALLTYPE AddRef() override { return ++m_References; }
+			ULONG STDMETHODCALLTYPE Release() override
+			{
+				const ULONG References = --m_References;
+				if(References == 0)
+					delete this;
+				return References;
+			}
+			HRESULT STDMETHODCALLTYPE OnDisplayNameChanged(LPCWSTR, LPCGUID) override { return S_OK; }
+			HRESULT STDMETHODCALLTYPE OnIconPathChanged(LPCWSTR, LPCGUID) override { return S_OK; }
+			HRESULT STDMETHODCALLTYPE OnSimpleVolumeChanged(float, BOOL, LPCGUID) override
+			{
+				NotifyVolumeChanged(m_WeakState);
+				return S_OK;
+			}
+			HRESULT STDMETHODCALLTYPE OnChannelVolumeChanged(DWORD, float *, DWORD, LPCGUID) override
+			{
+				NotifyVolumeChanged(m_WeakState);
+				return S_OK;
+			}
+			HRESULT STDMETHODCALLTYPE OnGroupingParamChanged(LPCGUID, LPCGUID) override { return S_OK; }
+			HRESULT STDMETHODCALLTYPE OnStateChanged(AudioSessionState State) override
+			{
+				if(State == AudioSessionStateExpired)
+					NotifyRescan(m_WeakState);
+				else
+					NotifyVolumeChanged(m_WeakState);
+				return S_OK;
+			}
+			HRESULT STDMETHODCALLTYPE OnSessionDisconnected(AudioSessionDisconnectReason) override
+			{
+				NotifyRescan(m_WeakState);
+				return S_OK;
+			}
+		};
+
+		class CEndpointNotificationSink final : public IMMNotificationClient
+		{
+			std::atomic<ULONG> m_References{1};
+			std::weak_ptr<SVolumeState> m_WeakState;
+
+		public:
+			explicit CEndpointNotificationSink(std::weak_ptr<SVolumeState> WeakState) : m_WeakState(std::move(WeakState)) {}
+			HRESULT STDMETHODCALLTYPE QueryInterface(REFIID Iid, void **ppvObject) override
+			{
+				if(!ppvObject)
+					return E_POINTER;
+				*ppvObject = nullptr;
+				if(Iid == __uuidof(IUnknown) || Iid == __uuidof(IMMNotificationClient))
+					*ppvObject = static_cast<IMMNotificationClient *>(this);
+				else
+					return E_NOINTERFACE;
+				AddRef();
+				return S_OK;
+			}
+			ULONG STDMETHODCALLTYPE AddRef() override { return ++m_References; }
+			ULONG STDMETHODCALLTYPE Release() override
+			{
+				const ULONG References = --m_References;
+				if(References == 0)
+					delete this;
+				return References;
+			}
+			HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR, DWORD) override { NotifyRescan(m_WeakState); return S_OK; }
+			HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { NotifyRescan(m_WeakState); return S_OK; }
+			HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { NotifyRescan(m_WeakState); return S_OK; }
+			HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow, ERole, LPCWSTR) override { NotifyRescan(m_WeakState); return S_OK; }
+			HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { return S_OK; }
+		};
+
+		struct SObservedAudioSession
+		{
+			std::wstring m_InstanceId;
+			winrt::com_ptr<IAudioSessionControl> m_Control;
+			winrt::com_ptr<IAudioSessionControl2> m_Control2;
+			winrt::com_ptr<ISimpleAudioVolume> m_Volume;
+			winrt::com_ptr<IAudioSessionEvents> m_Events;
+		};
+
+		struct SObservedAudioEndpoint
+		{
+			std::wstring m_Id;
+			winrt::com_ptr<IMMDevice> m_Device;
+			winrt::com_ptr<IAudioSessionManager2> m_Manager;
+			winrt::com_ptr<IAudioSessionNotification> m_SessionNotification;
+			std::vector<SObservedAudioSession> m_vSessions;
+		};
+
+		std::shared_ptr<SVolumeState> m_pState = std::make_shared<SVolumeState>();
+		std::thread m_Worker;
+
+		static std::wstring ReadProcessPath(DWORD ProcessId)
+		{
+			HANDLE Process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, ProcessId);
+			if(!Process)
+				return {};
+			std::vector<wchar_t> vPath(32768);
+			DWORD Length = (DWORD)vPath.size();
+			const bool Success = QueryFullProcessImageNameW(Process, 0, vPath.data(), &Length) != FALSE;
+			CloseHandle(Process);
+			return Success ? std::wstring(vPath.data(), Length) : std::wstring();
+		}
+
+		static std::string ReadProcessStringIdentity(DWORD ProcessId, bool PackageFamily)
+		{
+			HANDLE Process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, ProcessId);
+			if(!Process)
+				return {};
+			UINT32 Length = 0;
+			LONG Status = PackageFamily ? GetPackageFamilyName(Process, &Length, nullptr) : GetApplicationUserModelId(Process, &Length, nullptr);
+			if(Status != ERROR_INSUFFICIENT_BUFFER || Length == 0 || Length > 512)
+			{
+				CloseHandle(Process);
+				return {};
+			}
+			std::vector<wchar_t> vValue(Length);
+			Status = PackageFamily ? GetPackageFamilyName(Process, &Length, vValue.data()) : GetApplicationUserModelId(Process, &Length, vValue.data());
+			CloseHandle(Process);
+			if(Status != ERROR_SUCCESS)
+				return {};
+			return winrt::to_string(winrt::hstring(vValue.data()));
+		}
+
+		static std::wstring ResolveExecutableFromAppId(const std::string &AppUserModelId)
+		{
+			for(const unsigned char Character : AppUserModelId)
+			{
+				if(!(std::isalnum(Character) || Character == '.' || Character == '_' || Character == '-' || Character == '!'))
+					return {};
+			}
+			try
+			{
+				std::wstring ParsingName = L"shell:AppsFolder\\";
+				ParsingName += winrt::to_hstring(AppUserModelId).c_str();
+				winrt::com_ptr<IPropertyStore> PropertyStore;
+				if(FAILED(SHGetPropertyStoreFromParsingName(ParsingName.c_str(), nullptr, GPS_DEFAULT, __uuidof(IPropertyStore), PropertyStore.put_void())))
+					return {};
+				PROPVARIANT RelaunchCommand;
+				PropVariantInit(&RelaunchCommand);
+				if(FAILED(PropertyStore->GetValue(PKEY_AppUserModel_RelaunchCommand, &RelaunchCommand)) || RelaunchCommand.vt != VT_LPWSTR || !RelaunchCommand.pwszVal)
+				{
+					PropVariantClear(&RelaunchCommand);
+					return {};
+				}
+				const std::wstring Command = RelaunchCommand.pwszVal;
+				PropVariantClear(&RelaunchCommand);
+				if(Command.empty())
+					return {};
+				std::wstring Executable;
+				if(Command.front() == L'"')
+				{
+					const size_t EndQuote = Command.find(L'"', 1);
+					if(EndQuote == std::wstring::npos)
+						return {};
+					Executable = Command.substr(1, EndQuote - 1);
+				}
+				else
+				{
+					const size_t EndSpace = Command.find_first_of(L" \t");
+					Executable = Command.substr(0, EndSpace);
+				}
+				if(Executable.size() < 5 || _wcsicmp(Executable.c_str() + Executable.size() - 4, L".exe") != 0)
+					return {};
+				return Executable;
+			}
+			catch(...)
+			{
+				return {};
+			}
+		}
+
+		static AmfMusicPlayerControls::SAudioSessionIdentity ReadSessionIdentity(IAudioSessionControl2 *pControl)
+		{
+			AmfMusicPlayerControls::SAudioSessionIdentity Identity;
+			DWORD ProcessId = 0;
+			if(!pControl || FAILED(pControl->GetProcessId(&ProcessId)) || ProcessId == 0)
+				return Identity;
+			Identity.m_AppUserModelId = ReadProcessStringIdentity(ProcessId, false);
+			Identity.m_PackageFamilyName = ReadProcessStringIdentity(ProcessId, true);
+			Identity.m_ExecutablePath = winrt::to_string(winrt::hstring(ReadProcessPath(ProcessId)));
+			return Identity;
+		}
+
+		static std::wstring SessionInstanceId(IAudioSessionControl2 *pControl)
+		{
+			LPWSTR pId = nullptr;
+			if(!pControl || FAILED(pControl->GetSessionInstanceIdentifier(&pId)) || !pId)
+				return {};
+			std::wstring Result = pId;
+			CoTaskMemFree(pId);
+			return Result;
+		}
+
+		static void UnregisterAudioSession(SObservedAudioSession &Session)
+		{
+			if(Session.m_Control && Session.m_Events)
+				Session.m_Control->UnregisterAudioSessionNotification(Session.m_Events.get());
+			Session.m_Events = nullptr;
+		}
+
+		static void UnregisterEndpoint(SObservedAudioEndpoint &Endpoint)
+		{
+			for(auto &Session : Endpoint.m_vSessions)
+				UnregisterAudioSession(Session);
+			Endpoint.m_vSessions.clear();
+			if(Endpoint.m_Manager && Endpoint.m_SessionNotification)
+				Endpoint.m_Manager->UnregisterSessionNotification(Endpoint.m_SessionNotification.get());
+			Endpoint.m_SessionNotification = nullptr;
+			Endpoint.m_Manager = nullptr;
+			Endpoint.m_Device = nullptr;
+		}
+
+		bool RefreshEndpointSessions(SObservedAudioEndpoint &Endpoint)
+		{
+			if(!Endpoint.m_Manager)
+				return false;
+			winrt::com_ptr<IAudioSessionEnumerator> Enumerator;
+			if(FAILED(Endpoint.m_Manager->GetSessionEnumerator(Enumerator.put())) || !Enumerator)
+				return false;
+			int Count = 0;
+			if(FAILED(Enumerator->GetCount(&Count)) || Count < 0 || Count > 4096)
+				return false;
+
+			struct SEnumeratedSession
+			{
+				std::wstring m_Id;
+				winrt::com_ptr<IAudioSessionControl> m_Control;
+				winrt::com_ptr<IAudioSessionControl2> m_Control2;
+			};
+			std::vector<SEnumeratedSession> vEnumerated;
+			vEnumerated.reserve((size_t)Count);
+			for(int i = 0; i < Count; ++i)
+			{
+				SEnumeratedSession Session;
+				if(FAILED(Enumerator->GetSession(i, Session.m_Control.put())) || !Session.m_Control ||
+					FAILED(Session.m_Control->QueryInterface(__uuidof(IAudioSessionControl2), Session.m_Control2.put_void())) || !Session.m_Control2)
+					return false;
+				AudioSessionState State = AudioSessionStateInactive;
+				if(FAILED(Session.m_Control->GetState(&State)))
+					return false;
+				if(State == AudioSessionStateExpired)
+					continue;
+				Session.m_Id = SessionInstanceId(Session.m_Control2.get());
+				if(Session.m_Id.empty())
+					return false;
+				vEnumerated.push_back(std::move(Session));
+			}
+
+			std::vector<bool> vReused(Endpoint.m_vSessions.size(), false);
+			std::vector<SObservedAudioSession> vNext;
+			vNext.reserve(vEnumerated.size());
+			for(auto &Found : vEnumerated)
+			{
+				const auto Existing = std::find_if(Endpoint.m_vSessions.begin(), Endpoint.m_vSessions.end(), [&](const auto &Candidate) { return Candidate.m_InstanceId == Found.m_Id; });
+				if(Existing != Endpoint.m_vSessions.end())
+				{
+					const size_t Index = (size_t)(Existing - Endpoint.m_vSessions.begin());
+					vReused[Index] = true;
+					vNext.push_back(std::move(*Existing));
+					continue;
+				}
+
+				SObservedAudioSession NewSession;
+				NewSession.m_InstanceId = std::move(Found.m_Id);
+				NewSession.m_Control = std::move(Found.m_Control);
+				NewSession.m_Control2 = std::move(Found.m_Control2);
+				NewSession.m_Control->QueryInterface(__uuidof(ISimpleAudioVolume), NewSession.m_Volume.put_void());
+				NewSession.m_Events.attach(new CAudioSessionEventsSink(m_pState));
+				if(FAILED(NewSession.m_Control->RegisterAudioSessionNotification(NewSession.m_Events.get())))
+					NewSession.m_Events = nullptr;
+				vNext.push_back(std::move(NewSession));
+			}
+
+			for(size_t i = 0; i < Endpoint.m_vSessions.size(); ++i)
+			{
+				if(!vReused[i])
+					UnregisterAudioSession(Endpoint.m_vSessions[i]);
+			}
+			Endpoint.m_vSessions = std::move(vNext);
+			return true;
+		}
+
+		bool RefreshEndpoints(winrt::com_ptr<IMMDeviceEnumerator> &Enumerator, std::vector<SObservedAudioEndpoint> &Endpoints)
+		{
+			if(!Enumerator)
+				return false;
+			winrt::com_ptr<IMMDeviceCollection> Collection;
+			if(FAILED(Enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, Collection.put())) || !Collection)
+				return false;
+			UINT Count = 0;
+			if(FAILED(Collection->GetCount(&Count)) || Count > 128)
+				return false;
+			std::vector<SObservedAudioEndpoint> vNext;
+			vNext.reserve(Count);
+			for(UINT i = 0; i < Count; ++i)
+			{
+				winrt::com_ptr<IMMDevice> Device;
+				if(FAILED(Collection->Item(i, Device.put())) || !Device)
+					return false;
+				LPWSTR pId = nullptr;
+				if(FAILED(Device->GetId(&pId)) || !pId)
+					return false;
+				const std::wstring Id = pId;
+				CoTaskMemFree(pId);
+				auto Existing = std::find_if(Endpoints.begin(), Endpoints.end(), [&](const auto &Candidate) { return Candidate.m_Id == Id; });
+				if(Existing != Endpoints.end())
+				{
+					vNext.push_back(std::move(*Existing));
+					continue;
+				}
+
+				SObservedAudioEndpoint Endpoint;
+				Endpoint.m_Id = Id;
+				Endpoint.m_Device = std::move(Device);
+				if(FAILED(Endpoint.m_Device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, Endpoint.m_Manager.put_void())) || !Endpoint.m_Manager)
+					continue;
+				Endpoint.m_SessionNotification.attach(new CAudioSessionCreatedSink(m_pState));
+				if(FAILED(Endpoint.m_Manager->RegisterSessionNotification(Endpoint.m_SessionNotification.get())))
+					Endpoint.m_SessionNotification = nullptr;
+				vNext.push_back(std::move(Endpoint));
+			}
+
+			for(auto &OldEndpoint : Endpoints)
+			{
+				if(std::find_if(vNext.begin(), vNext.end(), [&](const auto &Candidate) { return Candidate.m_Id == OldEndpoint.m_Id; }) == vNext.end())
+					UnregisterEndpoint(OldEndpoint);
+			}
+			Endpoints = std::move(vNext);
+			bool Success = true;
+			for(auto &Endpoint : Endpoints)
+				Success = RefreshEndpointSessions(Endpoint) && Success;
+			return Success;
+		}
+
+		void ResolveMatchingSession(const std::string &SourceAppId, const std::wstring &ResolvedPath, const std::vector<SObservedAudioEndpoint> &Endpoints, std::wstring &OutEndpointId, std::wstring &OutSessionId)
+		{
+			OutEndpointId.clear();
+			OutSessionId.clear();
+			std::vector<AmfMusicPlayerControls::SAudioSessionIdentity> vIdentities;
+			std::vector<std::pair<size_t, size_t>> vLocations;
+			for(size_t EndpointIndex = 0; EndpointIndex < Endpoints.size(); ++EndpointIndex)
+			{
+				for(size_t SessionIndex = 0; SessionIndex < Endpoints[EndpointIndex].m_vSessions.size(); ++SessionIndex)
+				{
+					const auto &Session = Endpoints[EndpointIndex].m_vSessions[SessionIndex];
+					if(!Session.m_Volume || !Session.m_Control2)
+						continue;
+					vIdentities.push_back(ReadSessionIdentity(Session.m_Control2.get()));
+					vLocations.emplace_back(EndpointIndex, SessionIndex);
+				}
+			}
+			const auto Match = AmfMusicPlayerControls::FindUniqueAudioSession(SourceAppId, winrt::to_string(winrt::hstring(ResolvedPath)), vIdentities);
+			if(!Match)
+				return;
+			const auto [EndpointIndex, SessionIndex] = vLocations[*Match];
+			OutEndpointId = Endpoints[EndpointIndex].m_Id;
+			OutSessionId = Endpoints[EndpointIndex].m_vSessions[SessionIndex].m_InstanceId;
+		}
+
+		static SObservedAudioSession *FindSession(std::vector<SObservedAudioEndpoint> &Endpoints, const std::wstring &EndpointId, const std::wstring &SessionId)
+		{
+			const auto Endpoint = std::find_if(Endpoints.begin(), Endpoints.end(), [&](const auto &Candidate) { return Candidate.m_Id == EndpointId; });
+			if(Endpoint == Endpoints.end())
+				return nullptr;
+			const auto Session = std::find_if(Endpoint->m_vSessions.begin(), Endpoint->m_vSessions.end(), [&](const auto &Candidate) { return Candidate.m_InstanceId == SessionId; });
+			return Session == Endpoint->m_vSessions.end() ? nullptr : &*Session;
+		}
+
+		void PublishVolume(std::vector<SObservedAudioEndpoint> &Endpoints, const std::string &SourceAppId, const std::wstring &EndpointId, const std::wstring &SessionId, uint64_t Generation)
+		{
+			bool Enabled = false;
+			float Volume = 1.0f;
+			bool Muted = false;
+			if(!SourceAppId.empty())
+			{
+				if(SObservedAudioSession *pSession = FindSession(Endpoints, EndpointId, SessionId))
+				{
+					BOOL NativeMuted = FALSE;
+					float NativeVolume = 0.0f;
+					if(pSession->m_Volume && SUCCEEDED(pSession->m_Volume->GetMasterVolume(&NativeVolume)) && SUCCEEDED(pSession->m_Volume->GetMute(&NativeMuted)))
+					{
+						Enabled = true;
+						Volume = std::clamp(NativeVolume, 0.0f, 1.0f);
+						Muted = NativeMuted != FALSE;
+					}
+				}
+			}
+			std::lock_guard<std::mutex> Lock(m_pState->m_Mutex);
+			if(m_pState->m_Shutdown || m_pState->m_SourceAppUserModelId != SourceAppId || m_pState->m_Generation != Generation)
+				return;
+			m_pState->m_Snapshot.m_Enabled = Enabled;
+			m_pState->m_Snapshot.m_Volume = Volume;
+			m_pState->m_Snapshot.m_Muted = Muted;
+			m_pState->m_Snapshot.m_Generation = Generation;
+		}
+
+		void WorkerMain()
+		{
+			try
+			{
+				winrt::init_apartment(winrt::apartment_type::multi_threaded);
+			}
+			catch(...)
+			{
+				return;
+			}
+
+			winrt::com_ptr<IMMDeviceEnumerator> Enumerator;
+			winrt::com_ptr<IMMNotificationClient> DeviceNotification;
+			std::vector<SObservedAudioEndpoint> Endpoints;
+			std::string SourceAppId;
+			std::wstring ResolvedPath;
+			std::wstring MatchedEndpointId;
+			std::wstring MatchedSessionId;
+			uint64_t Generation = 0;
+			while(true)
+			{
+				bool SourceChanged = false;
+				bool Rescan = false;
+				bool StateRefresh = false;
+				bool SetVolumeRequested = false;
+				bool ToggleMuteRequested = false;
+				float RequestedVolume = 1.0f;
+				uint64_t CommandGeneration = 0;
+				{
+					std::unique_lock<std::mutex> Lock(m_pState->m_Mutex);
+					m_pState->m_Cv.wait(Lock, [&]() {
+						return m_pState->m_Shutdown || m_pState->m_SourceChanged || m_pState->m_RescanRequested ||
+							m_pState->m_StateRefreshRequested || m_pState->m_SetVolumeRequested || m_pState->m_ToggleMuteRequested;
+					});
+					if(m_pState->m_Shutdown)
+						break;
+					SourceChanged = m_pState->m_SourceChanged;
+					m_pState->m_SourceChanged = false;
+					SourceAppId = m_pState->m_SourceAppUserModelId;
+					Generation = m_pState->m_Generation;
+					Rescan = m_pState->m_RescanRequested;
+					m_pState->m_RescanRequested = false;
+					StateRefresh = m_pState->m_StateRefreshRequested;
+					m_pState->m_StateRefreshRequested = false;
+					SetVolumeRequested = m_pState->m_SetVolumeRequested;
+					m_pState->m_SetVolumeRequested = false;
+					ToggleMuteRequested = m_pState->m_ToggleMuteRequested;
+					m_pState->m_ToggleMuteRequested = false;
+					RequestedVolume = m_pState->m_RequestedVolume;
+					CommandGeneration = m_pState->m_CommandGeneration;
+				}
+
+				if(SourceChanged)
+				{
+					MatchedEndpointId.clear();
+					MatchedSessionId.clear();
+					if(SourceAppId.empty())
+					{
+						for(auto &Endpoint : Endpoints)
+							UnregisterEndpoint(Endpoint);
+						Endpoints.clear();
+						if(Enumerator && DeviceNotification)
+							Enumerator->UnregisterEndpointNotificationCallback(DeviceNotification.get());
+						DeviceNotification = nullptr;
+						Enumerator = nullptr;
+						ResolvedPath.clear();
+					}
+					else
+				{
+					ResolvedPath = ResolveExecutableFromAppId(SourceAppId);
+					if(!Enumerator && SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(Enumerator.put()))))
+					{
+						DeviceNotification.attach(new CEndpointNotificationSink(m_pState));
+						if(FAILED(Enumerator->RegisterEndpointNotificationCallback(DeviceNotification.get())))
+							DeviceNotification = nullptr;
+					}
+					Rescan = true;
+				}
+			}
+
+				if(Rescan && !SourceAppId.empty() && Enumerator)
+			{
+				RefreshEndpoints(Enumerator, Endpoints);
+				ResolveMatchingSession(SourceAppId, ResolvedPath, Endpoints, MatchedEndpointId, MatchedSessionId);
+				StateRefresh = true;
+			}
+
+				if(CommandGeneration == Generation && !SourceAppId.empty() && !MatchedEndpointId.empty())
+				{
+					if(SObservedAudioSession *pSession = FindSession(Endpoints, MatchedEndpointId, MatchedSessionId))
+					{
+						if(SetVolumeRequested && pSession->m_Volume)
+						{
+							const HRESULT Result = pSession->m_Volume->SetMasterVolume(std::clamp(RequestedVolume, 0.0f, 1.0f), nullptr);
+							if(FAILED(Result))
+								dbg_msg("music", "Windows audio session rejected volume update (HRESULT 0x%08lx)", (unsigned long)Result);
+						}
+						if(ToggleMuteRequested && pSession->m_Volume)
+						{
+							BOOL Muted = FALSE;
+						if(SUCCEEDED(pSession->m_Volume->GetMute(&Muted)))
+							pSession->m_Volume->SetMute(!Muted, nullptr);
+						}
+						StateRefresh = true;
+					}
+				}
+
+				if(SourceChanged || Rescan || StateRefresh || SetVolumeRequested || ToggleMuteRequested)
+					PublishVolume(Endpoints, SourceAppId, MatchedEndpointId, MatchedSessionId, Generation);
+			}
+
+			for(auto &Endpoint : Endpoints)
+				UnregisterEndpoint(Endpoint);
+			Endpoints.clear();
+			if(Enumerator && DeviceNotification)
+				Enumerator->UnregisterEndpointNotificationCallback(DeviceNotification.get());
+			DeviceNotification = nullptr;
+			Enumerator = nullptr;
+			winrt::uninit_apartment();
+		}
+
+	public:
+		CWindowsAudioVolumeController() : m_Worker([this]() { WorkerMain(); }) {}
+		~CWindowsAudioVolumeController()
+		{
+			{
+				std::lock_guard<std::mutex> Lock(m_pState->m_Mutex);
+				m_pState->m_Shutdown = true;
+			}
+			m_pState->m_Cv.notify_one();
+			if(m_Worker.joinable())
+				m_Worker.join();
+		}
+
+		void SetSource(const std::string &AppUserModelId, uint64_t Generation)
+		{
+			{
+				std::lock_guard<std::mutex> Lock(m_pState->m_Mutex);
+				if(m_pState->m_SourceAppUserModelId == AppUserModelId && m_pState->m_Generation == Generation)
+					return;
+				m_pState->m_SourceAppUserModelId = AppUserModelId;
+				m_pState->m_Generation = Generation;
+				m_pState->m_Snapshot = {};
+				m_pState->m_Snapshot.m_Generation = Generation;
+				m_pState->m_SourceChanged = true;
+			}
+			m_pState->m_Cv.notify_one();
+		}
+
+		void SetVolume(float Volume, uint64_t Generation)
+		{
+			{
+				std::lock_guard<std::mutex> Lock(m_pState->m_Mutex);
+				// Keep accepting updates for the active source generation during a
+				// transient readback failure. The worker still applies the command
+				// only to the previously matched session identity.
+				if(m_pState->m_SourceAppUserModelId.empty() || m_pState->m_Generation != Generation)
+					return;
+				m_pState->m_RequestedVolume = std::clamp(Volume, 0.0f, 1.0f);
+				m_pState->m_CommandGeneration = Generation;
+				m_pState->m_SetVolumeRequested = true;
+			}
+			m_pState->m_Cv.notify_one();
+		}
+
+		void ToggleMute(uint64_t Generation)
+		{
+			{
+				std::lock_guard<std::mutex> Lock(m_pState->m_Mutex);
+				if(!m_pState->m_Snapshot.m_Enabled || m_pState->m_Generation != Generation)
+					return;
+				m_pState->m_CommandGeneration = Generation;
+				m_pState->m_ToggleMuteRequested = true;
+			}
+			m_pState->m_Cv.notify_one();
+		}
+
+		bool GetSnapshot(uint64_t Generation, float &Volume, bool &Muted) const
+		{
+			std::lock_guard<std::mutex> Lock(m_pState->m_Mutex);
+			if(!m_pState->m_Snapshot.m_Enabled || m_pState->m_Snapshot.m_Generation != Generation)
+				return false;
+			Volume = m_pState->m_Snapshot.m_Volume;
+			Muted = m_pState->m_Snapshot.m_Muted;
+			return true;
+		}
+	};
+
 	class CWindowsNowPlayingProvider final : public IMusicPlaybackProvider
 	{
+		using TSession = WmControl::GlobalSystemMediaTransportControlsSession;
+		using TManager = WmControl::GlobalSystemMediaTransportControlsSessionManager;
+		using TMediaProperties = WmControl::GlobalSystemMediaTransportControlsSessionMediaProperties;
+		enum class ENativeChangeKind
+		{
+			OTHER,
+			MEDIA_PROPERTIES,
+			PLAYBACK_INFO,
+			TIMELINE_PROPERTIES,
+		};
+
+		struct SWorkerState
+		{
+			std::mutex m_Mutex;
+			std::condition_variable m_Cv;
+			AmfMusicPlayerMediaSession::CSessionLifecycle m_Lifecycle;
+			bool m_Shutdown = false;
+			bool m_DisableRequested = false;
+			bool m_RequestPrev = false;
+			bool m_RequestPlayPause = false;
+			bool m_RequestNext = false;
+			bool m_RequestSeek = false;
+			int64_t m_SeekPositionMs = 0;
+			uint64_t m_SeekGeneration = 0;
+			AmfMusicPlayerControls::SSeekContext m_SeekContext;
+			bool m_ForceArtworkRefresh = false;
+			bool m_HasSnapshot = false;
+			SNowPlayingSnapshot m_LatestSnapshot;
+			uintptr_t m_SelectedSessionIdentity = 0;
+			std::string m_SelectedTrackIdentity;
+			std::string m_SelectedSourceAppUserModelId;
+			uint64_t m_SoundCloudUiaSyncEpoch = 1;
+			AmfMusicPlayerMediaSession::CSoundCloudUiaResyncCoalescer m_SoundCloudUiaResyncCoalescer;
+			AmfMusicPlayerMediaSession::CSoundCloudUiaFailureRetry m_SoundCloudUiaFailureRetry;
+		};
+
+		struct SObservedSession
+		{
+			TSession m_Session{nullptr};
+			TMediaProperties m_MediaProperties{nullptr};
+			std::shared_ptr<std::atomic_bool> m_pMediaPropertiesDirty = std::make_shared<std::atomic_bool>(true);
+			bool m_MediaPropertiesAttempted = false;
+			uintptr_t m_Identity = 0;
+			winrt::event_token m_MediaPropertiesToken{};
+			winrt::event_token m_PlaybackInfoToken{};
+			winrt::event_token m_TimelinePropertiesToken{};
+			bool m_HasMediaPropertiesToken = false;
+			bool m_HasPlaybackInfoToken = false;
+			bool m_HasTimelinePropertiesToken = false;
+		};
+
+		std::shared_ptr<SWorkerState> m_pState = std::make_shared<SWorkerState>();
+		CWindowsAudioVolumeController m_AudioVolume;
+		AmfMusicPlayerUia::CWorker m_SoundCloudUiaWorker;
 		std::thread m_WorkerThread;
-		std::mutex m_Mutex;
-		std::condition_variable m_Cv;
-		bool m_Shutdown = false;
-		bool m_Enabled = false;
-		bool m_PollRequested = false;
-		bool m_RequestPrev = false;
-		bool m_RequestPlayPause = false;
-		bool m_RequestNext = false;
-		bool m_HasSnapshot = false;
-		SNowPlayingSnapshot m_LatestSnapshot;
+
+		static void NotifyNativeChange(const std::weak_ptr<SWorkerState> &WeakState, bool ForceArtworkRefresh = false,
+			uintptr_t SoundCloudResyncSessionIdentity = 0, ENativeChangeKind ChangeKind = ENativeChangeKind::OTHER)
+		{
+			if(const auto pState = WeakState.lock())
+			{
+				{
+					std::lock_guard<std::mutex> Lock(pState->m_Mutex);
+					if(pState->m_Shutdown)
+						return;
+					if((SoundCloudResyncSessionIdentity == 0 || SoundCloudResyncSessionIdentity == pState->m_SelectedSessionIdentity) &&
+						AmfMusicPlayerUia::IsSoundCloudSource(pState->m_SelectedSourceAppUserModelId))
+					{
+						// TimelinePropertiesChanged also reports normal playback progress.
+						// Refresh GSMTC state, but never turn those clock ticks into UIA reads.
+						const auto Trigger = ChangeKind == ENativeChangeKind::TIMELINE_PROPERTIES ?
+							AmfMusicPlayerMediaSession::ESoundCloudUiaSyncTrigger::TIMELINE_TICK :
+							AmfMusicPlayerMediaSession::ESoundCloudUiaSyncTrigger::DISCRETE_CHANGE;
+						if(AmfMusicPlayerMediaSession::ShouldRequestSoundCloudUiaSync(Trigger) &&
+							++pState->m_SoundCloudUiaSyncEpoch == 0)
+							++pState->m_SoundCloudUiaSyncEpoch;
+						if(AmfMusicPlayerMediaSession::ShouldResetSoundCloudFailureRetries(Trigger))
+							pState->m_SoundCloudUiaFailureRetry.Reset();
+					}
+					pState->m_Lifecycle.NotifyNativeChange();
+					pState->m_ForceArtworkRefresh = pState->m_ForceArtworkRefresh || ForceArtworkRefresh;
+				}
+				pState->m_Cv.notify_one();
+			}
+		}
 
 		static int64_t ToMilliseconds(winrt::Windows::Foundation::TimeSpan TimeSpan)
 		{
@@ -1214,6 +2059,16 @@ namespace
 			return Session ? winrt::to_string(Session.SourceAppUserModelId()) : std::string();
 		}
 
+		static uintptr_t SessionIdentity(const TSession &Session)
+		{
+			if(!Session)
+				return 0;
+			// Use COM identity rather than SourceAppUserModelId: a browser can
+			// expose multiple independent media sessions under the same app ID.
+			IUnknown *pUnknown = winrt::get_unknown(Session);
+			return reinterpret_cast<uintptr_t>(pUnknown);
+		}
+
 		static WmControl::GlobalSystemMediaTransportControlsSessionManager RequestManager()
 		{
 			try
@@ -1243,9 +2098,7 @@ namespace
 			}
 		}
 
-		using TMediaProperties = WmControl::GlobalSystemMediaTransportControlsSessionMediaProperties;
-
-		bool QuerySession(const WmControl::GlobalSystemMediaTransportControlsSession &Session, SNowPlayingSnapshot &Out, TMediaProperties &OutMediaProperties)
+		bool QuerySession(const WmControl::GlobalSystemMediaTransportControlsSession &Session, SObservedSession *pObserved, SNowPlayingSnapshot &Out, TMediaProperties &OutMediaProperties)
 		{
 			Out = SNowPlayingSnapshot();
 			if(!Session)
@@ -1260,18 +2113,22 @@ namespace
 				Out.m_PlaybackState = TranslatePlaybackState(PlaybackInfo.PlaybackStatus());
 
 				auto Timeline = Session.GetTimelineProperties();
-				// Position is already a media-timeline offset. StartTime is only used
-				// to derive the total playable duration, matching the donor semantics.
-				Out.m_PositionMs = ToMilliseconds(Timeline.Position());
-				Out.m_DurationMs = std::max<int64_t>(0, ToMilliseconds(Timeline.EndTime()) - ToMilliseconds(Timeline.StartTime()));
+				Out.m_TimelineStartMs = ToMilliseconds(Timeline.StartTime());
+				Out.m_TimelineEndMs = ToMilliseconds(Timeline.EndTime());
+				Out.m_MinSeekMs = ToMilliseconds(Timeline.MinSeekTime());
+				Out.m_MaxSeekMs = ToMilliseconds(Timeline.MaxSeekTime());
+				Out.m_DurationMs = std::max<int64_t>(0, Out.m_TimelineEndMs - Out.m_TimelineStartMs);
+				Out.m_PositionMs = std::max<int64_t>(0, ToMilliseconds(Timeline.Position()) - Out.m_TimelineStartMs);
 				const auto TimelineUpdated = Timeline.LastUpdatedTime();
 				Out.m_TimelineUpdatedTicks = TimelineUpdated.time_since_epoch().count();
-				if(Out.m_PlaybackState == EMusicPlaybackState::PLAYING && Out.m_TimelineUpdatedTicks > 0)
+				Out.m_TimelineAgeMs = -1;
+				if(Out.m_TimelineUpdatedTicks > 0)
 				{
 					const int64_t ElapsedSinceTimelineUpdateMs = (winrt::clock::now() - TimelineUpdated).count() / 10000;
+					Out.m_TimelineAgeMs = ElapsedSinceTimelineUpdateMs;
 					// A DateTime from a bad provider must not turn into an arbitrary
 					// multi-day correction. Normal Windows media updates are recent.
-					if(ElapsedSinceTimelineUpdateMs >= 0 && ElapsedSinceTimelineUpdateMs <= 10000)
+					if(Out.m_PlaybackState == EMusicPlaybackState::PLAYING && ElapsedSinceTimelineUpdateMs >= 0 && ElapsedSinceTimelineUpdateMs <= 10000)
 						Out.m_PositionMs += ElapsedSinceTimelineUpdateMs;
 				}
 				if(Out.m_DurationMs > 0)
@@ -1280,26 +2137,60 @@ namespace
 				Out.m_CanPrev = Controls.IsPreviousEnabled();
 				Out.m_CanNext = Controls.IsNextEnabled();
 				Out.m_CanPlayPause = Controls.IsPauseEnabled() || Controls.IsPlayEnabled() || Controls.IsPlayPauseToggleEnabled();
+				Out.m_IsPlaybackPositionEnabled = Controls.IsPlaybackPositionEnabled();
+				Out.m_CanSeek = AmfMusicPlayerControls::IsSeekable({Out.m_TimelineStartMs, Out.m_TimelineEndMs, Out.m_MinSeekMs, Out.m_MaxSeekMs, Out.m_IsPlaybackPositionEnabled});
+				Out.m_SourceAppUserModelId = winrt::to_string(Session.SourceAppUserModelId());
 			}
 			catch(...)
 			{
 				return false;
 			}
 
-			try
+			const bool MediaPropertiesChanged = pObserved && pObserved->m_pMediaPropertiesDirty->exchange(false, std::memory_order_acq_rel);
+			const bool QueryMediaProperties = !pObserved || AmfMusicPlayerMediaSession::ShouldQueryMediaProperties(
+				pObserved->m_MediaPropertiesAttempted, MediaPropertiesChanged, pObserved->m_HasMediaPropertiesToken);
+			if(QueryMediaProperties)
 			{
-				auto MediaProps = Session.TryGetMediaPropertiesAsync().get();
-				OutMediaProperties = MediaProps;
-				Out.m_Title = winrt::to_string(MediaProps.Title());
-				Out.m_Artist = winrt::to_string(MediaProps.Artist());
-				Out.m_Album = winrt::to_string(MediaProps.AlbumTitle());
-				ApplyBrowserMediaFallbacks(Out.m_Title, Out.m_Artist,
-					winrt::to_string(MediaProps.Subtitle()),
-					winrt::to_string(MediaProps.AlbumArtist()));
-
+				if(pObserved)
+					pObserved->m_MediaPropertiesAttempted = true;
+				bool ReadSucceeded = false;
+				try
+				{
+					auto MediaPropertiesOperation = Session.TryGetMediaPropertiesAsync();
+					if(MediaPropertiesOperation)
+					{
+						auto MediaProps = MediaPropertiesOperation.get();
+						if(MediaProps)
+						{
+							OutMediaProperties = MediaProps;
+							if(pObserved)
+								pObserved->m_MediaProperties = MediaProps;
+							ReadSucceeded = true;
+						}
+					}
+				}
+				catch(...)
+				{
+				}
+				if(pObserved && !ReadSucceeded)
+					pObserved->m_pMediaPropertiesDirty->store(true, std::memory_order_release);
 			}
-			catch(...)
+			if(pObserved && !OutMediaProperties)
+				OutMediaProperties = pObserved->m_MediaProperties;
+			if(OutMediaProperties)
 			{
+				try
+				{
+					Out.m_Title = winrt::to_string(OutMediaProperties.Title());
+					Out.m_Artist = winrt::to_string(OutMediaProperties.Artist());
+					Out.m_Album = winrt::to_string(OutMediaProperties.AlbumTitle());
+					ApplyBrowserMediaFallbacks(Out.m_Title, Out.m_Artist,
+						winrt::to_string(OutMediaProperties.Subtitle()),
+						winrt::to_string(OutMediaProperties.AlbumArtist()));
+				}
+				catch(...)
+				{
+				}
 			}
 
 			if(Out.m_Art.m_Key.empty())
@@ -1322,18 +2213,45 @@ namespace
 			return Key;
 		}
 
-		static void ReadSelectedArtwork(const TMediaProperties &MediaProperties, SNowPlayingSnapshot &Out, const SNowPlayingSnapshot &PreviousSnapshot, std::string &CachedTrackKey, int64_t &LastArtworkReadMs)
+		static void ReadSelectedArtwork(const TMediaProperties &MediaProperties, SNowPlayingSnapshot &Out, const SNowPlayingSnapshot &PreviousSnapshot, std::string &CachedTrackKey, int64_t &LastArtworkReadMs, bool ForceRefresh)
 		{
 			const int64_t NowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 			const std::string TrackKey = ArtworkTrackKey(Out);
-			if(TrackKey == ArtworkTrackKey(PreviousSnapshot) &&
-				!AmfMusicPlayerArtwork::ShouldRefreshThumbnail(TrackKey, CachedTrackKey, NowMs, LastArtworkReadMs))
+			if(AmfMusicPlayerArtwork::ShouldReuseCachedThumbnail(
+				TrackKey, ArtworkTrackKey(PreviousSnapshot), CachedTrackKey, NowMs, LastArtworkReadMs, ForceRefresh))
 			{
 				Out.m_Art = PreviousSnapshot.m_Art;
 				return;
 			}
 
-			std::vector<unsigned char> vArtBytes = ReadThumbnailBytes(MediaProperties.Thumbnail(), Out.m_Art.m_ThumbnailReadState, Out.m_Art.m_MimeType);
+			auto MarkArtworkUnavailable = [&]() {
+				Out.m_Art.m_Type = SMusicArt::EType::NONE;
+				Out.m_Art.m_pBytes.reset();
+				Out.m_Art.m_Key = AmfMusicPlayerArtwork::CacheKey(Out.m_ServiceId, Out.m_Title, Out.m_Artist, nullptr, 0);
+				CachedTrackKey = TrackKey;
+				LastArtworkReadMs = NowMs;
+			};
+
+			WStreams::IRandomAccessStreamReference Thumbnail{nullptr};
+			try
+			{
+				if(!AmfMusicPlayerArtwork::WithAvailableMediaProperties(MediaProperties, [&](const auto &AvailableProperties) {
+						Thumbnail = AvailableProperties.Thumbnail();
+					}))
+				{
+					Out.m_Art.m_ThumbnailReadState = SMusicArt::EThumbnailReadState::NO_REFERENCE;
+					MarkArtworkUnavailable();
+					return;
+				}
+			}
+			catch(...)
+			{
+				Out.m_Art.m_ThumbnailReadState = SMusicArt::EThumbnailReadState::FAILED;
+				MarkArtworkUnavailable();
+				return;
+			}
+
+			std::vector<unsigned char> vArtBytes = ReadThumbnailBytes(Thumbnail, Out.m_Art.m_ThumbnailReadState, Out.m_Art.m_MimeType);
 			if(!vArtBytes.empty())
 			{
 				Out.m_Art.m_Type = SMusicArt::EType::BYTES;
@@ -1348,9 +2266,9 @@ namespace
 			LastArtworkReadMs = NowMs;
 		}
 
-		static std::optional<WmControl::GlobalSystemMediaTransportControlsSession> FindTrackedSession(WmControl::GlobalSystemMediaTransportControlsSessionManager &Manager, const std::string &CurrentSessionId)
+		static std::optional<TSession> FindTrackedSession(TManager &Manager, uintptr_t CurrentSessionIdentity)
 		{
-			if(!Manager || CurrentSessionId.empty())
+			if(!Manager || CurrentSessionIdentity == 0)
 				return std::nullopt;
 
 			try
@@ -1360,7 +2278,7 @@ namespace
 				for(uint32_t i = 0; i < Count; ++i)
 				{
 					auto Session = Sessions.GetAt(i);
-					if(SessionId(Session) == CurrentSessionId)
+					if(SessionIdentity(Session) == CurrentSessionIdentity)
 						return Session;
 				}
 			}
@@ -1370,7 +2288,7 @@ namespace
 			return std::nullopt;
 		}
 
-		static int SessionScore(const SNowPlayingSnapshot &Snapshot, const std::string &CurrentSessionId, const std::string &SystemCurrentSessionId)
+		static int SessionScore(const SNowPlayingSnapshot &Snapshot, uintptr_t Identity, uintptr_t CurrentSessionIdentity, uintptr_t SystemCurrentSessionIdentity)
 		{
 			int Score = 0;
 			if(Snapshot.m_PlaybackState == EMusicPlaybackState::PLAYING)
@@ -1378,9 +2296,9 @@ namespace
 			else if(Snapshot.m_PlaybackState == EMusicPlaybackState::PAUSED)
 				Score += 10;
 
-			if(Snapshot.m_ServiceId == CurrentSessionId)
+			if(Identity == CurrentSessionIdentity)
 				Score += 5;
-			if(Snapshot.m_ServiceId == SystemCurrentSessionId)
+			if(Identity == SystemCurrentSessionIdentity)
 				Score += 3;
 			if(!Snapshot.m_Title.empty())
 				Score += 3;
@@ -1394,13 +2312,13 @@ namespace
 		}
 
 		template<typename TAction>
-		static void WithSession(WmControl::GlobalSystemMediaTransportControlsSessionManager &Manager, const std::string &CurrentSessionId, TAction &&Action)
+		static void WithSession(TManager &Manager, uintptr_t CurrentSessionIdentity, TAction &&Action)
 		{
 			if(!Manager)
 				return;
 			try
 			{
-				auto Session = FindTrackedSession(Manager, CurrentSessionId).value_or(Manager.GetCurrentSession());
+				auto Session = FindTrackedSession(Manager, CurrentSessionIdentity).value_or(Manager.GetCurrentSession());
 				if(Session)
 					Action(Session);
 			}
@@ -1409,67 +2327,415 @@ namespace
 			}
 		}
 
-		bool PollSessions(WmControl::GlobalSystemMediaTransportControlsSessionManager &Manager, std::string &CurrentSessionId, SNowPlayingSnapshot &Out, const SNowPlayingSnapshot &PreviousSnapshot, std::string &CachedTrackKey, int64_t &LastArtworkReadMs)
+		static void UnsubscribeSessionEvents(SObservedSession &Observed)
+		{
+			try
+			{
+				if(Observed.m_HasMediaPropertiesToken)
+					Observed.m_Session.MediaPropertiesChanged(Observed.m_MediaPropertiesToken);
+				if(Observed.m_HasPlaybackInfoToken)
+					Observed.m_Session.PlaybackInfoChanged(Observed.m_PlaybackInfoToken);
+				if(Observed.m_HasTimelinePropertiesToken)
+					Observed.m_Session.TimelinePropertiesChanged(Observed.m_TimelinePropertiesToken);
+			}
+			catch(...)
+			{
+			}
+			Observed.m_HasMediaPropertiesToken = false;
+			Observed.m_HasPlaybackInfoToken = false;
+			Observed.m_HasTimelinePropertiesToken = false;
+		}
+
+		static void UpdateSessionSubscriptions(const std::vector<TSession> &Sessions, std::vector<SObservedSession> &ObservedSessions, const std::weak_ptr<SWorkerState> &WeakState)
+		{
+			std::vector<uintptr_t> PresentIdentities;
+			PresentIdentities.reserve(Sessions.size());
+			for(const auto &Session : Sessions)
+				PresentIdentities.push_back(SessionIdentity(Session));
+
+			for(auto It = ObservedSessions.begin(); It != ObservedSessions.end();)
+			{
+				if(std::find(PresentIdentities.begin(), PresentIdentities.end(), It->m_Identity) == PresentIdentities.end())
+				{
+					UnsubscribeSessionEvents(*It);
+					It = ObservedSessions.erase(It);
+				}
+				else
+					++It;
+			}
+
+			for(const auto &Session : Sessions)
+			{
+				const uintptr_t Identity = SessionIdentity(Session);
+				if(Identity == 0 || std::find_if(ObservedSessions.begin(), ObservedSessions.end(), [Identity](const auto &Observed) { return Observed.m_Identity == Identity; }) != ObservedSessions.end())
+					continue;
+
+				SObservedSession Observed;
+				Observed.m_Session = Session;
+				Observed.m_Identity = Identity;
+				const uintptr_t ResyncSessionIdentity = Identity;
+				const auto pMediaPropertiesDirty = Observed.m_pMediaPropertiesDirty;
+				try
+				{
+					Observed.m_MediaPropertiesToken = Session.MediaPropertiesChanged([WeakState, ResyncSessionIdentity, pMediaPropertiesDirty](const auto &, const auto &) {
+						pMediaPropertiesDirty->store(true, std::memory_order_release);
+						NotifyNativeChange(WeakState, true, ResyncSessionIdentity, ENativeChangeKind::MEDIA_PROPERTIES);
+					});
+					Observed.m_HasMediaPropertiesToken = true;
+				}
+				catch(...)
+				{
+				}
+				try
+				{
+					Observed.m_PlaybackInfoToken = Session.PlaybackInfoChanged([WeakState, ResyncSessionIdentity](const auto &, const auto &) {
+						NotifyNativeChange(WeakState, false, ResyncSessionIdentity, ENativeChangeKind::PLAYBACK_INFO);
+					});
+					Observed.m_HasPlaybackInfoToken = true;
+				}
+				catch(...)
+				{
+				}
+				try
+				{
+					const std::string SourceAppId = winrt::to_string(Session.SourceAppUserModelId());
+					Observed.m_TimelinePropertiesToken = Session.TimelinePropertiesChanged([WeakState, SourceAppId, ResyncSessionIdentity](const auto &, const auto &) {
+						MusicPlayerDebugLogAtLevel(s_MusicPlayerDebugLevel.load(std::memory_order_relaxed), 2, "provider_event",
+							"TimelinePropertiesChanged received: source_app_id='%s'", SourceAppId.c_str());
+						NotifyNativeChange(WeakState, false, ResyncSessionIdentity, ENativeChangeKind::TIMELINE_PROPERTIES);
+					});
+					Observed.m_HasTimelinePropertiesToken = true;
+					MusicPlayerDebugLogAtLevel(s_MusicPlayerDebugLevel.load(std::memory_order_relaxed), 2, "provider_event",
+						"TimelinePropertiesChanged subscribed: source_app_id='%s'", SourceAppId.c_str());
+				}
+				catch(...)
+				{
+					MusicPlayerDebugLogAtLevel(s_MusicPlayerDebugLevel.load(std::memory_order_relaxed), 2, "provider_event",
+						"TimelinePropertiesChanged subscription failed");
+				}
+				ObservedSessions.push_back(std::move(Observed));
+			}
+		}
+
+		static void UnsubscribeManagerEvents(TManager &Manager, winrt::event_token SessionsToken, bool HasSessionsToken, winrt::event_token CurrentToken, bool HasCurrentToken)
+		{
+			try
+			{
+				if(Manager && HasSessionsToken)
+					Manager.SessionsChanged(SessionsToken);
+			}
+			catch(...)
+			{
+			}
+			try
+			{
+				if(Manager && HasCurrentToken)
+					Manager.CurrentSessionChanged(CurrentToken);
+			}
+			catch(...)
+			{
+			}
+		}
+
+		bool RefreshSessions(TManager &Manager, uintptr_t &CurrentSessionIdentity, uint64_t &CurrentSelectionGeneration, SNowPlayingSnapshot &Out, const SNowPlayingSnapshot &PreviousSnapshot, std::string &CachedTrackKey, int64_t &LastArtworkReadMs, uint64_t EventRevision, bool ForceArtworkRefresh, std::vector<SObservedSession> &ObservedSessions)
 		{
 			Out = SNowPlayingSnapshot();
 			if(!Manager)
 				return false;
 
-			std::string SystemCurrentSessionId;
+			std::vector<TSession> Sessions;
 			try
 			{
-				SystemCurrentSessionId = SessionId(Manager.GetCurrentSession());
+				auto SessionCollection = Manager.GetSessions();
+				const uint32_t Count = SessionCollection.Size();
+				Sessions.reserve(Count);
+				for(uint32_t i = 0; i < Count; ++i)
+					Sessions.push_back(SessionCollection.GetAt(i));
+			}
+			catch(...)
+			{
+				return false; // A failed enumeration is transient, not proof of removal.
+			}
+
+			UpdateSessionSubscriptions(Sessions, ObservedSessions, m_pState);
+
+			bool SelectionChanged = false;
+			const bool CurrentStillExists = CurrentSessionIdentity != 0 && std::find_if(Sessions.begin(), Sessions.end(), [CurrentSessionIdentity](const auto &Session) { return SessionIdentity(Session) == CurrentSessionIdentity; }) != Sessions.end();
+			if(!CurrentStillExists)
+			{
+				std::lock_guard<std::mutex> Lock(m_pState->m_Mutex);
+				SelectionChanged = CurrentSessionIdentity != 0;
+				m_pState->m_Lifecycle.ReconcileSelection(0);
+				CurrentSessionIdentity = 0;
+			}
+
+			uintptr_t SystemCurrentSessionIdentity = 0;
+			try
+			{
+				auto SystemCurrentSession = Manager.GetCurrentSession();
+				SystemCurrentSessionIdentity = SessionIdentity(SystemCurrentSession);
 			}
 			catch(...)
 			{
 			}
 
 			int BestScore = -1;
+			uintptr_t BestIdentity = 0;
 			WmControl::GlobalSystemMediaTransportControlsSessionMediaProperties BestMediaProperties{nullptr};
-			try
+			for(const auto &Session : Sessions)
 			{
-				auto Sessions = Manager.GetSessions();
-				const uint32_t Count = Sessions.Size();
-				for(uint32_t i = 0; i < Count; ++i)
-				{
-					auto Session = Sessions.GetAt(i);
-					SNowPlayingSnapshot Candidate;
-					TMediaProperties MediaProperties{nullptr};
-					if(!QuerySession(Session, Candidate, MediaProperties))
-						continue;
+				SNowPlayingSnapshot Candidate;
+				TMediaProperties MediaProperties{nullptr};
+				const uintptr_t Identity = SessionIdentity(Session);
+				auto ObservedIt = std::find_if(ObservedSessions.begin(), ObservedSessions.end(), [Identity](const auto &Observed) { return Observed.m_Identity == Identity; });
+				SObservedSession *pObserved = ObservedIt != ObservedSessions.end() ? &*ObservedIt : nullptr;
+				if(!QuerySession(Session, pObserved, Candidate, MediaProperties))
+					continue;
 
-					const int Score = SessionScore(Candidate, CurrentSessionId, SystemCurrentSessionId);
-					if(Score > BestScore)
-					{
-						BestScore = Score;
-						Out = std::move(Candidate);
-						BestMediaProperties = std::move(MediaProperties);
-					}
+				const int Score = SessionScore(Candidate, Identity, CurrentSessionIdentity, SystemCurrentSessionIdentity);
+				if(Score > BestScore)
+				{
+					BestScore = Score;
+					BestIdentity = Identity;
+					Out = std::move(Candidate);
+					BestMediaProperties = std::move(MediaProperties);
 				}
-			}
-			catch(...)
-			{
-				return false;
 			}
 
 			if(BestScore < 0)
 			{
-				CurrentSessionId.clear();
-				CachedTrackKey.clear();
-				LastArtworkReadMs = 0;
+				{
+					std::lock_guard<std::mutex> Lock(m_pState->m_Mutex);
+					if(!m_pState->m_Lifecycle.IsRevisionCurrent(EventRevision))
+					{
+						m_pState->m_Lifecycle.RequestRefresh();
+						return false;
+					}
+					m_pState->m_Lifecycle.ConfirmEmpty(m_pState->m_HasSnapshot);
+					CurrentSelectionGeneration = m_pState->m_Lifecycle.Generation();
+					m_pState->m_HasSnapshot = false;
+					m_pState->m_LatestSnapshot = SNowPlayingSnapshot();
+					m_pState->m_SelectedSessionIdentity = 0;
+					m_pState->m_SelectedTrackIdentity.clear();
+					m_pState->m_SelectedSourceAppUserModelId.clear();
+					CurrentSessionIdentity = 0;
+					CachedTrackKey.clear();
+					LastArtworkReadMs = 0;
+				}
+				m_AudioVolume.SetSource({}, CurrentSelectionGeneration);
+				m_SoundCloudUiaWorker.Stop();
 				return false;
 			}
+			auto SelectedObservedIt = std::find_if(ObservedSessions.begin(), ObservedSessions.end(), [BestIdentity](const auto &Observed) { return Observed.m_Identity == BestIdentity; });
+			SObservedSession *pSelectedObserved = SelectedObservedIt != ObservedSessions.end() ? &*SelectedObservedIt : nullptr;
 
-			ReadSelectedArtwork(BestMediaProperties, Out, PreviousSnapshot, CachedTrackKey, LastArtworkReadMs);
-			CurrentSessionId = Out.m_ServiceId;
+			uint64_t Generation = 0;
+			{
+				std::lock_guard<std::mutex> Lock(m_pState->m_Mutex);
+				if(!m_pState->m_Lifecycle.IsRevisionCurrent(EventRevision))
+				{
+					m_pState->m_Lifecycle.RequestRefresh();
+					return false;
+				}
+				SelectionChanged = SelectionChanged || CurrentSessionIdentity != BestIdentity;
+				Generation = m_pState->m_Lifecycle.ReconcileSelection(BestIdentity);
+				CurrentSelectionGeneration = Generation;
+				Out.m_Generation = Generation;
+				const std::string TrackIdentity = ArtworkTrackKey(Out);
+				if(m_pState->m_SelectedSessionIdentity != BestIdentity || m_pState->m_SelectedTrackIdentity != TrackIdentity)
+				{
+					m_pState->m_SelectedSessionIdentity = BestIdentity;
+					m_pState->m_SoundCloudUiaResyncCoalescer.Reset();
+					m_pState->m_SoundCloudUiaFailureRetry.Reset();
+				}
+				m_pState->m_SelectedTrackIdentity = TrackIdentity;
+				m_pState->m_SelectedSourceAppUserModelId = Out.m_SourceAppUserModelId;
+			}
+			m_AudioVolume.SetSource(Out.m_SourceAppUserModelId, Generation);
+
+			const bool NativeTimelineAvailable = Out.m_TimelineEndMs > Out.m_TimelineStartMs && Out.m_DurationMs > 0;
+			if(AmfMusicPlayerUia::IsSoundCloudSource(Out.m_SourceAppUserModelId) && !NativeTimelineAvailable)
+			{
+				AmfMusicPlayerUia::SRequest UiaRequest;
+				UiaRequest.m_SessionGeneration = Generation;
+				UiaRequest.m_SessionIdentity = BestIdentity;
+				UiaRequest.m_TrackIdentity = ArtworkTrackKey(Out);
+				UiaRequest.m_SourceAppId = Out.m_SourceAppUserModelId;
+				UiaRequest.m_Title = Out.m_Title;
+				UiaRequest.m_Artist = Out.m_Artist;
+				{
+					std::lock_guard<std::mutex> Lock(m_pState->m_Mutex);
+					UiaRequest.m_SyncEpoch = m_pState->m_SoundCloudUiaSyncEpoch;
+				}
+				const std::weak_ptr<SWorkerState> WeakState = m_pState;
+				const std::string ExpectedTrackIdentity = UiaRequest.m_TrackIdentity;
+				const std::string ExpectedTitle = UiaRequest.m_Title;
+				const std::string ExpectedArtist = UiaRequest.m_Artist;
+				const uint64_t ExpectedSyncEpoch = UiaRequest.m_SyncEpoch;
+				const auto pMediaPropertiesDirty = pSelectedObserved ? pSelectedObserved->m_pMediaPropertiesDirty : std::shared_ptr<std::atomic_bool>();
+				const uint64_t RequestId = m_SoundCloudUiaWorker.Request(UiaRequest, [WeakState, Generation, BestIdentity, ExpectedTrackIdentity, ExpectedTitle, ExpectedArtist, ExpectedSyncEpoch, pMediaPropertiesDirty](const auto &Result) {
+					const auto pState = WeakState.lock();
+					if(!pState)
+						return;
+					bool Notify = false;
+					bool DroppedStale = false;
+					bool InvalidatedMediaProperties = false;
+					uint64_t CurrentGeneration = 0;
+					uint64_t CurrentSyncEpoch = 0;
+					uintptr_t CurrentSessionIdentity = 0;
+					std::string CurrentTrackIdentity;
+					int FailureRetryNumber = 0;
+					int64_t FailureRetryDueMs = 0;
+					const int64_t CallbackNowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+						std::chrono::steady_clock::now().time_since_epoch()).count();
+					{
+						std::lock_guard<std::mutex> Lock(pState->m_Mutex);
+						if(!pState->m_Shutdown && pState->m_Lifecycle.IsEnabled() &&
+							pState->m_Lifecycle.Generation() == Generation &&
+							pState->m_SelectedSessionIdentity == BestIdentity &&
+							pState->m_SelectedTrackIdentity == ExpectedTrackIdentity &&
+							pState->m_SoundCloudUiaSyncEpoch == ExpectedSyncEpoch)
+						{
+							if(Result.m_StructureChanged)
+							{
+							// A tree change can be a track transition. Refresh GSMTC's
+							// cached properties on the next coalesced read so UIA is not
+							// repeatedly queried against the previous title.
+							if(pMediaPropertiesDirty)
+								pMediaPropertiesDirty->store(true, std::memory_order_release);
+							pState->m_SoundCloudUiaFailureRetry.Reset();
+								const int64_t NowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+									std::chrono::steady_clock::now().time_since_epoch()).count();
+								if(!pState->m_SoundCloudUiaResyncCoalescer.OnEvent(NowMs, BestIdentity))
+								{
+									pState->m_Cv.notify_one();
+									return;
+								}
+							}
+							if((Result.m_PositionDiscontinuity || Result.m_StructureChanged) && ++pState->m_SoundCloudUiaSyncEpoch == 0)
+								++pState->m_SoundCloudUiaSyncEpoch;
+							if(Result.m_Valid || Result.m_PositionDiscontinuity)
+								pState->m_SoundCloudUiaFailureRetry.Reset();
+							else if(!Result.m_PositionDiscontinuity && !Result.m_StructureChanged &&
+								Result.m_Error != "worker-stopping" && Result.m_Error != "request-superseded")
+							{
+								if(pMediaPropertiesDirty && AmfMusicPlayerMediaSession::ShouldInvalidateMediaPropertiesAfterSoundCloudUiaFailure(Result.m_Error))
+								{
+									pMediaPropertiesDirty->store(true, std::memory_order_release);
+									InvalidatedMediaProperties = true;
+								}
+								FailureRetryNumber = pState->m_SoundCloudUiaFailureRetry.Schedule(
+									CallbackNowMs, BestIdentity, Generation, ExpectedTrackIdentity);
+								FailureRetryDueMs = pState->m_SoundCloudUiaFailureRetry.DueMs();
+							}
+							pState->m_Lifecycle.NotifyNativeChange();
+							Notify = true;
+						}
+						else
+						{
+							DroppedStale = true;
+							CurrentGeneration = pState->m_Lifecycle.Generation();
+							CurrentSyncEpoch = pState->m_SoundCloudUiaSyncEpoch;
+							CurrentSessionIdentity = pState->m_SelectedSessionIdentity;
+							CurrentTrackIdentity = pState->m_SelectedTrackIdentity;
+						}
+					}
+					if(InvalidatedMediaProperties)
+						MusicPlayerDebugLogAtLevel(s_MusicPlayerDebugLevel.load(std::memory_order_relaxed), 2, "uia_sync",
+							"UIA metadata failure invalidated cached GSMTC media properties for bounded retry");
+					if(!Notify)
+					{
+						if(DroppedStale)
+							MusicPlayerDebugLog(2, "uia_sync", "SoundCloud UIA result dropped as stale: request=%llu expected_generation=%llu current_generation=%llu expected_session=%llu current_session=%llu expected_epoch=%llu current_epoch=%llu expected_track='%s' current_track='%s' error='%s'",
+								(unsigned long long)Result.m_Id, (unsigned long long)Generation, (unsigned long long)CurrentGeneration,
+								(unsigned long long)BestIdentity, (unsigned long long)CurrentSessionIdentity,
+								(unsigned long long)ExpectedSyncEpoch, (unsigned long long)CurrentSyncEpoch,
+								ExpectedTrackIdentity.c_str(), CurrentTrackIdentity.c_str(), Result.m_Error.c_str());
+						return;
+					}
+					if(Result.m_PositionDiscontinuity)
+						MusicPlayerDebugLog(2, "uia_sync", "SoundCloud position discontinuity");
+					else if(Result.m_StructureChanged)
+						MusicPlayerDebugLog(2, "uia_sync", "SoundCloud UIA structure changed");
+					else if(Result.m_Valid)
+						MusicPlayerDebugLog(1, "uia_sync", "SoundCloud metadata accepted: request=%llu generation=%llu session=%llu epoch=%llu requested_title='%s' requested_artist='%s' actual_title='%s' actual_artist='%s' position_ms=%lld duration_ms=%lld",
+							(unsigned long long)Result.m_Id, (unsigned long long)Generation, (unsigned long long)BestIdentity,
+							(unsigned long long)ExpectedSyncEpoch, ExpectedTitle.c_str(), ExpectedArtist.c_str(), Result.m_Title.c_str(),
+							Result.m_Artist.c_str(), (long long)Result.m_PositionMs, (long long)Result.m_DurationMs);
+					else
+						MusicPlayerDebugLog(2, "uia_sync", "SoundCloud metadata rejected: request=%llu generation=%llu session=%llu epoch=%llu requested_title='%s' requested_artist='%s' actual_title='%s' actual_artist='%s' position_ms=%lld duration_ms=%lld error='%s' retry=%d retry_due_ms=%lld",
+							(unsigned long long)Result.m_Id, (unsigned long long)Generation, (unsigned long long)BestIdentity,
+							(unsigned long long)ExpectedSyncEpoch, ExpectedTitle.c_str(), ExpectedArtist.c_str(), Result.m_Title.c_str(),
+							Result.m_Artist.c_str(), (long long)Result.m_PositionMs, (long long)Result.m_DurationMs,
+							Result.m_Error.c_str(), FailureRetryNumber, (long long)FailureRetryDueMs);
+					pState->m_Cv.notify_one();
+				});
+				if(RequestId != 0)
+				{
+					UiaRequest.m_Id = RequestId;
+					if(const auto Result = m_SoundCloudUiaWorker.TryGetResult(RequestId); Result && AmfMusicPlayerUia::IsValidResult(*Result, UiaRequest))
+					{
+						Out.m_HasSoundCloudUiaMetadata = true;
+						Out.m_SoundCloudUiaPositionMs = Result->m_PositionMs;
+						Out.m_SoundCloudUiaDurationMs = Result->m_DurationMs;
+						Out.m_SoundCloudUiaRequestId = Result->m_Id;
+						Out.m_SoundCloudUiaSyncEpoch = UiaRequest.m_SyncEpoch;
+						Out.m_SoundCloudUiaSampleAtTick = Result->m_Id != PreviousSnapshot.m_SoundCloudUiaRequestId ?
+							time_get() : PreviousSnapshot.m_SoundCloudUiaSampleAtTick;
+						Out.m_SoundCloudUiaSessionIdentity = Result->m_SessionIdentity;
+						Out.m_SoundCloudUiaTrackIdentity = Result->m_TrackIdentity;
+					}
+					else if(PreviousSnapshot.m_SoundCloudFallbackTimeline &&
+						PreviousSnapshot.m_Generation == Generation &&
+						PreviousSnapshot.m_SoundCloudUiaSessionIdentity == BestIdentity &&
+						PreviousSnapshot.m_SoundCloudUiaTrackIdentity == UiaRequest.m_TrackIdentity &&
+						PreviousSnapshot.m_SourceAppUserModelId == UiaRequest.m_SourceAppId)
+					{
+						// Keep the last verified track bounds while an event-triggered
+						// resynchronization is in flight. The HUD clock remains local.
+						Out.m_HasSoundCloudUiaMetadata = true;
+						Out.m_SoundCloudUiaPositionMs = PreviousSnapshot.m_SoundCloudUiaPositionMs;
+						Out.m_SoundCloudUiaDurationMs = PreviousSnapshot.m_SoundCloudUiaDurationMs;
+						Out.m_SoundCloudUiaRequestId = PreviousSnapshot.m_SoundCloudUiaRequestId;
+						Out.m_SoundCloudUiaSyncEpoch = PreviousSnapshot.m_SoundCloudUiaSyncEpoch;
+						Out.m_SoundCloudUiaSampleAtTick = PreviousSnapshot.m_SoundCloudUiaSampleAtTick;
+						Out.m_SoundCloudUiaSessionIdentity = PreviousSnapshot.m_SoundCloudUiaSessionIdentity;
+						Out.m_SoundCloudUiaTrackIdentity = PreviousSnapshot.m_SoundCloudUiaTrackIdentity;
+					}
+					const auto FallbackRange = Out.m_HasSoundCloudUiaMetadata ?
+						AmfMusicPlayerControls::BuildSoundCloudFallbackRange(Out.m_SourceAppUserModelId,
+							Out.m_SoundCloudUiaPositionMs, Out.m_SoundCloudUiaDurationMs, Out.m_IsPlaybackPositionEnabled) : std::nullopt;
+					if(FallbackRange)
+					{
+						Out.m_SoundCloudFallbackTimeline = true;
+						Out.m_TimelineStartMs = FallbackRange->m_StartMs;
+						Out.m_TimelineEndMs = FallbackRange->m_EndMs;
+						Out.m_MinSeekMs = FallbackRange->m_MinSeekMs;
+						Out.m_MaxSeekMs = FallbackRange->m_MaxSeekMs;
+						Out.m_DurationMs = Out.m_SoundCloudUiaDurationMs;
+						Out.m_PositionMs = Out.m_SoundCloudUiaPositionMs;
+						Out.m_CanSeek = AmfMusicPlayerControls::IsSeekable(*FallbackRange);
+						Out.m_TimelineAgeMs = -1;
+						Out.m_TimelineUpdatedTicks = 0;
+					}
+				}
+			}
+			else
+				m_SoundCloudUiaWorker.Stop();
+
+			ReadSelectedArtwork(BestMediaProperties, Out, PreviousSnapshot, CachedTrackKey, LastArtworkReadMs, ForceArtworkRefresh || SelectionChanged);
+			{
+				std::lock_guard<std::mutex> Lock(m_pState->m_Mutex);
+				if(!m_pState->m_Lifecycle.CanPublish(Generation, BestIdentity, EventRevision))
+				{
+					m_pState->m_Lifecycle.RequestRefresh();
+					return false;
+				}
+				m_pState->m_HasSnapshot = true;
+				m_pState->m_LatestSnapshot = Out;
+			}
+			CurrentSessionIdentity = BestIdentity;
 			return true;
-		}
-
-		void StoreSnapshot(const SNowPlayingSnapshot &Snapshot, bool HasSnapshot)
-		{
-			std::lock_guard<std::mutex> Lock(m_Mutex);
-			m_HasSnapshot = HasSnapshot;
-			m_LatestSnapshot = HasSnapshot ? Snapshot : SNowPlayingSnapshot();
 		}
 
 		void WorkerMain()
@@ -1480,133 +2746,321 @@ namespace
 			}
 			catch(...)
 			{
-				StoreSnapshot(SNowPlayingSnapshot(), false);
+				std::lock_guard<std::mutex> Lock(m_pState->m_Mutex);
+				m_pState->m_HasSnapshot = false;
+				m_pState->m_LatestSnapshot = SNowPlayingSnapshot();
 				return;
 			}
 
-			WmControl::GlobalSystemMediaTransportControlsSessionManager Manager = nullptr;
-			std::string CurrentSessionId;
+			TManager Manager = nullptr;
+			winrt::event_token ManagerSessionsChangedToken{};
+			winrt::event_token ManagerCurrentSessionChangedToken{};
+			bool HasManagerSessionsChangedToken = false;
+			bool HasManagerCurrentSessionChangedToken = false;
+			std::vector<SObservedSession> ObservedSessions;
+			uintptr_t CurrentSessionIdentity = 0;
+			uint64_t CurrentSelectionGeneration = 0;
 			SNowPlayingSnapshot LastSnapshot;
-			std::string OrderedShuffleSessionId;
+			uintptr_t OrderedShuffleSessionIdentity = 0;
 			std::string CachedArtworkTrackKey;
 			int64_t LastArtworkReadMs = 0;
-			auto ManagerRetryDelay = std::chrono::milliseconds(250);
-			auto NextManagerRequestAt = std::chrono::steady_clock::time_point{};
 
 			while(true)
 			{
-				bool PollRequested = false;
+				bool RefreshRequested = false;
 				bool RequestPrev = false;
 				bool RequestPlayPause = false;
 				bool RequestNext = false;
+				bool RequestSeek = false;
+				int64_t SeekPositionMs = 0;
+				uint64_t SeekGeneration = 0;
+				AmfMusicPlayerControls::SSeekContext SeekContext;
+				bool DisableRequested = false;
+				bool ForceArtworkRefresh = false;
+				bool SoundCloudFailureRetryTriggered = false;
+				int SoundCloudFailureRetryNumber = 0;
+				uint64_t EventRevision = 0;
 				{
-					std::unique_lock<std::mutex> Lock(m_Mutex);
-					m_Cv.wait(Lock, [this]() {
-						return m_Shutdown || (m_Enabled && (m_PollRequested || m_RequestPrev || m_RequestPlayPause || m_RequestNext));
-					});
-					if(m_Shutdown)
+					std::unique_lock<std::mutex> Lock(m_pState->m_Mutex);
+					while(!m_pState->m_Shutdown && !m_pState->m_DisableRequested &&
+						!(m_pState->m_Lifecycle.IsEnabled() && (m_pState->m_Lifecycle.HasRefreshRequest() || m_pState->m_RequestPrev || m_pState->m_RequestPlayPause || m_pState->m_RequestNext || m_pState->m_RequestSeek)))
+					{
+						const int64_t ResyncDueMs = m_pState->m_SoundCloudUiaResyncCoalescer.DueMs();
+						const int64_t FailureRetryDueMs = m_pState->m_SoundCloudUiaFailureRetry.DueMs();
+						if((ResyncDueMs == 0 && FailureRetryDueMs == 0) || !m_pState->m_Lifecycle.IsEnabled())
+						{
+							m_pState->m_Cv.wait(Lock);
+							continue;
+						}
+						const int64_t NowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+						const int64_t NextDueMs = ResyncDueMs == 0 ? FailureRetryDueMs :
+							FailureRetryDueMs == 0 ? ResyncDueMs : std::min(ResyncDueMs, FailureRetryDueMs);
+						if(NowMs < NextDueMs)
+						{
+							m_pState->m_Cv.wait_for(Lock, std::chrono::milliseconds(NextDueMs - NowMs));
+							continue;
+						}
+						const bool SameSession = ResyncDueMs != 0 &&
+							m_pState->m_SoundCloudUiaResyncCoalescer.TakeDue(NowMs, m_pState->m_SelectedSessionIdentity) &&
+							AmfMusicPlayerUia::IsSoundCloudSource(m_pState->m_SelectedSourceAppUserModelId);
+						const bool SameTrackFailureRetry = FailureRetryDueMs != 0 &&
+							m_pState->m_SoundCloudUiaFailureRetry.TakeDue(NowMs, m_pState->m_SelectedSessionIdentity,
+								m_pState->m_Lifecycle.Generation(), m_pState->m_SelectedTrackIdentity) &&
+							AmfMusicPlayerUia::IsSoundCloudSource(m_pState->m_SelectedSourceAppUserModelId);
+						if(SameSession || SameTrackFailureRetry)
+						{
+							if(++m_pState->m_SoundCloudUiaSyncEpoch == 0) ++m_pState->m_SoundCloudUiaSyncEpoch;
+							m_pState->m_Lifecycle.NotifyNativeChange();
+							SoundCloudFailureRetryTriggered = SameTrackFailureRetry;
+							SoundCloudFailureRetryNumber = m_pState->m_SoundCloudUiaFailureRetry.RetryCount();
+						}
+					}
+					if(m_pState->m_Shutdown)
 						break;
-					if(!m_Enabled)
+					DisableRequested = m_pState->m_DisableRequested;
+					m_pState->m_DisableRequested = false;
+					if(DisableRequested)
+					{
+						m_pState->m_RequestPrev = false;
+						m_pState->m_RequestPlayPause = false;
+						m_pState->m_RequestNext = false;
+						m_pState->m_RequestSeek = false;
+					}
+					if(!m_pState->m_Lifecycle.IsEnabled() && !DisableRequested)
 						continue;
 
-					PollRequested = m_PollRequested;
-					RequestPrev = m_RequestPrev;
-					RequestPlayPause = m_RequestPlayPause;
-					RequestNext = m_RequestNext;
-					m_PollRequested = false;
-					m_RequestPrev = false;
-					m_RequestPlayPause = false;
-					m_RequestNext = false;
+					RefreshRequested = m_pState->m_Lifecycle.TakeRefreshRequest();
+					RequestPrev = m_pState->m_RequestPrev;
+					RequestPlayPause = m_pState->m_RequestPlayPause;
+					RequestNext = m_pState->m_RequestNext;
+					RequestSeek = m_pState->m_RequestSeek;
+					SeekPositionMs = m_pState->m_SeekPositionMs;
+					SeekGeneration = m_pState->m_SeekGeneration;
+					SeekContext = m_pState->m_SeekContext;
+					ForceArtworkRefresh = m_pState->m_ForceArtworkRefresh;
+					m_pState->m_ForceArtworkRefresh = false;
+					m_pState->m_RequestPrev = false;
+					m_pState->m_RequestPlayPause = false;
+					m_pState->m_RequestNext = false;
+					m_pState->m_RequestSeek = false;
+					EventRevision = m_pState->m_Lifecycle.EventRevision();
+				}
+				if(SoundCloudFailureRetryTriggered)
+					MusicPlayerDebugLog(1, "uia_sync", "running bounded SoundCloud metadata retry #%d for the unchanged active track",
+						SoundCloudFailureRetryNumber);
+
+				if(DisableRequested)
+				{
+					{
+						std::lock_guard<std::mutex> Lock(m_pState->m_Mutex);
+						m_pState->m_SoundCloudUiaFailureRetry.Reset();
+					}
+					m_SoundCloudUiaWorker.Stop();
+					UnsubscribeManagerEvents(Manager, ManagerSessionsChangedToken, HasManagerSessionsChangedToken, ManagerCurrentSessionChangedToken, HasManagerCurrentSessionChangedToken);
+					HasManagerSessionsChangedToken = false;
+					HasManagerCurrentSessionChangedToken = false;
+					for(auto &Observed : ObservedSessions)
+						UnsubscribeSessionEvents(Observed);
+					ObservedSessions.clear();
+					Manager = nullptr;
+					CurrentSessionIdentity = 0;
+					CurrentSelectionGeneration = 0;
+					LastSnapshot = SNowPlayingSnapshot();
+					OrderedShuffleSessionIdentity = 0;
+					CachedArtworkTrackKey.clear();
+					LastArtworkReadMs = 0;
+					{
+						std::lock_guard<std::mutex> Lock(m_pState->m_Mutex);
+						m_pState->m_SelectedSessionIdentity = 0;
+						m_pState->m_SelectedTrackIdentity.clear();
+						m_pState->m_SelectedSourceAppUserModelId.clear();
+						m_pState->m_SoundCloudUiaResyncCoalescer.Reset();
+					}
+					m_AudioVolume.SetSource({}, CurrentSelectionGeneration);
+					continue;
 				}
 
-				if(!Manager && (PollRequested || RequestPrev || RequestPlayPause || RequestNext))
+				if(!Manager && (RefreshRequested || RequestPrev || RequestPlayPause || RequestNext || RequestSeek))
 				{
-					const auto Now = std::chrono::steady_clock::now();
-					if(Now < NextManagerRequestAt)
-					{
-						std::unique_lock<std::mutex> Lock(m_Mutex);
-						m_PollRequested = true;
-						m_RequestPrev = m_RequestPrev || RequestPrev;
-						m_RequestPlayPause = m_RequestPlayPause || RequestPlayPause;
-						m_RequestNext = m_RequestNext || RequestNext;
-						m_Cv.wait_until(Lock, NextManagerRequestAt, [this]() {
-							return m_Shutdown || !m_Enabled || m_RequestPrev || m_RequestPlayPause || m_RequestNext;
-						});
-						continue;
-					}
-
 					Manager = RequestManager();
 					if(Manager)
 					{
-						ManagerRetryDelay = std::chrono::milliseconds(250);
-						NextManagerRequestAt = {};
+						const std::weak_ptr<SWorkerState> WeakState = m_pState;
+						try
+						{
+							ManagerSessionsChangedToken = Manager.SessionsChanged([WeakState](const auto &, const auto &) { NotifyNativeChange(WeakState); });
+							HasManagerSessionsChangedToken = true;
+							ManagerCurrentSessionChangedToken = Manager.CurrentSessionChanged([WeakState](const auto &, const auto &) { NotifyNativeChange(WeakState); });
+							HasManagerCurrentSessionChangedToken = true;
+						}
+						catch(...)
+						{
+						}
 					}
 					else
 					{
-						NextManagerRequestAt = Now + ManagerRetryDelay;
-						ManagerRetryDelay = std::min(ManagerRetryDelay * 2, std::chrono::milliseconds(5000));
-						std::unique_lock<std::mutex> Lock(m_Mutex);
-						m_PollRequested = true;
-						m_RequestPrev = m_RequestPrev || RequestPrev;
-						m_RequestPlayPause = m_RequestPlayPause || RequestPlayPause;
-						m_RequestNext = m_RequestNext || RequestNext;
-						m_Cv.wait_until(Lock, NextManagerRequestAt, [this]() {
-							return m_Shutdown || !m_Enabled || m_RequestPrev || m_RequestPlayPause || m_RequestNext;
-						});
-						continue;
+						if(RequestSeek)
+							MusicPlayerDebugLogAtLevel(s_MusicPlayerDebugLevel.load(std::memory_order_relaxed), 1, "seek",
+								"request not sent: GlobalSystemMediaTransportControlsSessionManager unavailable");
+						continue; // Retry only on a later native event, action, or enable transition.
 					}
 				}
 
 				if(Manager && RequestPrev)
-					WithSession(Manager, CurrentSessionId, [&](auto &&Session) {
-						const std::string SessionIdValue = SessionId(Session);
-						if(ShouldForceOrderedNavigation(LastSnapshot) && OrderedShuffleSessionId != SessionIdValue)
+					WithSession(Manager, CurrentSessionIdentity, [&](auto &&Session) {
+						const uintptr_t Identity = SessionIdentity(Session);
+						if(ShouldForceOrderedNavigation(LastSnapshot) && OrderedShuffleSessionIdentity != Identity)
 						{
 							DisableShuffleForOrderedNavigation(Session, LastSnapshot);
-							OrderedShuffleSessionId = SessionIdValue;
+							OrderedShuffleSessionIdentity = Identity;
 						}
 						Session.TrySkipPreviousAsync().get();
 					});
 				if(Manager && RequestPlayPause)
-					WithSession(Manager, CurrentSessionId, [](auto &&Session) { Session.TryTogglePlayPauseAsync().get(); });
+					WithSession(Manager, CurrentSessionIdentity, [](auto &&Session) { Session.TryTogglePlayPauseAsync().get(); });
 				if(Manager && RequestNext)
-					WithSession(Manager, CurrentSessionId, [&](auto &&Session) {
-						const std::string SessionIdValue = SessionId(Session);
-						if(ShouldForceOrderedNavigation(LastSnapshot) && OrderedShuffleSessionId != SessionIdValue)
+					WithSession(Manager, CurrentSessionIdentity, [&](auto &&Session) {
+						const uintptr_t Identity = SessionIdentity(Session);
+						if(ShouldForceOrderedNavigation(LastSnapshot) && OrderedShuffleSessionIdentity != Identity)
 						{
 							DisableShuffleForOrderedNavigation(Session, LastSnapshot);
-							OrderedShuffleSessionId = SessionIdValue;
+							OrderedShuffleSessionIdentity = Identity;
 						}
 						Session.TrySkipNextAsync().get();
 					});
+				if(RequestSeek && (SeekGeneration != CurrentSelectionGeneration || CurrentSessionIdentity == 0))
+					MusicPlayerDebugLogAtLevel(s_MusicPlayerDebugLevel.load(std::memory_order_relaxed), 1, "seek",
+						"request discarded: queued_generation=%llu selected_generation=%llu session_identity_available=%d",
+						(unsigned long long)SeekGeneration, (unsigned long long)CurrentSelectionGeneration, CurrentSessionIdentity != 0 ? 1 : 0);
 
-				if(PollRequested || RequestPrev || RequestPlayPause || RequestNext)
+				if(Manager && RequestSeek && SeekGeneration == CurrentSelectionGeneration && CurrentSessionIdentity != 0)
+				{
+					try
+					{
+						auto Session = FindTrackedSession(Manager, CurrentSessionIdentity);
+						if(Session)
+						{
+							auto Controls = Session->GetPlaybackInfo().Controls();
+							auto Timeline = Session->GetTimelineProperties();
+							const int64_t StartMs = ToMilliseconds(Timeline.StartTime());
+							const int64_t EndMs = ToMilliseconds(Timeline.EndTime());
+							const int64_t MinSeekMs = ToMilliseconds(Timeline.MinSeekTime());
+							const int64_t MaxSeekMs = ToMilliseconds(Timeline.MaxSeekTime());
+							const int64_t PositionMs = ToMilliseconds(Timeline.Position());
+							const bool PlaybackPositionEnabled = Controls.IsPlaybackPositionEnabled();
+							const AmfMusicPlayerControls::SSeekRange Range{StartMs, EndMs, MinSeekMs, MaxSeekMs, PlaybackPositionEnabled};
+							const std::string SourceAppId = winrt::to_string(Session->SourceAppUserModelId());
+							MusicPlayerDebugLogAtLevel(s_MusicPlayerDebugLevel.load(std::memory_order_relaxed), 1, "seek",
+								"request: source_app_id='%s' start_ms=%lld end_ms=%lld position_ms=%lld min_seek_ms=%lld max_seek_ms=%lld playback_position_enabled=%d requested_track_ms=%lld seekable=%d",
+								SourceAppId.c_str(), (long long)StartMs, (long long)EndMs, (long long)PositionMs,
+								(long long)MinSeekMs, (long long)MaxSeekMs, PlaybackPositionEnabled ? 1 : 0,
+								(long long)SeekPositionMs, AmfMusicPlayerControls::IsSeekable(Range) ? 1 : 0);
+							bool FallbackValid = false;
+							if(!AmfMusicPlayerControls::IsSeekable(Range) && PlaybackPositionEnabled && SeekContext.m_FallbackDurationMs > 0)
+							{
+								auto Props = Session->TryGetMediaPropertiesAsync().get();
+								if(Props && AmfMusicPlayerUia::IsSoundCloudSource(SourceAppId))
+								{
+									SNowPlayingSnapshot CurrentTrackSnapshot;
+									CurrentTrackSnapshot.m_ServiceId = SourceAppId;
+									CurrentTrackSnapshot.m_Title = winrt::to_string(Props.Title());
+									CurrentTrackSnapshot.m_Artist = winrt::to_string(Props.Artist());
+									CurrentTrackSnapshot.m_Album = winrt::to_string(Props.AlbumTitle());
+									ApplyBrowserMediaFallbacks(CurrentTrackSnapshot.m_Title, CurrentTrackSnapshot.m_Artist,
+										winrt::to_string(Props.Subtitle()), winrt::to_string(Props.AlbumArtist()));
+									const std::string CurrentTrackIdentity = ArtworkTrackKey(CurrentTrackSnapshot);
+									const uintptr_t ActualSessionIdentity = SessionIdentity(*Session);
+									std::lock_guard<std::mutex> Lock(m_pState->m_Mutex);
+									const SNowPlayingSnapshot &Latest = m_pState->m_LatestSnapshot;
+									FallbackValid = m_pState->m_Lifecycle.IsEnabled() &&
+										m_pState->m_Lifecycle.Generation() == SeekGeneration &&
+										m_pState->m_Lifecycle.IsRevisionCurrent(EventRevision) &&
+										m_pState->m_SelectedSessionIdentity == CurrentSessionIdentity &&
+										m_pState->m_SelectedTrackIdentity == SeekContext.m_FallbackTrackIdentity &&
+										Latest.m_Valid && Latest.m_CanSeek && Latest.m_SoundCloudFallbackTimeline &&
+										Latest.m_Generation == SeekGeneration && Latest.m_SourceAppUserModelId == SourceAppId &&
+										AmfMusicPlayerControls::SoundCloudFallbackSeekContextMatchesCurrent(SeekContext, SourceAppId,
+											CurrentTrackSnapshot.m_Title, CurrentTrackSnapshot.m_Artist, SeekPositionMs, CurrentTrackIdentity,
+											ActualSessionIdentity, Latest.m_SoundCloudUiaRequestId, Latest.m_DurationMs);
+									FallbackValid = FallbackValid &&
+										m_pState->m_SelectedTrackIdentity == SeekContext.m_FallbackTrackIdentity &&
+										Latest.m_SoundCloudUiaTrackIdentity == SeekContext.m_FallbackTrackIdentity;
+								}
+							}
+							if(AmfMusicPlayerControls::IsSeekable(Range) || FallbackValid)
+							{
+								const int64_t AbsolutePositionMs = FallbackValid ? SeekPositionMs : AmfMusicPlayerControls::ToAbsoluteSeekPosition(Range, SeekPositionMs);
+								const bool Accepted = Session->TryChangePlaybackPositionAsync(AbsolutePositionMs * 10000).get();
+								MusicPlayerDebugLogAtLevel(s_MusicPlayerDebugLevel.load(std::memory_order_relaxed), 1, "seek",
+									"TryChangePlaybackPositionAsync result=%s source_app_id='%s' requested_absolute_ms=%lld",
+									Accepted ? "accepted" : "rejected", SourceAppId.c_str(), (long long)AbsolutePositionMs);
+								if(FallbackValid && Accepted)
+								{
+									{
+										std::lock_guard<std::mutex> Lock(m_pState->m_Mutex);
+										if(!m_pState->m_Shutdown && m_pState->m_Lifecycle.IsEnabled() &&
+											m_pState->m_Lifecycle.Generation() == SeekGeneration &&
+											m_pState->m_SelectedSessionIdentity == CurrentSessionIdentity &&
+											m_pState->m_SelectedTrackIdentity == SeekContext.m_FallbackTrackIdentity)
+										{
+											if(++m_pState->m_SoundCloudUiaSyncEpoch == 0)
+												++m_pState->m_SoundCloudUiaSyncEpoch;
+											m_pState->m_Lifecycle.NotifyNativeChange();
+										}
+									}
+									m_pState->m_Cv.notify_one();
+								}
+							}
+							else
+								MusicPlayerDebugLogAtLevel(s_MusicPlayerDebugLevel.load(std::memory_order_relaxed), 1, "seek",
+									"request blocked by current timeline metadata: source_app_id='%s' start_ms=%lld end_ms=%lld min_seek_ms=%lld max_seek_ms=%lld playback_position_enabled=%d",
+									SourceAppId.c_str(), (long long)StartMs, (long long)EndMs,
+									(long long)MinSeekMs, (long long)MaxSeekMs, PlaybackPositionEnabled ? 1 : 0);
+						}
+						else
+							MusicPlayerDebugLogAtLevel(s_MusicPlayerDebugLevel.load(std::memory_order_relaxed), 1, "seek",
+								"request not sent: selected media session identity no longer exists");
+					}
+					catch(...)
+					{
+						MusicPlayerDebugLogAtLevel(s_MusicPlayerDebugLevel.load(std::memory_order_relaxed), 1, "seek",
+							"TryChangePlaybackPositionAsync raised an exception");
+					}
+				}
+
+				if(Manager && (RefreshRequested || RequestPrev || RequestPlayPause || RequestNext || RequestSeek))
 				{
 					SNowPlayingSnapshot Snapshot;
-					const bool HasSnapshot = PollSessions(Manager, CurrentSessionId, Snapshot, LastSnapshot, CachedArtworkTrackKey, LastArtworkReadMs);
+					const bool HasSnapshot = RefreshSessions(Manager, CurrentSessionIdentity, CurrentSelectionGeneration, Snapshot, LastSnapshot, CachedArtworkTrackKey, LastArtworkReadMs, EventRevision, ForceArtworkRefresh, ObservedSessions);
 					LastSnapshot = HasSnapshot ? Snapshot : SNowPlayingSnapshot();
 					if(!HasSnapshot || !ShouldForceOrderedNavigation(LastSnapshot))
-						OrderedShuffleSessionId.clear();
-					StoreSnapshot(Snapshot, HasSnapshot);
+						OrderedShuffleSessionIdentity = 0;
 				}
 			}
+
+			UnsubscribeManagerEvents(Manager, ManagerSessionsChangedToken, HasManagerSessionsChangedToken, ManagerCurrentSessionChangedToken, HasManagerCurrentSessionChangedToken);
+			for(auto &Observed : ObservedSessions)
+				UnsubscribeSessionEvents(Observed);
+			m_SoundCloudUiaWorker.Stop();
 
 			winrt::uninit_apartment();
 		}
 
-		void QueueAction(bool &Flag)
+		void QueueAction(int Action)
 		{
-			bool NotifyWorker = false;
 			{
-				std::lock_guard<std::mutex> Lock(m_Mutex);
-				if(!m_Enabled)
+				std::lock_guard<std::mutex> Lock(m_pState->m_Mutex);
+				if(!m_pState->m_Lifecycle.IsEnabled())
 					return;
-				NotifyWorker = !m_PollRequested;
-				Flag = true;
-				m_PollRequested = true;
+				if(Action == 0)
+					m_pState->m_RequestPrev = true;
+				else if(Action == 1)
+					m_pState->m_RequestPlayPause = true;
+				else
+					m_pState->m_RequestNext = true;
+				m_pState->m_Lifecycle.RequestRefresh();
 			}
-			if(NotifyWorker)
-				m_Cv.notify_one();
+			m_pState->m_Cv.notify_one();
 		}
 
 	public:
@@ -1618,30 +3072,24 @@ namespace
 		~CWindowsNowPlayingProvider() override
 		{
 			{
-				std::lock_guard<std::mutex> Lock(m_Mutex);
-				m_Shutdown = true;
+				std::lock_guard<std::mutex> Lock(m_pState->m_Mutex);
+				m_pState->m_Shutdown = true;
 			}
-			m_Cv.notify_one();
+			m_pState->m_Cv.notify_one();
 			if(m_WorkerThread.joinable())
 				m_WorkerThread.join();
 		}
 
 		bool Poll(SNowPlayingSnapshot &Out) override
 		{
-			bool NotifyWorker = false;
 			try
 			{
+				std::lock_guard<std::mutex> Lock(m_pState->m_Mutex);
+				Out = m_pState->m_HasSnapshot ? m_pState->m_LatestSnapshot : SNowPlayingSnapshot();
+				if(Out.m_Valid)
 				{
-					std::lock_guard<std::mutex> Lock(m_Mutex);
-					Out = m_HasSnapshot ? m_LatestSnapshot : SNowPlayingSnapshot();
-					if(m_Enabled)
-					{
-						NotifyWorker = !m_PollRequested;
-						m_PollRequested = true;
-					}
+					Out.m_CanSetVolume = m_AudioVolume.GetSnapshot(Out.m_Generation, Out.m_SourceVolume, Out.m_SourceMuted);
 				}
-				if(NotifyWorker)
-					m_Cv.notify_one();
 				return Out.m_Valid;
 			}
 			catch(...)
@@ -1651,44 +3099,72 @@ namespace
 			}
 		}
 
+		bool ConsumeAuthoritativeEmpty() override
+		{
+			std::lock_guard<std::mutex> Lock(m_pState->m_Mutex);
+			return m_pState->m_Lifecycle.ConsumeAuthoritativeEmpty();
+		}
+
 		void Previous() override
 		{
-			QueueAction(m_RequestPrev);
+			QueueAction(0);
 		}
 
 		void PlayPause() override
 		{
-			QueueAction(m_RequestPlayPause);
+			QueueAction(1);
 		}
 
 		void Next() override
 		{
-			QueueAction(m_RequestNext);
+			QueueAction(2);
+		}
+
+		void Seek(int64_t PositionMs, uint64_t Generation, const AmfMusicPlayerControls::SSeekContext &Context) override
+		{
+			{
+				std::lock_guard<std::mutex> Lock(m_pState->m_Mutex);
+				if(!m_pState->m_Lifecycle.IsEnabled() || Generation != m_pState->m_Lifecycle.Generation())
+					return;
+				m_pState->m_RequestSeek = true;
+				m_pState->m_SeekPositionMs = std::max<int64_t>(0, PositionMs);
+				m_pState->m_SeekGeneration = Generation;
+				m_pState->m_SeekContext = Context;
+				m_pState->m_Lifecycle.RequestRefresh();
+			}
+			m_pState->m_Cv.notify_one();
+		}
+
+		void SetSourceVolume(float Volume, uint64_t Generation) override
+		{
+			m_AudioVolume.SetVolume(Volume, Generation);
+		}
+
+		void ToggleSourceMute(uint64_t Generation) override
+		{
+			m_AudioVolume.ToggleMute(Generation);
 		}
 
 		void SetEnabled(bool Enabled) override
 		{
-			bool NotifyWorker = false;
 			{
-				std::lock_guard<std::mutex> Lock(m_Mutex);
-				if(m_Enabled == Enabled)
+				std::lock_guard<std::mutex> Lock(m_pState->m_Mutex);
+				if(m_pState->m_Lifecycle.IsEnabled() == Enabled)
 					return;
-				m_Enabled = Enabled;
-				if(Enabled)
+				m_pState->m_Lifecycle.SetEnabled(Enabled);
+				if(!Enabled)
 				{
-					NotifyWorker = !m_PollRequested;
-					m_PollRequested = true;
-				}
-				else
-				{
-					m_PollRequested = false;
-					m_RequestPrev = false;
-					m_RequestPlayPause = false;
-					m_RequestNext = false;
+					m_pState->m_DisableRequested = true;
+					m_pState->m_SoundCloudUiaFailureRetry.Reset();
+					m_pState->m_RequestPrev = false;
+					m_pState->m_RequestPlayPause = false;
+					m_pState->m_RequestNext = false;
+					m_pState->m_RequestSeek = false;
+					m_pState->m_HasSnapshot = false;
+					m_pState->m_LatestSnapshot = SNowPlayingSnapshot();
 				}
 			}
-			if(NotifyWorker || !Enabled)
-				m_Cv.notify_one();
+			m_pState->m_Cv.notify_one();
 		}
 	};
 #endif
@@ -1830,14 +3306,8 @@ namespace
 
 	static std::string MusicPlayerTimelineText(const SNowPlayingSnapshot &Snapshot, int64_t PositionMs)
 	{
-		char aPosition[32];
-		char aDuration[32];
-		// str_time accepts centiseconds; the media backend deliberately keeps all
-		// timeline values in milliseconds. Passing milliseconds through as seconds
-		// inflated ordinary tracks to multi-day values.
-		str_time(std::max<int64_t>(0, PositionMs) / 10, ETimeFormat::DAYS, aPosition, sizeof(aPosition));
-		str_time(std::max<int64_t>(0, Snapshot.m_DurationMs) / 10, ETimeFormat::DAYS, aDuration, sizeof(aDuration));
-		return Snapshot.m_DurationMs > 0 ? std::string(aPosition) + " / " + aDuration : aPosition;
+		const std::string Position = AmfMusicPlayerControls::FormatTime(PositionMs);
+		return Snapshot.m_DurationMs > 0 ? Position + " / " + AmfMusicPlayerControls::FormatTime(Snapshot.m_DurationMs) : Position;
 	}
 
 	static std::string MusicPlayerMiniText(const SNowPlayingSnapshot &Snapshot)
@@ -1855,6 +3325,34 @@ namespace
 		return Text;
 	}
 
+	class CMusicPlayerTextWidthCacheEntry
+	{
+	public:
+		ITextRender *m_pTextRender = nullptr;
+		std::string m_Text;
+		std::string m_FontFace;
+		std::string m_Language;
+		float m_FontSize = -1.0f;
+		float m_Width = 0.0f;
+	};
+	static constexpr size_t MUSIC_PLAYER_TEXT_CACHE_SIZE = 64;
+	static CMusicPlayerTextWidthCacheEntry s_aMusicPlayerTextWidthCache[MUSIC_PLAYER_TEXT_CACHE_SIZE];
+
+	static void InvalidateMusicPlayerTextWidthCache()
+	{
+		for(auto &Entry : s_aMusicPlayerTextWidthCache)
+		{
+			Entry.m_pTextRender = nullptr;
+			Entry.m_Text.clear();
+			Entry.m_FontFace.clear();
+			Entry.m_Language.clear();
+			Entry.m_FontSize = -1.0f;
+			Entry.m_Width = 0.0f;
+		}
+	}
+
+	static float ComputeMusicPlayerTextWidth(ITextRender *pTextRender, const std::string &Text, float FontSize);
+
 	static float ComputeCompactTextSlotWidth(ITextRender *pTextRender, const std::string &TimelineText, float TitleFont, float Scale, float WidthScale)
 	{
 		if(pTextRender == nullptr)
@@ -1865,7 +3363,7 @@ namespace
 			Reference = MusicPlayerReferenceDigits(TimelineText);
 
 		const bool WideTimer = Reference.size() > 5;
-		const float TextWidth = pTextRender->TextWidth(TitleFont, Reference.c_str(), -1, -1.0f);
+		const float TextWidth = ComputeMusicPlayerTextWidth(pTextRender, Reference, TitleFont);
 		const float Padding = (WideTimer ? 4.2f : 5.4f) * Scale * WidthScale;
 		return TextWidth + Padding;
 	}
@@ -1874,7 +3372,30 @@ namespace
 	{
 		if(pTextRender == nullptr)
 			return FontSize * 5.0f;
-		return pTextRender->TextWidth(FontSize, Text.c_str(), -1, -1.0f);
+		if(Text.empty())
+			return 0.0f;
+
+		const std::string FontFace = AmfFontPolicy::EffectiveFace(g_Config.m_AmfImprovedUi != 0,
+			g_Config.m_AmfImprovedUiFont != 0, g_Config.m_TcCustomFont);
+		const std::string Language = g_Config.m_ClLanguagefile;
+		size_t Hash = std::hash<std::string>{}(Text);
+		Hash ^= std::hash<float>{}(FontSize) + 0x9e3779b9 + (Hash << 6) + (Hash >> 2);
+		Hash ^= std::hash<std::string>{}(FontFace) + 0x9e3779b9 + (Hash << 6) + (Hash >> 2);
+		Hash ^= std::hash<std::string>{}(Language) + 0x9e3779b9 + (Hash << 6) + (Hash >> 2);
+		Hash ^= std::hash<ITextRender *>{}(pTextRender) + 0x9e3779b9 + (Hash << 6) + (Hash >> 2);
+
+		CMusicPlayerTextWidthCacheEntry &Entry = s_aMusicPlayerTextWidthCache[Hash % MUSIC_PLAYER_TEXT_CACHE_SIZE];
+		if(Entry.m_pTextRender == pTextRender && Entry.m_FontSize == FontSize && Entry.m_Text == Text &&
+			Entry.m_FontFace == FontFace && Entry.m_Language == Language)
+			return Entry.m_Width;
+
+		Entry.m_pTextRender = pTextRender;
+		Entry.m_Text = Text;
+		Entry.m_FontFace = FontFace;
+		Entry.m_Language = Language;
+		Entry.m_FontSize = FontSize;
+		Entry.m_Width = pTextRender->TextWidth(FontSize, Text.c_str(), -1, -1.0f);
+		return Entry.m_Width;
 	}
 
 	static float LyricsBelowTimerFont(float Scale, float TextScale)
@@ -1897,17 +3418,10 @@ namespace
 		return LyricsBelowTimerFont(Scale, TextScale) + LyricsBelowTimerPadY(Scale) * 2.0f;
 	}
 
-	static std::string MusicPlayerCurrentTimeText(int64_t PositionMs)
+	static std::string MusicPlayerCurrentTimeText(int64_t PositionMs, const SNowPlayingSnapshot &Snapshot)
 	{
-		const int TotalSec = (int)(std::max<int64_t>(0, PositionMs) / 1000);
-		const int Minutes = TotalSec / 60;
-		const int Seconds = TotalSec % 60;
-		char aBuf[32];
-		if(Minutes >= 60)
-			str_format(aBuf, sizeof(aBuf), "%d:%02d:%02d", Minutes / 60, Minutes % 60, Seconds);
-		else
-			str_format(aBuf, sizeof(aBuf), "%d:%02d", Minutes, Seconds);
-		return aBuf;
+		(void)Snapshot;
+		return AmfMusicPlayerControls::FormatTime(PositionMs);
 	}
 
 	static std::string MusicPlayerServerTimeText(const CGameClient *pGameClient)
@@ -1921,9 +3435,15 @@ namespace
 		return aBuf;
 	}
 
-	static CUIRect MakeLyricsTimerTabRect(const CUIRect &View, float TabWidth, float TabHeight)
+	static CUIRect MakeLyricsTimerTabRect(
+		const CUIRect &View,
+		float TabWidth,
+		float TabHeight,
+		const CUIRect &TextArea,
+		bool FollowTextColumn)
 	{
-		return {View.x + (View.w - TabWidth) * 0.5f, View.y + View.h, TabWidth, TabHeight};
+		const float TabX = AmfMusicPlayerLayoutPolicy::LyricsTimerTabX(View.x, View.w, TabWidth, TextArea.x, TextArea.w, FollowTextColumn);
+		return {TabX, View.y + View.h, TabWidth, TabHeight};
 	}
 
 	static float ComputeMiniTextSlotWidth(ITextRender *pTextRender, const SNowPlayingSnapshot &Snapshot, const std::string &TimelineText, float TitleFont, float Scale, float WidthScale)
@@ -1961,6 +3481,32 @@ namespace
 		const float Duration = std::max(DurationMs, 1) / 1000.0f;
 		const float Step = std::min(std::max(Delta, 0.0f), 0.035f) / Duration;
 		return Current + std::clamp(Target - Current, -Step, Step);
+	}
+
+	static float ApproachMusicPlayerExpansion(float Current, float Target, float Delta, int DurationMs)
+	{
+		const float Duration = std::max(DurationMs, 40) / 1000.0f;
+		const float FrameDelta = std::min(std::max(Delta, 0.0f), 0.035f);
+		// Advance the normalized transition across the full configured duration.
+		// A linear state avoids the large first-frame jump of exponential decay;
+		// the render curve below eases both ends while preserving continuous reversal.
+		const float Step = FrameDelta / Duration;
+		return Current + std::clamp(Target - Current, -Step, Step);
+	}
+
+	static float MusicPlayerExpansionProgress(float Progress)
+	{
+		Progress = std::clamp(Progress, 0.0f, 1.0f);
+		return Progress * Progress * (3.0f - 2.0f * Progress);
+	}
+
+	static float ApproachMusicPlayerWidth(float Current, float Target, float Delta, int DurationMs)
+	{
+		const float Duration = std::max(DurationMs, 40) / 1000.0f;
+		const float FrameDelta = std::min(std::max(Delta, 0.0f), 0.035f);
+		const float Blend = 1.0f - expf(-4.60517f * FrameDelta / Duration);
+		const float Next = mix(Current, Target, std::clamp(Blend, 0.0f, 1.0f));
+		return absolute(Target - Next) <= 0.01f ? Target : Next;
 	}
 
 	static ColorRGBA MixColor(const ColorRGBA &A, const ColorRGBA &B, float t)
@@ -2583,7 +4129,45 @@ namespace
 		return Rect;
 	}
 
-	static SMusicPlayerMetrics ComputeMusicPlayerMetrics(const HudLayout::SModuleLayout &Layout, float Width, float Height, float SizeT, float CompactTextSlotWidth, float DisplayedTextSlotWidth, bool MiniMode, bool ShowCover, float TextScale)
+	static float NewMusicPlayerLyricsFont(float Scale, float TextScale, bool MiniMode)
+	{
+		return (MiniMode ? 6.0f : 5.25f) * Scale * TextScale;
+	}
+
+	static float NewMusicPlayerTextContentBottom(float Scale, float TextScale, int LyricsRows, bool MiniMode)
+	{
+		float Bottom = 0.8f + (5.25f * TextScale + 0.3f) + 0.25f + (3.45f * TextScale + 0.25f);
+		if(LyricsRows > 0)
+			Bottom += 0.45f + NewMusicPlayerLyricsFont(Scale, TextScale, MiniMode) / Scale + 0.2f;
+		if(LyricsRows > 1)
+			Bottom += 0.35f + NewMusicPlayerLyricsFont(Scale, TextScale, MiniMode) / Scale + 0.16f;
+		return Bottom * Scale;
+	}
+
+	static float NewMusicPlayerStackHeight(float Scale, float TextScale, int LyricsRows, bool MiniMode)
+	{
+		return NewMusicPlayerTextContentBottom(Scale, TextScale, LyricsRows, MiniMode) + 1.1f * Scale;
+	}
+
+	static float NewMusicPlayerControlsOffset(float Scale, float TextScale, int LyricsRows, bool MiniMode)
+	{
+		return std::max(0.0f, NewMusicPlayerTextContentBottom(Scale, TextScale, LyricsRows, MiniMode) + 0.55f * Scale - 17.1f * Scale);
+	}
+
+	static float NewMusicPlayerLyricsSlotWidth(ITextRender *pTextRender, const CMusicPlayerLyrics::SFixedPair &Lines,
+		float Scale, float TextScale, float WidthScale, bool MiniMode)
+	{
+		const float Padding = 4.0f * Scale * WidthScale;
+		float Width = CMusicPlayerLyrics::LyricsTextSlotWidth(Scale, WidthScale) + 12.0f * Scale * WidthScale;
+		const float FontSize = NewMusicPlayerLyricsFont(Scale, TextScale, MiniMode);
+		if(Lines.m_pFirst)
+			Width = std::max(Width, ComputeMusicPlayerTextWidth(pTextRender, Lines.m_pFirst->m_Text, FontSize) + Padding);
+		if(Lines.m_pSecond)
+			Width = std::max(Width, ComputeMusicPlayerTextWidth(pTextRender, Lines.m_pSecond->m_Text, FontSize) + Padding);
+		return Width;
+	}
+
+	static SMusicPlayerMetrics ComputeMusicPlayerMetrics(const HudLayout::SModuleLayout &Layout, float Width, float Height, float SizeT, float CompactTextSlotWidth, float DisplayedTextSlotWidth, bool MiniMode, bool ShowCover, float TextScale, bool NewStyle = false, int NewLyricsRows = 0)
 	{
 		SMusicPlayerMetrics Metrics;
 		Metrics.m_Scale = std::clamp(Layout.m_Scale / 100.0f, 0.25f, 3.0f);
@@ -2597,7 +4181,7 @@ namespace
 			const float VisualGap = 1.25f * Metrics.m_Scale * Metrics.m_WidthScale;
 			const float VisualW = MusicPlayerVisualizerWidth(true, Metrics.m_Scale, Metrics.m_WidthScale, 0.0f);
 			Metrics.m_CompactH = std::max(9.0f * Metrics.m_Scale, TitleFont + PadY * 2.0f);
-			const float ArtSize = ShowCover ? std::max(0.0f, Metrics.m_CompactH - 1.7f * Metrics.m_Scale) : 0.0f;
+			const float ArtSize = ShowCover ? std::max(0.0f, NewStyle ? std::min(9.0f * Metrics.m_Scale, Metrics.m_CompactH - 2.0f * Metrics.m_Scale) : Metrics.m_CompactH - 1.7f * Metrics.m_Scale) : 0.0f;
 			const float DesiredWidth = PadX * 2.0f + DisplayedTextSlotWidth + VisualGap + VisualW + ArtSize + CoverGap;
 			Metrics.m_CompactW = std::min(Width, std::max(18.0f * Metrics.m_Scale * Metrics.m_WidthScale, DesiredWidth));
 		}
@@ -2611,20 +4195,37 @@ namespace
 			const float CompactLeftSection = ShowCover ? CompactArtSize + CompactInnerGap : 0.0f;
 			Metrics.m_CompactW = CompactOuterPad * 2.0f + CompactLeftSection + DisplayedTextSlotWidth + CompactVisualW + CompactInnerGap;
 		}
+		if(NewStyle)
+		{
+			Metrics.m_CompactH = std::max(Metrics.m_CompactH,
+				NewMusicPlayerStackHeight(Metrics.m_Scale, TextScale, std::clamp(NewLyricsRows, 0, 2), MiniMode));
+			Metrics.m_CompactW = std::min(Width, Metrics.m_CompactW + 4.0f * Metrics.m_Scale * Metrics.m_WidthScale);
+		}
 
-		Metrics.m_ExpandedH = 25.0f * Metrics.m_Scale;
+		// Mini Player's expanded geometry remains at its established height. The
+		// standard Full Size layout uses the added lower space for the seek row.
+		Metrics.m_ExpandedH = AmfMusicPlayerLayoutPolicy::FullSizeExpandedHeight(Metrics.m_Scale) +
+			(NewStyle ? NewMusicPlayerControlsOffset(Metrics.m_Scale, TextScale, std::clamp(NewLyricsRows, 0, 2), MiniMode) : 0.0f);
 		const float ExpandedBaseW = 104.0f * Metrics.m_Scale * Metrics.m_WidthScale;
 		const float ExpandedArtSize = ShowCover ? std::min(Metrics.m_ExpandedH - 1.6f * Metrics.m_Scale, 13.2f * Metrics.m_Scale + 2.2f * Metrics.m_Scale) : 0.0f;
 		const float ExpandedTextLeftInset = 1.7f * Metrics.m_Scale * Metrics.m_WidthScale + ExpandedArtSize + (ShowCover ? (0.1f + 1.15f) * Metrics.m_Scale * Metrics.m_WidthScale : 0.0f);
 		const float ExpandedVisualW = MusicPlayerVisualizerWidth(false, Metrics.m_Scale, Metrics.m_WidthScale, 1.0f);
 		const float ExpandedTextRightInset = (1.95f + 1.15f) * Metrics.m_Scale * Metrics.m_WidthScale + ExpandedVisualW;
-		Metrics.m_ExpandedW = std::max(ExpandedBaseW, DisplayedTextSlotWidth + 2.0f * std::max(ExpandedTextLeftInset, ExpandedTextRightInset));
+		Metrics.m_ExpandedW = std::max(ExpandedBaseW, DisplayedTextSlotWidth + 2.0f * std::max(ExpandedTextLeftInset, ExpandedTextRightInset)) +
+			(NewStyle ? 4.0f * Metrics.m_Scale * Metrics.m_WidthScale : 0.0f);
 		if(MiniMode)
 			Metrics.m_ExpandedW = std::min(Width, std::max(Metrics.m_CompactW, Metrics.m_ExpandedW));
 		Metrics.m_CompactRect = MakeMusicPlayerRect(Layout.m_X, Layout.m_Y, Metrics.m_CompactW, Width, Height, Metrics.m_CompactW, Metrics.m_CompactH);
 		Metrics.m_ExpandedRect = MakeMusicPlayerRect(Layout.m_X, Layout.m_Y, Metrics.m_CompactW, Width, Height, Metrics.m_ExpandedW, Metrics.m_ExpandedH);
 		Metrics.m_ViewRect = MakeMusicPlayerRect(Layout.m_X, Layout.m_Y, Metrics.m_CompactW, Width, Height, mix(Metrics.m_CompactW, Metrics.m_ExpandedW, SizeT), mix(Metrics.m_CompactH, Metrics.m_ExpandedH, SizeT));
-		Metrics.m_Rounding = std::min(5.0f * Metrics.m_Scale, Metrics.m_ViewRect.h * 0.24f);
+		if(!MiniMode)
+		{
+			// Keep the top edge where the 31-unit Full Size panel placed it before
+			// this lower controls row was enlarged; the additional height grows down.
+			const float LegacyViewHeight = mix(Metrics.m_CompactH, 31.0f * Metrics.m_Scale, SizeT);
+			Metrics.m_ViewRect.y = AmfMusicPlayerLayoutPolicy::FullSizeViewYForLegacyTop(Layout.m_Y, Height, LegacyViewHeight, Metrics.m_ViewRect.h);
+		}
+		Metrics.m_Rounding = NewStyle ? std::min(3.5f * Metrics.m_Scale, Metrics.m_ViewRect.h * 0.18f) : std::min(5.0f * Metrics.m_Scale, Metrics.m_ViewRect.h * 0.24f);
 		return Metrics;
 	}
 
@@ -2728,16 +4329,18 @@ namespace
 		float V1 = 1.0f;
 		if(TextureWidth > 0 && TextureHeight > 0)
 		{
-			if(TextureWidth > TextureHeight)
+			const float TextureAspect = TextureWidth / (float)TextureHeight;
+			const float RectAspect = Rect.w / std::max(Rect.h, 0.001f);
+			if(TextureAspect > RectAspect)
 			{
-				const float Visible = TextureHeight / (float)TextureWidth;
+				const float Visible = RectAspect / TextureAspect;
 				const float Crop = (1.0f - Visible) * 0.5f;
 				U0 = Crop;
 				U1 = 1.0f - Crop;
 			}
-			else if(TextureHeight > TextureWidth)
+			else if(TextureAspect < RectAspect)
 			{
-				const float Visible = TextureWidth / (float)TextureHeight;
+				const float Visible = TextureAspect / RectAspect;
 				const float Crop = (1.0f - Visible) * 0.5f;
 				V0 = Crop;
 				V1 = 1.0f - Crop;
@@ -2788,31 +4391,6 @@ namespace
 		}
 		pGraphics->QuadsEnd();
 		pGraphics->TextureClear();
-	}
-
-	static void DrawRoundedFallbackArt(IGraphics *pGraphics, IGraphics::CTextureHandle LogoTexture, const CUIRect &Rect, const SMusicPlayerPalette &Palette, float HoverT, float Scale, float Rounding, float Opacity)
-	{
-		if(pGraphics == nullptr || Rect.w <= 0.0f || Rect.h <= 0.0f)
-			return;
-
-		if(LogoTexture.IsValid() && !LogoTexture.IsNullTexture())
-		{
-			const float LogoSize = std::min(Rect.w, Rect.h) * 0.96f;
-			const CUIRect LogoRect = {
-				Rect.x + (Rect.w - LogoSize) * 0.5f,
-				Rect.y + (Rect.h - LogoSize) * 0.5f,
-				LogoSize,
-				LogoSize};
-
-			pGraphics->TextureSet(LogoTexture);
-			pGraphics->QuadsBegin();
-			pGraphics->SetColor(1.0f, 1.0f, 1.0f, (0.96f + 0.04f * HoverT) * Opacity);
-			pGraphics->QuadsSetSubset(0.0f, 0.0f, 1.0f, 1.0f);
-			const IGraphics::CQuadItem QuadItem(LogoRect.x, LogoRect.y, LogoRect.w, LogoRect.h);
-			pGraphics->QuadsDrawTL(&QuadItem, 1);
-			pGraphics->QuadsEnd();
-			pGraphics->TextureClear();
-		}
 	}
 
 	// Reuse the exact Font Awesome music glyph and color used by the Audio asset
@@ -2889,6 +4467,276 @@ public:
 	SMediaDecodedFrames &DecodedFrames() { return m_DecodedFrames; }
 };
 
+namespace
+{
+class CThreadedMusicPlaybackProvider final : public IMusicPlaybackProvider
+{
+	enum class ECommandType
+	{
+		SET_ENABLED,
+		PREVIOUS,
+		PLAY_PAUSE,
+		NEXT,
+		SEEK,
+		SET_VOLUME,
+		TOGGLE_MUTE,
+	};
+
+	struct SCommand
+	{
+		ECommandType m_Type = ECommandType::PREVIOUS;
+		bool m_Enabled = false;
+		int64_t m_PositionMs = 0;
+		uint64_t m_Generation = 0;
+		AmfMusicPlayerControls::SSeekContext m_SeekContext;
+		float m_Volume = 0.0f;
+	};
+
+	std::thread m_Thread;
+	std::mutex m_Mutex;
+	std::condition_variable m_Cv;
+	bool m_Shutdown = false;
+	std::vector<SCommand> m_vCommands;
+
+	mutable std::mutex m_SnapshotMutex;
+	SNowPlayingSnapshot m_LatestSnapshot;
+	bool m_LastPollValid = false;
+	bool m_AuthoritativeEmpty = false;
+
+	static std::unique_ptr<IMusicPlaybackProvider> CreatePlatformProvider()
+	{
+#if defined(CONF_PLATFORM_LINUX)
+#if BC_MUSICPLAYER_HAS_DBUS
+		return std::make_unique<CLinuxNowPlayingProvider>();
+#else
+		return std::make_unique<CNullNowPlayingProvider>();
+#endif
+#elif defined(CONF_FAMILY_WINDOWS) && BC_MUSICPLAYER_HAS_WINRT
+		return std::make_unique<CWindowsNowPlayingProvider>();
+#else
+		return std::make_unique<CNullNowPlayingProvider>();
+#endif
+	}
+
+	void SendCommand(SCommand Command)
+	{
+		{
+			std::lock_guard<std::mutex> Lock(m_Mutex);
+			if(m_Shutdown)
+				return;
+			m_vCommands.push_back(std::move(Command));
+		}
+		m_Cv.notify_one();
+	}
+
+	void ThreadMain()
+	{
+		std::unique_ptr<IMusicPlaybackProvider> pProvider;
+		bool Enabled = false;
+		auto NextProviderCreate = std::chrono::steady_clock::now();
+		while(true)
+		{
+			std::vector<SCommand> vCommands;
+			{
+				std::unique_lock<std::mutex> Lock(m_Mutex);
+				m_Cv.wait_for(Lock, std::chrono::milliseconds(125), [&]() { return m_Shutdown || !m_vCommands.empty(); });
+				if(m_Shutdown)
+					break;
+				vCommands.swap(m_vCommands);
+			}
+
+			for(const SCommand &Command : vCommands)
+			{
+				try
+				{
+					if(Command.m_Type == ECommandType::SET_ENABLED)
+					{
+						Enabled = Command.m_Enabled;
+						if(!Enabled)
+						{
+							if(pProvider)
+							{
+								try
+								{
+									pProvider->SetEnabled(false);
+								}
+								catch(...)
+								{
+								}
+							}
+							pProvider.reset();
+							std::lock_guard<std::mutex> SnapshotLock(m_SnapshotMutex);
+							m_LatestSnapshot = SNowPlayingSnapshot();
+							m_LastPollValid = false;
+							m_AuthoritativeEmpty = false;
+							continue;
+						}
+						if(!pProvider)
+						{
+							try
+							{
+								pProvider = CreatePlatformProvider();
+							}
+							catch(...)
+							{
+								pProvider.reset();
+							}
+						}
+						if(pProvider)
+						{
+							try
+							{
+								pProvider->SetEnabled(true);
+							}
+							catch(...)
+							{
+								pProvider.reset();
+							}
+						}
+						NextProviderCreate = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+						continue;
+					}
+					if(!pProvider)
+						continue;
+
+					switch(Command.m_Type)
+					{
+					case ECommandType::SET_ENABLED: break;
+					case ECommandType::PREVIOUS: pProvider->Previous(); break;
+					case ECommandType::PLAY_PAUSE: pProvider->PlayPause(); break;
+					case ECommandType::NEXT: pProvider->Next(); break;
+					case ECommandType::SEEK: pProvider->Seek(Command.m_PositionMs, Command.m_Generation, Command.m_SeekContext); break;
+					case ECommandType::SET_VOLUME: pProvider->SetSourceVolume(Command.m_Volume, Command.m_Generation); break;
+					case ECommandType::TOGGLE_MUTE: pProvider->ToggleSourceMute(Command.m_Generation); break;
+					}
+				}
+				catch(...)
+				{
+					// Provider failures must not terminate the client or its polling thread.
+				}
+			}
+
+			if(!Enabled)
+				continue;
+			if(!pProvider && std::chrono::steady_clock::now() >= NextProviderCreate)
+			{
+				try
+				{
+					pProvider = CreatePlatformProvider();
+					if(pProvider)
+						pProvider->SetEnabled(true);
+				}
+				catch(...)
+				{
+					pProvider.reset();
+				}
+				NextProviderCreate = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+			}
+			if(!pProvider)
+				continue;
+
+			SNowPlayingSnapshot Snapshot;
+			bool Valid = false;
+			bool AuthoritativeEmpty = false;
+			try
+			{
+				Valid = pProvider->Poll(Snapshot);
+				if(!Valid)
+					AuthoritativeEmpty = pProvider->ConsumeAuthoritativeEmpty();
+			}
+			catch(...)
+			{
+				Snapshot = SNowPlayingSnapshot();
+				pProvider.reset();
+				NextProviderCreate = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+			}
+
+			std::lock_guard<std::mutex> SnapshotLock(m_SnapshotMutex);
+			m_LastPollValid = Valid;
+			if(Valid)
+			{
+				m_LatestSnapshot = std::move(Snapshot);
+				m_AuthoritativeEmpty = false;
+			}
+			else if(AuthoritativeEmpty)
+				m_AuthoritativeEmpty = true;
+		}
+		pProvider.reset();
+	}
+
+public:
+	CThreadedMusicPlaybackProvider() :
+		m_Thread([this]() { ThreadMain(); })
+	{
+	}
+
+	~CThreadedMusicPlaybackProvider() override
+	{
+		{
+			std::lock_guard<std::mutex> Lock(m_Mutex);
+			m_Shutdown = true;
+		}
+		m_Cv.notify_all();
+		if(m_Thread.joinable())
+			m_Thread.join();
+	}
+
+	void SetEnabled(bool Enabled) override
+	{
+		SCommand Command;
+		Command.m_Type = ECommandType::SET_ENABLED;
+		Command.m_Enabled = Enabled;
+		SendCommand(std::move(Command));
+	}
+
+	bool Poll(SNowPlayingSnapshot &Out) override
+	{
+		std::lock_guard<std::mutex> Lock(m_SnapshotMutex);
+		Out = m_LatestSnapshot;
+		return m_LastPollValid;
+	}
+
+	bool ConsumeAuthoritativeEmpty() override
+	{
+		std::lock_guard<std::mutex> Lock(m_SnapshotMutex);
+		const bool Result = m_AuthoritativeEmpty;
+		m_AuthoritativeEmpty = false;
+		return Result;
+	}
+
+	void Previous() override { SendCommand({ECommandType::PREVIOUS}); }
+	void PlayPause() override { SendCommand({ECommandType::PLAY_PAUSE}); }
+	void Next() override { SendCommand({ECommandType::NEXT}); }
+
+	void Seek(int64_t PositionMs, uint64_t Generation, const AmfMusicPlayerControls::SSeekContext &Context) override
+	{
+		SCommand Command;
+		Command.m_Type = ECommandType::SEEK;
+		Command.m_PositionMs = PositionMs;
+		Command.m_Generation = Generation;
+		Command.m_SeekContext = Context;
+		SendCommand(std::move(Command));
+	}
+
+	void SetSourceVolume(float Volume, uint64_t Generation) override
+	{
+		SCommand Command;
+		Command.m_Type = ECommandType::SET_VOLUME;
+		Command.m_Volume = Volume;
+		Command.m_Generation = Generation;
+		SendCommand(std::move(Command));
+	}
+
+	void ToggleSourceMute(uint64_t Generation) override
+	{
+		SCommand Command;
+		Command.m_Type = ECommandType::TOGGLE_MUTE;
+		Command.m_Generation = Generation;
+		SendCommand(std::move(Command));
+	}
+};
+} // namespace
+
 class CMusicPlayer::CImpl
 {
 public:
@@ -2902,18 +4750,39 @@ public:
 	int64_t m_LastPollTick = 0;
 	int64_t m_LastVisualizerPollTick = 0;
 	bool m_ProviderEnabled = false;
+	int64_t m_NextProviderCreateTick = 0;
 	float m_ExpandAnim = 0.0f;
 	float m_HoverAnim = 0.0f;
 	float m_HudVisibility = 0.0f;
 	bool m_HudVisibleTarget = false;
 	float m_VisualPositionMs = 0.0f;
+	bool m_SeekDragging = false;
+	int64_t m_SeekDragPositionMs = 0;
+	uint64_t m_SeekGeneration = 0;
+	std::string m_SeekTrackKey;
+	bool m_SoundCloudSeekPending = false;
+	int64_t m_SoundCloudSeekPendingSinceTick = 0;
+	int64_t m_SoundCloudSeekPendingPreviousPositionMs = 0;
+	uint64_t m_SoundCloudSeekPendingGeneration = 0;
+	uint64_t m_SoundCloudSeekPendingSyncEpoch = 0;
+	bool m_SoundCloudSeekPendingWasPlaying = false;
+	std::string m_SoundCloudSeekPendingTrackKey;
+	bool m_SourceVolumeDragging = false;
+	float m_SourceVolumeDragValue = 1.0f;
+	int64_t m_SourceVolumePendingUntil = 0;
+	int m_SourceVolumeLastDispatchedPercent = -1;
+	uint64_t m_SourceVolumeGeneration = 0;
+	std::string m_SourceVolumeServiceId;
 	std::string m_VisualTrackKey;
 	std::string m_PlaybackTrackKey;
 	int64_t m_PlaybackAnchorPositionMs = 0;
 	int64_t m_PlaybackAnchorTick = 0;
+	bool m_SoundCloudPositionUnknown = false;
 	int64_t m_LastRawSnapshotPositionMs = -1;
 	int64_t m_LastTimelineUpdatedTicks = 0;
+	uint64_t m_LastSoundCloudUiaRequestId = 0;
 	EMusicPlaybackState m_PlaybackAnchorState = EMusicPlaybackState::STOPPED;
+	AmfMusicPlayerControls::SPlaybackPausePrediction m_PausePrediction;
 		std::string m_LastArtKey;
 		int64_t m_ArtRetryAtTicks = 0;
 		unsigned m_ArtRetryCount = 0;
@@ -2928,6 +4797,7 @@ public:
 	int m_ArtHeight = 0;
 	int64_t m_ArtAnimationStart = 0;
 	std::unique_ptr<CVisualizerLevelThread> m_pLevelThread;
+	float m_MiniTextSlotWidthAnim = 0.0f;
 	float m_CompactTextSlotWidthAnim = 0.0f;
 	float m_LyricsTimerWidthAnim = 0.0f;
 	float m_LyricsTimerHeightAnim = 0.0f;
@@ -2936,6 +4806,8 @@ public:
 	CUIRect m_HudViewRect;
 	CUIRect m_RenderedViewRect;
 	bool m_HasRenderedViewRect = false;
+	CUIRect m_RenderedLyricsTimerTabRect;
+	bool m_HasRenderedLyricsTimerTabRect = false;
 	SMusicPlayerPalette m_Palette = DefaultMusicPlayerPalette();
 	ColorRGBA m_Accent = DefaultMusicPlayerAccent();
 	SArtworkColorAnalysis m_LastArtAnalysis;
@@ -2951,6 +4823,14 @@ public:
 	bool m_DebugLastProviderValid = false;
 	std::string m_DebugLastProviderTrackKey;
 	EMusicPlaybackState m_DebugLastProviderPlaybackState = EMusicPlaybackState::STOPPED;
+	int64_t m_DebugLastTimelineStartMs = 0;
+	int64_t m_DebugLastTimelineEndMs = 0;
+	int64_t m_DebugLastMinSeekMs = 0;
+	int64_t m_DebugLastMaxSeekMs = 0;
+	int64_t m_DebugLastDurationMs = 0;
+	bool m_DebugLastPlaybackPositionEnabled = false;
+	bool m_DebugLastCanSeek = false;
+	int64_t m_DebugNextTimelineSampleTick = 0;
 	int64_t m_DebugNextProviderFailureTick = 0;
 	BestClientVisualizer::EVisualizerBackendStatus m_DebugLastVisualizerBackendStatus = BestClientVisualizer::EVisualizerBackendStatus::FALLBACK;
 	bool m_DebugLastVisualizerSignal = false;
@@ -2964,18 +4844,6 @@ public:
 		m_aVisualizerBarColors.fill(ColorRGBA(1.0f, 1.0f, 1.0f, 1.0f));
 		m_VisualizerData.m_IsPassiveFallback = true;
 		m_VisualizerData.m_BackendStatus = BestClientVisualizer::EVisualizerBackendStatus::FALLBACK;
-#if defined(CONF_PLATFORM_LINUX)
-#if BC_MUSICPLAYER_HAS_DBUS
-		m_pProvider = std::make_unique<CLinuxNowPlayingProvider>();
-#else
-		m_pProvider = std::make_unique<CNullNowPlayingProvider>();
-#endif
-#elif defined(CONF_FAMILY_WINDOWS) && BC_MUSICPLAYER_HAS_WINRT
-		m_pProvider = std::make_unique<CWindowsNowPlayingProvider>();
-#else
-		m_pProvider = std::make_unique<CNullNowPlayingProvider>();
-#endif
-		m_pVisualizer = std::make_unique<BestClientVisualizer::CRealtimeMusicVisualizer>();
 	}
 
 	void SetVisualizerPipelineEnabled(bool Enabled)
@@ -3020,10 +4888,12 @@ public:
 		m_ExpandAnim = 0.0f;
 		m_HoverAnim = 0.0f;
 		m_HasRenderedViewRect = false;
+		m_HasRenderedLyricsTimerTabRect = false;
 		m_VisualPositionMs = 0.0f;
 		m_VisualTrackKey.clear();
 		if(m_pLevelThread)
 			m_pLevelThread->Reset();
+		m_MiniTextSlotWidthAnim = 0.0f;
 		m_CompactTextSlotWidthAnim = 0.0f;
 		m_LyricsTimerWidthAnim = 0.0f;
 		m_LyricsTimerHeightAnim = 0.0f;
@@ -3061,8 +4931,19 @@ public:
 		m_PlaybackTrackKey.clear();
 		m_PlaybackAnchorPositionMs = 0;
 		m_PlaybackAnchorTick = 0;
+		m_SoundCloudPositionUnknown = false;
 		m_LastRawSnapshotPositionMs = -1;
+		m_LastTimelineUpdatedTicks = 0;
+		m_LastSoundCloudUiaRequestId = 0;
+		m_SoundCloudSeekPending = false;
+		m_SoundCloudSeekPendingSinceTick = 0;
+		m_SoundCloudSeekPendingPreviousPositionMs = 0;
+		m_SoundCloudSeekPendingGeneration = 0;
+		m_SoundCloudSeekPendingSyncEpoch = 0;
+		m_SoundCloudSeekPendingWasPlaying = false;
+		m_SoundCloudSeekPendingTrackKey.clear();
 		m_PlaybackAnchorState = EMusicPlaybackState::STOPPED;
+		m_PausePrediction = {};
 		m_VisualTrackKey.clear();
 		m_VisualPositionMs = 0.0f;
 	}
@@ -3073,19 +4954,34 @@ public:
 			return;
 
 		const std::string TrackKey = Snapshot.m_Valid ?
-			BuildSnapshotTrackKey(Snapshot) + "|" + Snapshot.m_Art.m_Key + "|art-type=" + std::to_string((int)Snapshot.m_Art.m_Type) + "|thumbnail-state=" + std::to_string((int)Snapshot.m_Art.m_ThumbnailReadState) + "|art-mime=" + Snapshot.m_Art.m_MimeType + "|art-bytes=" + std::to_string(Snapshot.m_Art.ByteSize()) :
+			BuildSnapshotTrackKey(Snapshot) + "|source-app-id=" + Snapshot.m_SourceAppUserModelId + "|" + Snapshot.m_Art.m_Key + "|art-type=" + std::to_string((int)Snapshot.m_Art.m_Type) + "|thumbnail-state=" + std::to_string((int)Snapshot.m_Art.m_ThumbnailReadState) + "|art-mime=" + Snapshot.m_Art.m_MimeType + "|art-bytes=" + std::to_string(Snapshot.m_Art.ByteSize()) :
 			std::string();
+		const bool TimelineChanged = Snapshot.m_TimelineStartMs != m_DebugLastTimelineStartMs ||
+			Snapshot.m_TimelineEndMs != m_DebugLastTimelineEndMs ||
+			Snapshot.m_MinSeekMs != m_DebugLastMinSeekMs || Snapshot.m_MaxSeekMs != m_DebugLastMaxSeekMs ||
+			Snapshot.m_DurationMs != m_DebugLastDurationMs ||
+			Snapshot.m_IsPlaybackPositionEnabled != m_DebugLastPlaybackPositionEnabled ||
+			Snapshot.m_CanSeek != m_DebugLastCanSeek;
+		const int64_t Now = time_get();
+		const bool PeriodicTimelineSample = Snapshot.m_Valid && MusicPlayerDebugEnabled(2) &&
+			(m_DebugNextTimelineSampleTick == 0 || Now >= m_DebugNextTimelineSampleTick);
 		const bool Changed =
 			Snapshot.m_Valid != m_DebugLastProviderValid ||
-			(Snapshot.m_Valid && (TrackKey != m_DebugLastProviderTrackKey || Snapshot.m_PlaybackState != m_DebugLastProviderPlaybackState));
-		if(Changed)
+			(Snapshot.m_Valid && (TrackKey != m_DebugLastProviderTrackKey || Snapshot.m_PlaybackState != m_DebugLastProviderPlaybackState || TimelineChanged));
+		if(Changed || PeriodicTimelineSample)
 		{
 			if(Snapshot.m_Valid)
 			{
-				MusicPlayerDebugLog(1, "provider", "snapshot valid: service='%s' title='%s' artist='%s' state=%s visualizer=%d art_type=%d art_bytes=%zu thumbnail_state=%d art_mime='%s'",
-					Snapshot.m_ServiceId.c_str(), Snapshot.m_Title.c_str(), Snapshot.m_Artist.c_str(),
+				MusicPlayerDebugLog(1, "provider", "selected session: service='%s' source_app_id='%s' title='%s' artist='%s' state=%s visualizer=%d art_type=%d art_bytes=%zu thumbnail_state=%d art_mime='%s'",
+					Snapshot.m_ServiceId.c_str(), Snapshot.m_SourceAppUserModelId.c_str(), Snapshot.m_Title.c_str(), Snapshot.m_Artist.c_str(),
 					MusicPlaybackStateName(Snapshot.m_PlaybackState), Snapshot.m_HasVisualizer ? 1 : 0,
 					(int)Snapshot.m_Art.m_Type, Snapshot.m_Art.ByteSize(), (int)Snapshot.m_Art.m_ThumbnailReadState, Snapshot.m_Art.m_MimeType.c_str());
+				MusicPlayerDebugLog(1, "provider", "timeline: start_ms=%lld end_ms=%lld duration_ms=%lld position_ms=%lld min_seek_ms=%lld max_seek_ms=%lld playback_position_enabled=%d can_seek=%d timeline_age_ms=%lld updated_ticks=%lld",
+					(long long)Snapshot.m_TimelineStartMs, (long long)Snapshot.m_TimelineEndMs,
+					(long long)Snapshot.m_DurationMs, (long long)Snapshot.m_PositionMs,
+					(long long)Snapshot.m_MinSeekMs, (long long)Snapshot.m_MaxSeekMs,
+					Snapshot.m_IsPlaybackPositionEnabled ? 1 : 0, Snapshot.m_CanSeek ? 1 : 0,
+					(long long)Snapshot.m_TimelineAgeMs, (long long)Snapshot.m_TimelineUpdatedTicks);
 			}
 			else
 			{
@@ -3095,6 +4991,15 @@ public:
 		m_DebugLastProviderValid = Snapshot.m_Valid;
 		m_DebugLastProviderTrackKey = TrackKey;
 		m_DebugLastProviderPlaybackState = Snapshot.m_PlaybackState;
+		m_DebugLastTimelineStartMs = Snapshot.m_TimelineStartMs;
+		m_DebugLastTimelineEndMs = Snapshot.m_TimelineEndMs;
+		m_DebugLastMinSeekMs = Snapshot.m_MinSeekMs;
+		m_DebugLastMaxSeekMs = Snapshot.m_MaxSeekMs;
+		m_DebugLastDurationMs = Snapshot.m_DurationMs;
+		m_DebugLastPlaybackPositionEnabled = Snapshot.m_IsPlaybackPositionEnabled;
+		m_DebugLastCanSeek = Snapshot.m_CanSeek;
+		if(PeriodicTimelineSample)
+			m_DebugNextTimelineSampleTick = Now + time_freq();
 	}
 
 	void DebugLogProviderPollFailure(bool UsedGrace)
@@ -3269,6 +5174,9 @@ public:
 	void Reset(IGraphics *pGraphics)
 	{
 		m_Snapshot = SNowPlayingSnapshot();
+		m_SeekDragging = false;
+		m_SourceVolumeDragging = false;
+		m_SourceVolumeLastDispatchedPercent = -1;
 		m_VisualizerData = BestClientVisualizer::SVisualizerFrame();
 		m_LastSnapshotTick = 0;
 		m_LastPollTick = 0;
@@ -3488,7 +5396,7 @@ public:
 		m_ArtRetryAtTicks = 0;
 		if(!ArtIsLoadable)
 		{
-			MusicPlayerDebugLog(1, "artwork", "heart fallback: service='%s' title='%s' artist='%s' thumbnail_state=%d mime='%s' bytes=%zu",
+			MusicPlayerDebugLog(1, "artwork", "music-note fallback: service='%s' title='%s' artist='%s' thumbnail_state=%d mime='%s' bytes=%zu",
 				m_Snapshot.m_ServiceId.c_str(), m_Snapshot.m_Title.c_str(), m_Snapshot.m_Artist.c_str(),
 				(int)m_Snapshot.m_Art.m_ThumbnailReadState, m_Snapshot.m_Art.m_MimeType.c_str(), m_Snapshot.m_Art.ByteSize());
 		}
@@ -3554,12 +5462,47 @@ public:
 
 	int64_t DisplayPositionMs() const
 	{
-		int64_t Position = std::max<int64_t>(0, m_PlaybackAnchorPositionMs);
-		if(m_PlaybackAnchorState == EMusicPlaybackState::PLAYING && m_PlaybackAnchorTick > 0)
-			Position += ((time_get() - m_PlaybackAnchorTick) * 1000) / time_freq();
-		if(m_Snapshot.m_DurationMs > 0)
-			Position = std::min(Position, m_Snapshot.m_DurationMs);
-		return Position;
+		if(const auto PredictedPausePosition = AmfMusicPlayerControls::PlaybackPausePredictionPositionMs(
+			m_PausePrediction, time_get(), time_freq(), m_Snapshot.m_Generation, m_PlaybackTrackKey))
+			return *PredictedPausePosition;
+		if(m_SoundCloudPositionUnknown)
+			return 0;
+		const int64_t ElapsedMs = m_PlaybackAnchorTick > 0 ? ((time_get() - m_PlaybackAnchorTick) * 1000) / time_freq() : 0;
+		return AmfMusicPlayerControls::InterpolatedPositionMs(
+			m_PlaybackAnchorPositionMs,
+			ElapsedMs,
+			m_PlaybackAnchorState == EMusicPlaybackState::PLAYING,
+			m_Snapshot.m_DurationMs);
+	}
+
+	bool IsPausePredictionActive(int64_t Now) const
+	{
+		return AmfMusicPlayerControls::IsPlaybackPausePredictionActive(
+			m_PausePrediction, Now, time_freq(), m_Snapshot.m_Generation, m_PlaybackTrackKey);
+	}
+
+	EMusicPlaybackState PlaybackStateForDisplay() const
+	{
+		return IsPausePredictionActive(time_get()) ? EMusicPlaybackState::PAUSED : m_Snapshot.m_PlaybackState;
+	}
+
+	void PredictPauseForUserToggle(const SNowPlayingSnapshot &Snapshot, int64_t Now)
+	{
+		if(IsPausePredictionActive(Now))
+		{
+			// A second toggle cancels the optimistic pause while the provider's first
+			// state update is still pending.
+			m_PausePrediction = {};
+			return;
+		}
+		if(Snapshot.m_PlaybackState != EMusicPlaybackState::PLAYING)
+		{
+			m_PausePrediction = {};
+			return;
+		}
+		const std::string TrackKey = BuildSnapshotTrackKey(Snapshot);
+		AmfMusicPlayerControls::BeginPlaybackPausePrediction(m_PausePrediction,
+			DisplayPositionMs(), Now, Snapshot.m_Generation, TrackKey);
 	}
 
 	void AttachVisualizerData(SNowPlayingSnapshot &Snapshot) const
@@ -3611,15 +5554,94 @@ public:
 	{
 		if(!Snapshot.m_Valid)
 		{
+			m_SourceVolumePendingUntil = 0;
+			m_SeekDragging = false;
+			m_SourceVolumeDragging = false;
+			m_SourceVolumeLastDispatchedPercent = -1;
 			m_Snapshot = SNowPlayingSnapshot();
 			m_LastSnapshotTick = 0;
 			ResetPlaybackAnchor();
-			m_LastTimelineUpdatedTicks = 0;
+			m_VisualizerData = BestClientVisualizer::SVisualizerFrame();
+			m_VisualizerData.m_IsPassiveFallback = true;
+			m_VisualizerData.m_BackendStatus = BestClientVisualizer::EVisualizerBackendStatus::FALLBACK;
+			if(m_pVisualizer && m_pVisualizer->IsEnabled())
+				m_pVisualizer->SetPlaybackHint(BestClientVisualizer::SVisualizerPlaybackHint());
 			return;
 		}
 
+		const bool SameSoundCloudTrack = AmfMusicPlayerMediaSession::HasSameVerifiedSoundCloudTrack(
+			m_Snapshot.m_Valid, m_Snapshot.m_SoundCloudFallbackTimeline,
+			m_Snapshot.m_Generation, Snapshot.m_Generation,
+			m_Snapshot.m_SourceAppUserModelId, Snapshot.m_SourceAppUserModelId,
+			m_Snapshot.m_Title, Snapshot.m_Title, m_Snapshot.m_Artist, Snapshot.m_Artist);
+		const bool MissingSoundCloudTimeline = AmfMusicPlayerUia::IsSoundCloudSource(Snapshot.m_SourceAppUserModelId) &&
+			!Snapshot.m_SoundCloudFallbackTimeline && Snapshot.m_TimelineEndMs <= Snapshot.m_TimelineStartMs;
+		if(MissingSoundCloudTimeline && SameSoundCloudTrack)
+		{
+			Snapshot.m_SoundCloudFallbackTimeline = true;
+			Snapshot.m_HasSoundCloudUiaMetadata = m_Snapshot.m_HasSoundCloudUiaMetadata;
+			Snapshot.m_SoundCloudUiaPositionMs = m_Snapshot.m_SoundCloudUiaPositionMs;
+			Snapshot.m_SoundCloudUiaDurationMs = m_Snapshot.m_SoundCloudUiaDurationMs;
+			Snapshot.m_SoundCloudUiaRequestId = m_Snapshot.m_SoundCloudUiaRequestId;
+			Snapshot.m_SoundCloudUiaSyncEpoch = m_Snapshot.m_SoundCloudUiaSyncEpoch;
+			Snapshot.m_SoundCloudUiaSampleAtTick = m_Snapshot.m_SoundCloudUiaSampleAtTick;
+			Snapshot.m_SoundCloudUiaSessionIdentity = m_Snapshot.m_SoundCloudUiaSessionIdentity;
+			Snapshot.m_SoundCloudUiaTrackIdentity = m_Snapshot.m_SoundCloudUiaTrackIdentity;
+			Snapshot.m_DurationMs = m_Snapshot.m_DurationMs;
+			Snapshot.m_PositionMs = m_Snapshot.m_PositionMs;
+			Snapshot.m_TimelineStartMs = m_Snapshot.m_TimelineStartMs;
+			Snapshot.m_TimelineEndMs = m_Snapshot.m_TimelineEndMs;
+			Snapshot.m_MinSeekMs = m_Snapshot.m_MinSeekMs;
+			Snapshot.m_MaxSeekMs = m_Snapshot.m_MaxSeekMs;
+			Snapshot.m_CanSeek = m_Snapshot.m_CanSeek && Snapshot.m_IsPlaybackPositionEnabled;
+		}
+		const bool PreviouslyUnknown = m_SoundCloudPositionUnknown;
+		m_SoundCloudPositionUnknown = MissingSoundCloudTimeline && !SameSoundCloudTrack;
 		const std::string TrackKey = BuildSnapshotTrackKey(Snapshot);
-		const int64_t SnapshotPosition = std::clamp<int64_t>(Snapshot.m_PositionMs, 0, std::max<int64_t>(Snapshot.m_DurationMs, Snapshot.m_PositionMs));
+		if(m_PausePrediction.m_Pending && !AmfMusicPlayerControls::PlaybackPausePredictionMatchesTrack(
+			m_PausePrediction, Snapshot.m_Generation, TrackKey))
+			m_PausePrediction = {};
+		else if(m_PausePrediction.m_Pending && Snapshot.m_PlaybackState == EMusicPlaybackState::PLAYING &&
+			!AmfMusicPlayerControls::IsPlaybackPausePredictionActive(
+				m_PausePrediction, Now, time_freq(), Snapshot.m_Generation, TrackKey))
+			m_PausePrediction = {};
+		if(m_SeekDragging && (Snapshot.m_Generation != m_SeekGeneration || TrackKey != m_SeekTrackKey || !Snapshot.m_CanSeek))
+			m_SeekDragging = false;
+		auto ClearSoundCloudSeekPending = [this]() {
+			m_SoundCloudSeekPending = false;
+			m_SoundCloudSeekPendingSinceTick = 0;
+			m_SoundCloudSeekPendingPreviousPositionMs = 0;
+			m_SoundCloudSeekPendingGeneration = 0;
+			m_SoundCloudSeekPendingSyncEpoch = 0;
+			m_SoundCloudSeekPendingWasPlaying = false;
+			m_SoundCloudSeekPendingTrackKey.clear();
+		};
+		if(m_SoundCloudSeekPending && (!Snapshot.m_SoundCloudFallbackTimeline ||
+			Snapshot.m_Generation != m_SoundCloudSeekPendingGeneration || TrackKey != m_SoundCloudSeekPendingTrackKey))
+			ClearSoundCloudSeekPending();
+		if(m_SoundCloudSeekPending && (Now < m_SoundCloudSeekPendingSinceTick ||
+			Now - m_SoundCloudSeekPendingSinceTick > time_freq() * 5))
+			ClearSoundCloudSeekPending();
+		if(AmfMusicPlayerControls::ShouldResetVolumeDrag(m_SourceVolumeDragging,
+			Snapshot.m_Generation == m_SourceVolumeGeneration, Snapshot.m_ServiceId == m_SourceVolumeServiceId))
+		{
+			m_SourceVolumeDragging = false;
+			m_SourceVolumeLastDispatchedPercent = -1;
+		}
+		if(Snapshot.m_Generation != m_SourceVolumeGeneration || Snapshot.m_ServiceId != m_SourceVolumeServiceId ||
+			(Snapshot.m_CanSetVolume && std::abs(Snapshot.m_SourceVolume - m_SourceVolumeDragValue) < 0.005f))
+			m_SourceVolumePendingUntil = 0;
+		const bool SoundCloudFallback = Snapshot.m_SoundCloudFallbackTimeline;
+		const int64_t RawSnapshotPosition = std::clamp<int64_t>(Snapshot.m_PositionMs, 0, std::max<int64_t>(Snapshot.m_DurationMs, Snapshot.m_PositionMs));
+		int64_t SnapshotPosition = RawSnapshotPosition;
+		if(SoundCloudFallback && Snapshot.m_SoundCloudUiaSampleAtTick > 0 && Now >= Snapshot.m_SoundCloudUiaSampleAtTick)
+		{
+			const int64_t SampleAgeTicks = Now - Snapshot.m_SoundCloudUiaSampleAtTick;
+			const int64_t SampleAgeMs = std::min<int64_t>(60000, (SampleAgeTicks / time_freq()) * 1000 +
+				((SampleAgeTicks % time_freq()) * 1000) / time_freq());
+			SnapshotPosition = AmfMusicPlayerControls::InterpolatedPositionMs(RawSnapshotPosition, SampleAgeMs,
+				Snapshot.m_PlaybackState == EMusicPlaybackState::PLAYING, Snapshot.m_DurationMs);
+		}
 		const bool NewTrack = TrackKey != m_PlaybackTrackKey;
 		// A duration-only media-session update is not a new track. Treating it as
 		// one can rewind the lyrics to a stale provider position.
@@ -3629,22 +5651,102 @@ public:
 				Snapshot.m_Artist != m_Snapshot.m_Artist);
 		const bool StateChanged = Snapshot.m_PlaybackState != m_PlaybackAnchorState;
 		const int64_t PredictedPosition = DisplayPositionMs();
+		const bool PauseTransition = AmfMusicPlayerControls::ShouldPreserveLocalPositionOnPause(
+			m_PlaybackAnchorState == EMusicPlaybackState::PLAYING,
+			Snapshot.m_PlaybackState == EMusicPlaybackState::PAUSED,
+			!TrackIdentityChanged,
+			m_PlaybackAnchorTick > 0, !PreviouslyUnknown && !m_SoundCloudPositionUnknown);
 		const int64_t Drift = SnapshotPosition - PredictedPosition;
 		const bool SnapshotSeekedBackwards =
 			m_LastRawSnapshotPositionMs >= 0 &&
-			SnapshotPosition + 500 < m_LastRawSnapshotPositionMs;
+			RawSnapshotPosition + 500 < m_LastRawSnapshotPositionMs;
+		const bool StaleResumePosition = AmfMusicPlayerControls::IsStaleResumePosition(
+			m_PlaybackAnchorState == EMusicPlaybackState::PAUSED,
+			Snapshot.m_PlaybackState == EMusicPlaybackState::PLAYING,
+			!TrackIdentityChanged && !PreviouslyUnknown && !m_SoundCloudPositionUnknown,
+			m_PlaybackAnchorTick > 0, SnapshotPosition, PredictedPosition, SnapshotSeekedBackwards);
 		// Browser/MPRIS providers can freeze their reported position while the
 		// local clock advances. Only a real raw backward movement is a seek.
 		const bool StaleRewind = Drift < -1500 && !SnapshotSeekedBackwards;
-		const bool FreshTimelineSample = Snapshot.m_TimelineUpdatedTicks == 0 ||
-			m_LastTimelineUpdatedTicks == 0 ||
-			Snapshot.m_TimelineUpdatedTicks != m_LastTimelineUpdatedTicks;
-		const bool NeedsHardResync =
-			TrackIdentityChanged ||
-			m_PlaybackAnchorTick == 0 ||
-			(!StaleRewind && (StateChanged || (FreshTimelineSample && std::llabs(Drift) > 1500)));
+		const bool FreshTimelineSample = AmfMusicPlayerControls::IsFreshTimelineSample(
+			SoundCloudFallback,
+			Snapshot.m_SoundCloudUiaRequestId,
+			m_LastSoundCloudUiaRequestId,
+			Snapshot.m_TimelineUpdatedTicks,
+			m_LastTimelineUpdatedTicks);
+		bool SoundCloudExternalSeek = false;
+		if(SoundCloudFallback && FreshTimelineSample && !TrackIdentityChanged && !StateChanged &&
+			m_Snapshot.m_SoundCloudUiaSampleAtTick > 0 && Snapshot.m_SoundCloudUiaSampleAtTick > m_Snapshot.m_SoundCloudUiaSampleAtTick)
+		{
+			const int64_t SampleIntervalTicks = Snapshot.m_SoundCloudUiaSampleAtTick - m_Snapshot.m_SoundCloudUiaSampleAtTick;
+			const int64_t SampleIntervalMs = std::min<int64_t>(60000, (SampleIntervalTicks / time_freq()) * 1000 +
+				((SampleIntervalTicks % time_freq()) * 1000) / time_freq());
+			SoundCloudExternalSeek = AmfMusicPlayerControls::IsSoundCloudTimelineDiscontinuity(
+				m_LastRawSnapshotPositionMs, RawSnapshotPosition, SampleIntervalMs,
+				m_PlaybackAnchorState == EMusicPlaybackState::PLAYING, Snapshot.m_DurationMs);
+		}
+		const bool PendingSeekForSnapshot = m_SoundCloudSeekPending && SoundCloudFallback &&
+			Snapshot.m_Generation == m_SoundCloudSeekPendingGeneration && TrackKey == m_SoundCloudSeekPendingTrackKey;
+		const bool PostSeekSample = AmfMusicPlayerControls::SoundCloudSampleIsAfterSeek(PendingSeekForSnapshot,
+			FreshTimelineSample, Snapshot.m_SoundCloudUiaSyncEpoch, m_SoundCloudSeekPendingSyncEpoch);
+		const bool PendingSeekConfirmed = PendingSeekForSnapshot && PostSeekSample &&
+			AmfMusicPlayerControls::SoundCloudSeekSampleConfirmsTarget(SnapshotPosition, PredictedPosition, 1800);
+		const int64_t PendingSeekElapsedTicks = PendingSeekForSnapshot && Now >= m_SoundCloudSeekPendingSinceTick ?
+			Now - m_SoundCloudSeekPendingSinceTick : 0;
+		const int64_t PendingSeekElapsedMs = std::min<int64_t>(60000, (PendingSeekElapsedTicks / time_freq()) * 1000 +
+			((PendingSeekElapsedTicks % time_freq()) * 1000) / time_freq());
+		const bool PendingSeekSampleIsOldTrajectory = PendingSeekForSnapshot && PostSeekSample && !PendingSeekConfirmed &&
+			AmfMusicPlayerControls::SoundCloudSampleMatchesPreSeekClock(SnapshotPosition,
+				m_SoundCloudSeekPendingPreviousPositionMs, PendingSeekElapsedMs,
+				m_SoundCloudSeekPendingWasPlaying, Snapshot.m_DurationMs, 1800);
+		const bool PendingSeekOverridden = PendingSeekForSnapshot && PostSeekSample && SoundCloudExternalSeek &&
+			!PendingSeekConfirmed && !PendingSeekSampleIsOldTrajectory;
+		const bool IgnoreStaleSoundCloudSample = AmfMusicPlayerControls::ShouldIgnoreSoundCloudSampleDuringSeek(
+			PendingSeekForSnapshot && !PendingSeekConfirmed, PostSeekSample, PendingSeekOverridden,
+			SnapshotPosition, PredictedPosition, 1800);
+		if(PendingSeekConfirmed || PendingSeekOverridden)
+			ClearSoundCloudSeekPending();
 
-		if(NeedsHardResync)
+		bool NeedsHardResync = TrackIdentityChanged || m_PlaybackAnchorTick == 0 ||
+			(PreviouslyUnknown && !m_SoundCloudPositionUnknown);
+		if(SoundCloudFallback)
+		{
+			NeedsHardResync = NeedsHardResync || (!PauseTransition && !StaleResumePosition && !IgnoreStaleSoundCloudSample && !PendingSeekConfirmed &&
+				((StateChanged && FreshTimelineSample) || (SoundCloudExternalSeek && !PendingSeekConfirmed)));
+		}
+		else
+		{
+			NeedsHardResync = NeedsHardResync ||
+				(!PauseTransition && !StaleResumePosition && !StaleRewind && ((StateChanged && FreshTimelineSample) || (FreshTimelineSample && std::llabs(Drift) > 1500)));
+		}
+
+		if(SoundCloudFallback && m_SeekDragging)
+		{
+			// The in-progress drag owns the displayed position. Consume incoming
+			// snapshots for identity/freshness bookkeeping without moving its clock.
+			m_PlaybackAnchorState = Snapshot.m_PlaybackState;
+		}
+		else if(IgnoreStaleSoundCloudSample)
+		{
+			m_PlaybackAnchorPositionMs = PredictedPosition;
+			m_PlaybackAnchorTick = Now;
+		}
+		else if(PauseTransition)
+		{
+			// The first paused snapshot can carry the last pre-pause timeline sample.
+			// Freeze the position already shown locally instead of rewinding to it.
+			m_PlaybackAnchorPositionMs = AmfMusicPlayerControls::PlaybackPositionOnPause(
+				SnapshotPosition, PredictedPosition, true);
+			m_PlaybackAnchorTick = Now;
+		}
+		else if(StaleResumePosition)
+		{
+			// Some providers first report the cached position from before pause.
+			// Resume the same local clock until a current sample arrives.
+			m_PlaybackAnchorPositionMs = PredictedPosition;
+			m_PlaybackAnchorTick = Now;
+		}
+		else if(NeedsHardResync)
 		{
 			m_PlaybackAnchorPositionMs = SnapshotPosition;
 			m_PlaybackAnchorTick = Now;
@@ -3659,7 +5761,8 @@ public:
 		}
 		else if(Snapshot.m_PlaybackState == EMusicPlaybackState::PLAYING)
 		{
-			const int64_t GentleCorrection = std::clamp<int64_t>(Drift, 0, 120);
+			const int64_t GentleCorrection = SoundCloudFallback && FreshTimelineSample ?
+				AmfMusicPlayerControls::SoundCloudTimelineCorrectionMs(Drift) : std::clamp<int64_t>(Drift, 0, 120);
 			m_PlaybackAnchorPositionMs = std::max<int64_t>(0, PredictedPosition + GentleCorrection);
 			m_PlaybackAnchorTick = Now;
 		}
@@ -3671,20 +5774,40 @@ public:
 
 		m_PlaybackTrackKey = TrackKey;
 		m_PlaybackAnchorState = Snapshot.m_PlaybackState;
-		m_LastRawSnapshotPositionMs = SnapshotPosition;
+		if(Snapshot.m_PlaybackState != EMusicPlaybackState::PLAYING)
+			m_PausePrediction = {};
+		if(!SoundCloudFallback || FreshTimelineSample)
+			m_LastRawSnapshotPositionMs = RawSnapshotPosition;
 		m_LastTimelineUpdatedTicks = Snapshot.m_TimelineUpdatedTicks;
+		if(Snapshot.m_SoundCloudFallbackTimeline)
+			m_LastSoundCloudUiaRequestId = std::max(m_LastSoundCloudUiaRequestId, Snapshot.m_SoundCloudUiaRequestId);
+		else
+			m_LastSoundCloudUiaRequestId = 0;
+		const bool SoundCloudClockStateChanged = AmfMusicPlayerUia::IsSoundCloudSource(Snapshot.m_SourceAppUserModelId) &&
+			(TrackIdentityChanged || PreviouslyUnknown != m_SoundCloudPositionUnknown ||
+				(SoundCloudFallback && FreshTimelineSample && (NeedsHardResync || SoundCloudExternalSeek)));
 		m_Snapshot = std::move(Snapshot);
 		m_LastSnapshotTick = Now;
+		if(SoundCloudClockStateChanged)
+			MusicPlayerDebugLog(1, "clock", "SoundCloud clock applied: title='%s' playback=%s fallback=%d unknown=%d fresh=%d hard_resync=%d external_seek=%d raw_position_ms=%lld local_anchor_ms=%lld displayed_position_ms=%lld duration_ms=%lld request=%llu",
+				m_Snapshot.m_Title.c_str(), MusicPlaybackStateName(m_Snapshot.m_PlaybackState), m_Snapshot.m_SoundCloudFallbackTimeline ? 1 : 0,
+				m_SoundCloudPositionUnknown ? 1 : 0, FreshTimelineSample ? 1 : 0, NeedsHardResync ? 1 : 0,
+				SoundCloudExternalSeek ? 1 : 0, (long long)RawSnapshotPosition, (long long)m_PlaybackAnchorPositionMs,
+				(long long)DisplayPositionMs(), (long long)m_Snapshot.m_DurationMs,
+				(unsigned long long)m_Snapshot.m_SoundCloudUiaRequestId);
 	}
 
 	float VisualPositionMs(float Delta)
 	{
 		const float Target = (float)DisplayPositionMs();
+		const bool PausePredictionActive = IsPausePredictionActive(time_get());
 		if(m_PlaybackTrackKey != m_VisualTrackKey)
 		{
 			m_VisualTrackKey = m_PlaybackTrackKey;
 			m_VisualPositionMs = Target;
 		}
+		else if(PausePredictionActive)
+			m_VisualPositionMs = Target;
 		else if(m_Snapshot.m_PlaybackState == EMusicPlaybackState::PLAYING)
 		{
 			m_VisualPositionMs = mix(m_VisualPositionMs + std::max(0.0f, Delta) * 1000.0f, Target, std::clamp(Delta * 6.0f, 0.0f, 1.0f));
@@ -3759,6 +5882,10 @@ public:
 		const float CompactTitleFont = 6.6f * CompactScale * TextScale;
 		const float MiniTitleFont = 6.0f * CompactScale * TextScale;
 		const bool LyricsEnabled = g_Config.m_AmfMusicPlayerShowLyrics != 0;
+		const bool NewStyle = g_Config.m_AmfMusicPlayerStyle == 1;
+		const auto NewLyrics = NewStyle && LyricsEnabled ? m_Lyrics.CurrentFixedPair() : CMusicPlayerLyrics::SFixedPair{};
+		const int NewLyricsRows = NewStyle && LyricsEnabled && m_Lyrics.HasSyncedLines() ?
+			1 + (NewLyrics.m_pFirst != nullptr && NewLyrics.m_pSecond != nullptr ? 1 : 0) : 0;
 		const bool ShowMusicTime = g_Config.m_AmfMusicPlayerShowCurrentTime != 0;
 		const std::string ServerTimeText = MusicPlayerServerTimeText(pOwner->GameClient());
 		const bool ShowServerTime = g_Config.m_AmfMusicPlayerShowServerTime != 0 && !ServerTimeText.empty();
@@ -3775,52 +5902,78 @@ public:
 
 		const bool HudEditorActive = pOwner->GameClient()->m_AmfHudEditor.IsActive();
 		const SMusicPlayerCursor Cursor = HudEditorActive ? SMusicPlayerCursor{} : GetMusicPlayerCursor(pOwner->GameClient(), pOwner->Graphics(), pOwner->Input(), pOwner->Ui(), Width, Height);
-		const bool FreezeNonChatLayout = !Cursor.m_Available && !HudEditorActive &&
+		const bool SliderDragging = m_SeekDragging || m_SourceVolumeDragging;
+		const bool FreezeNonChatLayout = !Cursor.m_Available && !SliderDragging && !HudEditorActive &&
 						 (pOwner->GameClient()->m_GameConsole.IsActive() || pOwner->GameClient()->m_Menus.IsActive());
 
 		const float PositionTextSlotWidth = LyricsEnabled ? (MiniMode ? MiniTextSlotWidthBase : CompactTextSlotWidthBase) : (MiniMode ? MiniTextSlotWidth : CompactTextSlotWidth);
-		const float ProbeT = EaseInOutCubic(m_ExpandAnim);
-		const float ProbeTextSlotWidth = m_CompactTextSlotWidthAnim > 0.0f ? m_CompactTextSlotWidthAnim : (MiniMode ? MiniTextSlotWidth : CompactTextSlotWidth);
-		const SMusicPlayerMetrics InitialProbeMetrics = ComputeMusicPlayerMetrics(Layout, Width, Height, ProbeT, PositionTextSlotWidth, ProbeTextSlotWidth, MiniMode, ShowCover, TextScale);
+		const float ProbeT = MusicPlayerExpansionProgress(m_ExpandAnim);
+		const float AnimatedMiniTextSlotWidth = m_MiniTextSlotWidthAnim > 0.0f ? m_MiniTextSlotWidthAnim : MiniTextSlotWidth;
+		const float AnimatedCompactTextSlotWidth = m_CompactTextSlotWidthAnim > 0.0f ? m_CompactTextSlotWidthAnim : CompactTextSlotWidth;
+		const float ProbeTextSlotWidth = MiniMode ? mix(AnimatedMiniTextSlotWidth, AnimatedCompactTextSlotWidth, ProbeT) : AnimatedCompactTextSlotWidth;
+		const SMusicPlayerMetrics InitialProbeMetrics = ComputeMusicPlayerMetrics(Layout, Width, Height, ProbeT, PositionTextSlotWidth, ProbeTextSlotWidth, MiniMode, ShowCover, TextScale, NewStyle, NewLyricsRows);
 		Layout = ResolveDefaultMusicPlayerLayout(Layout, Width, Height, InitialProbeMetrics.m_CompactW);
-		const SMusicPlayerMetrics ProbeMetrics = ComputeMusicPlayerMetrics(Layout, Width, Height, ProbeT, PositionTextSlotWidth, ProbeTextSlotWidth, MiniMode, ShowCover, TextScale);
+		const SMusicPlayerMetrics ProbeMetrics = ComputeMusicPlayerMetrics(Layout, Width, Height, ProbeT, PositionTextSlotWidth, ProbeTextSlotWidth, MiniMode, ShowCover, TextScale, NewStyle, NewLyricsRows);
 		// This is the exact pixel-snapped rect shown in the previous render pass.
 		// It is intentionally reused for both compact entry and the progressively
 		// growing expanded hit area, so render bounds and hover bounds cannot drift.
 		const CUIRect &HoverRect = m_HasRenderedViewRect ? m_RenderedViewRect : ProbeMetrics.m_ViewRect;
-		const bool HoverCandidate = Cursor.m_Available && IsPointInsideRect(HoverRect, Cursor.m_HudPos, 1.5f * ProbeMetrics.m_Scale);
+		// Keep the expanded view and slider coordinates stable until release, even
+		// when the pointer is dragged beyond the panel or the cursor source closes.
+		const bool ExactMiniHover = MiniMode && ProbeT < 0.001f;
+		const AmfMusicPlayerLayoutPolicy::SRect HoverBody{HoverRect.x, HoverRect.y, HoverRect.w, HoverRect.h};
+		const AmfMusicPlayerLayoutPolicy::SRect ExpandedHoverBody{
+			ProbeMetrics.m_ExpandedRect.x, ProbeMetrics.m_ExpandedRect.y,
+			ProbeMetrics.m_ExpandedRect.w, ProbeMetrics.m_ExpandedRect.h};
+		const AmfMusicPlayerLayoutPolicy::SRect HoverFooter{
+			m_RenderedLyricsTimerTabRect.x, m_RenderedLyricsTimerTabRect.y,
+			m_RenderedLyricsTimerTabRect.w, m_RenderedLyricsTimerTabRect.h};
+		const bool InsideHoverArea = ExactMiniHover ?
+			AmfMusicPlayerLayoutPolicy::PointInsideBodyOrFooter(HoverBody, HoverFooter, m_HasRenderedLyricsTimerTabRect, Cursor.m_HudPos.x, Cursor.m_HudPos.y) :
+			(MiniMode && ProbeT > 0.001f ?
+				AmfMusicPlayerLayoutPolicy::PointInsideBodyOrFooter(ExpandedHoverBody, HoverFooter, m_HasRenderedLyricsTimerTabRect, Cursor.m_HudPos.x, Cursor.m_HudPos.y) :
+				IsPointInsideRect(HoverRect, Cursor.m_HudPos, 1.5f * ProbeMetrics.m_Scale));
+		const bool HoverCandidate = SliderDragging ||
+			(Cursor.m_Available && InsideHoverArea);
 
 		const float Delta = std::clamp(pOwner->Client()->RenderFrameTime(), 0.0f, 0.1f);
 		if(LyricsEnabled)
 		{
 			m_Lyrics.TickDisplay(Delta);
-			const float LyricsSlotWidth = CMusicPlayerLyrics::LyricsTextSlotWidth(CompactScale, CompactWidthScale);
+			const float LyricsSlotWidth = CMusicPlayerLyrics::LyricsTextSlotWidth(CompactScale, CompactWidthScale) +
+				(NewStyle ? 12.0f * CompactScale * CompactWidthScale : 0.0f);
 			CompactTextSlotWidth = m_Lyrics.PreferredTextSlotWidth(pOwner->TextRender(), 5.25f * CompactScale * TextScale, LyricsSlotWidth, CompactScale, CompactWidthScale);
 			MiniTextSlotWidth = m_Lyrics.PreferredTextSlotWidth(pOwner->TextRender(), MiniTitleFont, LyricsSlotWidth, CompactScale, CompactWidthScale);
+			if(NewStyle)
+			{
+				const float NewLyricsWidth = NewMusicPlayerLyricsSlotWidth(pOwner->TextRender(), NewLyrics,
+					CompactScale, TextScale, CompactWidthScale, MiniMode);
+				CompactTextSlotWidth = std::max(CompactTextSlotWidth, NewLyricsWidth);
+				MiniTextSlotWidth = std::max(MiniTextSlotWidth, NewLyricsWidth);
+			}
 		}
+		if(m_MiniTextSlotWidthAnim <= 0.0f)
+			m_MiniTextSlotWidthAnim = MiniTextSlotWidth;
 		if(m_CompactTextSlotWidthAnim <= 0.0f)
-			m_CompactTextSlotWidthAnim = MiniMode ? MiniTextSlotWidth : CompactTextSlotWidth;
+			m_CompactTextSlotWidthAnim = CompactTextSlotWidth;
 		if(!FreezeNonChatLayout && !HudEditorActive)
 		{
 			const float TargetExpand = HoverCandidate ? 1.0f : 0.0f;
-			const float WidthTarget = MiniMode ? mix(MiniTextSlotWidth, CompactTextSlotWidth, TargetExpand) : CompactTextSlotWidth;
 			const float TargetGlow = HoverCandidate ? 1.0f : 0.0f;
 			if(g_Config.m_AmfSmoothHud)
 			{
-				// Honor both the global Smooth HUD duration and the existing Music
-				// Player duration. The slower one wins so enabling Smooth HUD can
-				// never collapse this transition into a single frame.
-				const int DurationMs = std::max(360, std::max(g_Config.m_AmfAnimDuration, g_Config.m_AmfMusicPlayerAnimationMs));
-				m_CompactTextSlotWidthAnim = ApproachMusicPlayerHover(m_CompactTextSlotWidthAnim, WidthTarget, Delta, DurationMs);
+				const int DurationMs = std::max(40, std::max(g_Config.m_AmfAnimDuration, g_Config.m_AmfMusicPlayerAnimationMs));
+				m_MiniTextSlotWidthAnim = ApproachMusicPlayerWidth(m_MiniTextSlotWidthAnim, MiniTextSlotWidth, Delta, DurationMs);
+				m_CompactTextSlotWidthAnim = ApproachMusicPlayerWidth(m_CompactTextSlotWidthAnim, CompactTextSlotWidth, Delta, DurationMs);
 				m_HoverAnim = ApproachMusicPlayerHover(m_HoverAnim, TargetGlow, Delta, DurationMs);
-				m_ExpandAnim = ApproachMusicPlayerHover(m_ExpandAnim, TargetExpand, Delta, DurationMs);
+				m_ExpandAnim = ApproachMusicPlayerExpansion(m_ExpandAnim, TargetExpand, Delta, DurationMs);
 			}
 			else
 			{
-				const float WidthSpeed = WidthTarget > m_CompactTextSlotWidthAnim ? MusicPlayerAnimationSpeed(10.0f) : MusicPlayerAnimationSpeed(8.0f);
-				m_CompactTextSlotWidthAnim = ApproachAnim(m_CompactTextSlotWidthAnim, WidthTarget, Delta, WidthSpeed);
-				m_HoverAnim = ApproachAnim(m_HoverAnim, TargetGlow, Delta, MusicPlayerAnimationSpeed(8.0f));
-				m_ExpandAnim = ApproachAnim(m_ExpandAnim, TargetExpand, Delta, TargetExpand > m_ExpandAnim ? MusicPlayerAnimationSpeed(8.5f) : MusicPlayerAnimationSpeed(6.0f));
+				m_MiniTextSlotWidthAnim = MiniTextSlotWidth;
+				m_CompactTextSlotWidthAnim = CompactTextSlotWidth;
+				m_HoverAnim = TargetGlow;
+				m_ExpandAnim = TargetExpand;
 			}
 		}
 		else if(FreezeNonChatLayout)
@@ -3829,22 +5982,30 @@ public:
 			m_HoverAnim = 0.0f;
 		}
 
-		const float SizeT = EaseInOutCubic(m_ExpandAnim);
-		const SMusicPlayerMetrics Metrics = ComputeMusicPlayerMetrics(Layout, Width, Height, SizeT, PositionTextSlotWidth, m_CompactTextSlotWidthAnim, MiniMode, ShowCover, TextScale);
+		const float SizeT = MusicPlayerExpansionProgress(m_ExpandAnim);
+		const float DisplayedTextSlotWidth = MiniMode ? mix(m_MiniTextSlotWidthAnim, m_CompactTextSlotWidthAnim, SizeT) : m_CompactTextSlotWidthAnim;
+		const SMusicPlayerMetrics Metrics = ComputeMusicPlayerMetrics(Layout, Width, Height, SizeT, PositionTextSlotWidth, DisplayedTextSlotWidth, MiniMode, ShowCover, TextScale, NewStyle, NewLyricsRows);
 		const bool MusicTimeInFooter = LyricsEnabled && ShowMusicTime;
 		const int TimeRowCount = (MusicTimeInFooter ? 1 : 0) + (ShowServerTime ? 1 : 0);
 		const float TimeRowHeight = LyricsBelowTimerBlockHeight(Metrics.m_Scale, TextScale);
 		const float TimerHeightTarget = TimeRowCount * TimeRowHeight;
-		const std::string MusicTimeText = MusicPlayerCurrentTimeText(DisplayPositionMs());
+		const std::string MusicTimeText = MusicPlayerCurrentTimeText(DisplayPositionMs(), m_Snapshot);
 		const float TimerFont = LyricsBelowTimerFont(Metrics.m_Scale, TextScale);
 		const float TimerWidthTarget = TimeRowCount > 0 ? std::min(Metrics.m_ViewRect.w * 0.92f, std::max(
 			ComputeMusicPlayerTextWidth(pOwner->TextRender(), MusicTimeInFooter ? MusicTimeText : std::string(), TimerFont),
 			ShowServerTime ? ComputeMusicPlayerTextWidth(pOwner->TextRender(), ServerTimeText, TimerFont) : 0.0f) + LyricsBelowTimerPadX(Metrics.m_Scale, CompactWidthScale) * 2.0f) : 0.0f;
-		const int AnimationDurationMs = std::max(360, std::max(g_Config.m_AmfAnimDuration, g_Config.m_AmfMusicPlayerAnimationMs));
+		const int AnimationDurationMs = NewStyle ?
+			std::max(40, std::max(g_Config.m_AmfAnimDuration, g_Config.m_AmfMusicPlayerAnimationMs)) :
+			std::max(360, std::max(g_Config.m_AmfAnimDuration, g_Config.m_AmfMusicPlayerAnimationMs));
 		if(g_Config.m_AmfSmoothHud)
 		{
 			m_LyricsTimerHeightAnim = ApproachMusicPlayerHover(m_LyricsTimerHeightAnim, TimerHeightTarget, Delta, AnimationDurationMs);
 			m_LyricsTimerWidthAnim = ApproachMusicPlayerHover(m_LyricsTimerWidthAnim, TimerWidthTarget, Delta, AnimationDurationMs);
+		}
+		else if(NewStyle)
+		{
+			m_LyricsTimerHeightAnim = TimerHeightTarget;
+			m_LyricsTimerWidthAnim = TimerWidthTarget;
 		}
 		else
 		{
@@ -3879,6 +6040,7 @@ void CMusicPlayer::EnsureImpl()
 
 void CMusicPlayer::OnReset()
 {
+	InvalidateMusicPlayerTextWidthCache();
 	EnsureImpl();
 	// Game/snapshot lifecycle resets must not reset the independent Windows
 	// Media Session timeline. The provider owns the authoritative track and
@@ -3887,6 +6049,7 @@ void CMusicPlayer::OnReset()
 
 void CMusicPlayer::OnShutdown()
 {
+	InvalidateMusicPlayerTextWidthCache();
 	if(m_pImpl)
 	{
 		m_pImpl->Shutdown(Graphics());
@@ -3896,6 +6059,7 @@ void CMusicPlayer::OnShutdown()
 
 void CMusicPlayer::OnWindowResize()
 {
+	InvalidateMusicPlayerTextWidthCache();
 	if(!m_pImpl)
 		return;
 	m_pImpl->ResetArtwork(Graphics());
@@ -3994,6 +6158,7 @@ CUIRect CMusicPlayer::GetHudEditorRect(bool ForcePreview) const
 	auto Layout = HudLayout::Get(HudLayout::MODULE_MUSIC_PLAYER, Width, Height);
 	const bool MiniMode = MusicPlayerMiniMode();
 	const bool ShowCover = MusicPlayerCoverEnabled();
+	const bool NewStyle = g_Config.m_AmfMusicPlayerStyle == 1;
 	const float TextScale = MusicPlayerTextScale();
 	const float LayoutScale = std::clamp(Layout.m_Scale / 100.0f, 0.25f, 3.0f);
 	const float LayoutWidthScale = Width / std::max(HudLayout::CANVAS_WIDTH, 0.001f);
@@ -4006,11 +6171,17 @@ CUIRect CMusicPlayer::GetHudEditorRect(bool ForcePreview) const
 	PreviewSnapshot.m_DurationMs = 200000;
 	PreviewSnapshot.m_PositionMs = 101000;
 	const std::string TimelineText = MusicPlayerTimelineText(PreviewSnapshot, PreviewSnapshot.m_PositionMs);
-	const float CompactTextSlotWidth = ComputeCompactTextSlotWidth(TextRender(), TimelineText, CompactTitleFont, LayoutScale, LayoutWidthScale);
-	const float MiniTextSlotWidth = ComputeMiniTextSlotWidth(TextRender(), PreviewSnapshot, TimelineText, MiniTitleFont, LayoutScale, LayoutWidthScale);
-	const SMusicPlayerMetrics InitialMetrics = ComputeMusicPlayerMetrics(Layout, Width, Height, 0.0f, CompactTextSlotWidth, MiniTextSlotWidth, MiniMode, ShowCover, TextScale);
+	float CompactTextSlotWidth = ComputeCompactTextSlotWidth(TextRender(), TimelineText, CompactTitleFont, LayoutScale, LayoutWidthScale);
+	float MiniTextSlotWidth = ComputeMiniTextSlotWidth(TextRender(), PreviewSnapshot, TimelineText, MiniTitleFont, LayoutScale, LayoutWidthScale);
+	if(NewStyle && g_Config.m_AmfMusicPlayerShowLyrics != 0)
+	{
+		const float NewLyricsWidth = NewMusicPlayerLyricsSlotWidth(TextRender(), {}, LayoutScale, TextScale, LayoutWidthScale, MiniMode);
+		CompactTextSlotWidth = std::max(CompactTextSlotWidth, NewLyricsWidth);
+		MiniTextSlotWidth = std::max(MiniTextSlotWidth, NewLyricsWidth);
+	}
+	const SMusicPlayerMetrics InitialMetrics = ComputeMusicPlayerMetrics(Layout, Width, Height, 0.0f, CompactTextSlotWidth, MiniTextSlotWidth, MiniMode, ShowCover, TextScale, NewStyle);
 	Layout = ResolveDefaultMusicPlayerLayout(Layout, Width, Height, InitialMetrics.m_CompactW);
-	const SMusicPlayerMetrics Metrics = ComputeMusicPlayerMetrics(Layout, Width, Height, 0.0f, CompactTextSlotWidth, MiniTextSlotWidth, MiniMode, ShowCover, TextScale);
+	const SMusicPlayerMetrics Metrics = ComputeMusicPlayerMetrics(Layout, Width, Height, 0.0f, CompactTextSlotWidth, MiniTextSlotWidth, MiniMode, ShowCover, TextScale, NewStyle);
 	return Metrics.m_ViewRect;
 }
 
@@ -4024,17 +6195,27 @@ CUIRect CMusicPlayer::GetHudDefaultRect() const
 	auto Layout = HudLayout::Get(HudLayout::MODULE_MUSIC_PLAYER, Width, Height);
 	const bool MiniMode = MusicPlayerMiniMode();
 	const bool ShowCover = MusicPlayerCoverEnabled();
+	const bool NewStyle = g_Config.m_AmfMusicPlayerStyle == 1;
 	const float TextScale = MusicPlayerTextScale();
 	const float LayoutScale = std::clamp(Layout.m_Scale / 100.0f, 0.25f, 3.0f);
 	const float LayoutWidthScale = Width / std::max(HudLayout::CANVAS_WIDTH, 0.001f);
 	const float CompactTitleFont = 6.6f * LayoutScale * TextScale;
 	const float MiniTitleFont = 6.0f * LayoutScale * TextScale;
 	const std::string TimelineText = MusicPlayerTimelineText(m_pImpl->m_Snapshot, m_pImpl->DisplayPositionMs());
-	const float CompactTextSlotWidth = ComputeCompactTextSlotWidth(TextRender(), TimelineText, CompactTitleFont, LayoutScale, LayoutWidthScale);
-	const float MiniTextSlotWidth = ComputeMiniTextSlotWidth(TextRender(), m_pImpl->m_Snapshot, TimelineText, MiniTitleFont, LayoutScale, LayoutWidthScale);
-	const SMusicPlayerMetrics InitialMetrics = ComputeMusicPlayerMetrics(Layout, Width, Height, 0.0f, CompactTextSlotWidth, MiniTextSlotWidth, MiniMode, ShowCover, TextScale);
+	const auto NewLyrics = NewStyle && g_Config.m_AmfMusicPlayerShowLyrics != 0 ? m_pImpl->m_Lyrics.CurrentFixedPair() : CMusicPlayerLyrics::SFixedPair{};
+	const int NewLyricsRows = NewStyle && g_Config.m_AmfMusicPlayerShowLyrics != 0 && m_pImpl->m_Lyrics.HasSyncedLines() ?
+		1 + (NewLyrics.m_pFirst != nullptr && NewLyrics.m_pSecond != nullptr ? 1 : 0) : 0;
+	float CompactTextSlotWidth = ComputeCompactTextSlotWidth(TextRender(), TimelineText, CompactTitleFont, LayoutScale, LayoutWidthScale);
+	float MiniTextSlotWidth = ComputeMiniTextSlotWidth(TextRender(), m_pImpl->m_Snapshot, TimelineText, MiniTitleFont, LayoutScale, LayoutWidthScale);
+	if(NewStyle && g_Config.m_AmfMusicPlayerShowLyrics != 0)
+	{
+		const float NewLyricsWidth = NewMusicPlayerLyricsSlotWidth(TextRender(), NewLyrics, LayoutScale, TextScale, LayoutWidthScale, MiniMode);
+		CompactTextSlotWidth = std::max(CompactTextSlotWidth, NewLyricsWidth);
+		MiniTextSlotWidth = std::max(MiniTextSlotWidth, NewLyricsWidth);
+	}
+	const SMusicPlayerMetrics InitialMetrics = ComputeMusicPlayerMetrics(Layout, Width, Height, 0.0f, CompactTextSlotWidth, MiniTextSlotWidth, MiniMode, ShowCover, TextScale, NewStyle, NewLyricsRows);
 	Layout = ResolveDefaultMusicPlayerLayout(Layout, Width, Height, InitialMetrics.m_CompactW);
-	return ComputeMusicPlayerMetrics(Layout, Width, Height, 0.0f, CompactTextSlotWidth, MiniTextSlotWidth, MiniMode, ShowCover, TextScale).m_ViewRect;
+	return ComputeMusicPlayerMetrics(Layout, Width, Height, 0.0f, CompactTextSlotWidth, MiniTextSlotWidth, MiniMode, ShowCover, TextScale, NewStyle, NewLyricsRows).m_ViewRect;
 }
 
 void CMusicPlayer::RenderHudEditor(bool ForcePreview)
@@ -4060,9 +6241,25 @@ void CMusicPlayer::OnUpdate()
 		m_pImpl->RefreshPaletteForConfig();
 	}
 	const int64_t Now = time_get();
+	const bool MusicPlayerEnabled = g_Config.m_AmfMusicPlayer != 0;
+	if(MusicPlayerEnabled && !m_pImpl->m_pProvider &&
+		(m_pImpl->m_NextProviderCreateTick == 0 || Now >= m_pImpl->m_NextProviderCreateTick))
+	{
+		try
+		{
+			m_pImpl->m_pProvider = std::make_unique<CThreadedMusicPlaybackProvider>();
+		}
+		catch(...)
+		{
+			m_pImpl->m_pProvider.reset();
+		}
+		m_pImpl->m_NextProviderCreateTick = Now + 2 * time_freq();
+	}
 	m_pImpl->SetVisualizerPipelineEnabled(
-		g_Config.m_AmfMusicPlayer != 0 &&
+		MusicPlayerEnabled &&
 		g_Config.m_AmfMusicPlayerVisualizer != 0);
+	if(!MusicPlayerEnabled && m_pImpl->m_pVisualizer)
+		m_pImpl->m_pVisualizer.reset();
 	if(m_pImpl->m_pVisualizer && m_pImpl->m_pVisualizer->IsEnabled() &&
 		(m_pImpl->m_LastVisualizerPollTick == 0 || Now - m_pImpl->m_LastVisualizerPollTick >= time_freq() / 60))
 	{
@@ -4070,11 +6267,37 @@ void CMusicPlayer::OnUpdate()
 		m_pImpl->RefreshCurrentSnapshotVisualizer();
 		m_pImpl->m_LastVisualizerPollTick = Now;
 	}
-	const bool MusicPlayerEnabled = g_Config.m_AmfMusicPlayer != 0;
 	if(m_pImpl->m_pProvider && m_pImpl->m_ProviderEnabled != MusicPlayerEnabled)
 	{
-		m_pImpl->m_pProvider->SetEnabled(MusicPlayerEnabled);
-		m_pImpl->m_ProviderEnabled = MusicPlayerEnabled;
+		if(MusicPlayerEnabled)
+		{
+			try
+			{
+				m_pImpl->m_pProvider->SetEnabled(true);
+				m_pImpl->m_ProviderEnabled = true;
+			}
+			catch(...)
+			{
+				m_pImpl->m_pProvider.reset();
+				m_pImpl->m_NextProviderCreateTick = Now + 2 * time_freq();
+			}
+		}
+		else
+		{
+			try
+			{
+				m_pImpl->m_pProvider->SetEnabled(false);
+			}
+			catch(...)
+			{
+			}
+			m_pImpl->m_ProviderEnabled = false;
+		}
+	}
+	if(!MusicPlayerEnabled && m_pImpl->m_Snapshot.m_Valid)
+	{
+		m_pImpl->ResetArtwork(Graphics());
+		m_pImpl->ApplySnapshot(SNowPlayingSnapshot(), Now);
 	}
 	if(MusicPlayerEnabled && (m_pImpl->m_LastPollTick == 0 || Now - m_pImpl->m_LastPollTick >= time_freq() / 8))
 	{
@@ -4084,6 +6307,15 @@ void CMusicPlayer::OnUpdate()
 			m_pImpl->AttachVisualizerData(Snapshot);
 			m_pImpl->DebugLogProviderSnapshot(Snapshot);
 			m_pImpl->ApplySnapshot(std::move(Snapshot), Now);
+		}
+		else if(m_pImpl->m_pProvider && m_pImpl->m_pProvider->ConsumeAuthoritativeEmpty())
+		{
+			// An explicit native session-list/property event confirmed that the
+			// selected media source no longer exists. Unlike an invalid/transient
+			// provider read, this is safe evidence to clear the song and cover.
+			m_pImpl->DebugLogProviderPollFailure(true);
+			m_pImpl->ResetArtwork(Graphics());
+			m_pImpl->ApplySnapshot(SNowPlayingSnapshot(), Now);
 		}
 		else
 		{
@@ -4117,7 +6349,7 @@ void CMusicPlayer::OnUpdate()
 			m_pImpl->m_Snapshot.m_Album.c_str(),
 			m_pImpl->m_Snapshot.m_DurationMs,
 			m_pImpl->DisplayPositionMs(),
-			m_pImpl->m_Snapshot.m_PlaybackState == EMusicPlaybackState::PLAYING);
+			m_pImpl->PlaybackStateForDisplay() == EMusicPlaybackState::PLAYING);
 	}
 	else
 	{
@@ -4182,7 +6414,13 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 	const float CompactTitleFont = 6.6f * LayoutScale * TextScale;
 	const float MiniTitleFont = 6.0f * LayoutScale * TextScale;
 	const float Delta = std::clamp(Client()->RenderFrameTime(), 0.0f, 0.1f);
+	const bool NewStyle = g_Config.m_AmfMusicPlayerStyle == 1;
 	const bool LyricsEnabled = !ForcePreview && g_Config.m_AmfMusicPlayerShowLyrics != 0;
+	const bool NewLyricsVisible = NewStyle && LyricsEnabled && m_pImpl->m_Lyrics.HasSyncedLines();
+	const CMusicPlayerLyrics::SFixedPair NewLyrics = NewLyricsVisible ?
+		m_pImpl->m_Lyrics.CurrentFixedPair() : CMusicPlayerLyrics::SFixedPair{};
+	const int NewLyricsRows = NewLyricsVisible ?
+		1 + (NewLyrics.m_pFirst != nullptr && NewLyrics.m_pSecond != nullptr ? 1 : 0) : 0;
 	const bool ShowMusicTime = g_Config.m_AmfMusicPlayerShowCurrentTime != 0;
 	const std::string ServerTimeText = MusicPlayerServerTimeText(GameClient());
 	const bool ShowServerTime = g_Config.m_AmfMusicPlayerShowServerTime != 0 && !ServerTimeText.empty();
@@ -4194,9 +6432,17 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 	float MiniTextSlotWidth = MiniTextSlotWidthBase;
 	if(LyricsEnabled)
 	{
-		const float LyricsSlotWidth = CMusicPlayerLyrics::LyricsTextSlotWidth(LayoutScale, LayoutWidthScale);
+		const float LyricsSlotWidth = CMusicPlayerLyrics::LyricsTextSlotWidth(LayoutScale, LayoutWidthScale) +
+			(NewStyle ? 12.0f * LayoutScale * LayoutWidthScale : 0.0f);
 		CompactTextSlotWidth = m_pImpl->m_Lyrics.PreferredTextSlotWidth(TextRender(), 5.25f * LayoutScale * TextScale, LyricsSlotWidth, LayoutScale, LayoutWidthScale);
 		MiniTextSlotWidth = m_pImpl->m_Lyrics.PreferredTextSlotWidth(TextRender(), MiniTitleFont, LyricsSlotWidth, LayoutScale, LayoutWidthScale);
+		if(NewStyle)
+		{
+			const float NewLyricsWidth = NewMusicPlayerLyricsSlotWidth(TextRender(), NewLyrics,
+				LayoutScale, TextScale, LayoutWidthScale, MiniMode);
+			CompactTextSlotWidth = std::max(CompactTextSlotWidth, NewLyricsWidth);
+			MiniTextSlotWidth = std::max(MiniTextSlotWidth, NewLyricsWidth);
+		}
 	}
 	const int NumBars = MusicPlayerVisualizerColumns();
 	Graphics()->MapScreen(0.0f, 0.0f, Width, Height);
@@ -4210,20 +6456,22 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 	const SMusicPlayerCursor Cursor = (ForcePreview || HudEditorActive) ? SMusicPlayerCursor{} : GetMusicPlayerCursor(GameClient(), Graphics(), Input(), Ui(), Width, Height);
 	const float Visibility = ForcePreview ? 1.0f : m_pImpl->m_HudVisibility;
 
-	const float ExpandT = ForcePreview ? 0.0f : EaseInOutCubic(m_pImpl->m_ExpandAnim);
+	const float ExpandT = ForcePreview ? 0.0f : MusicPlayerExpansionProgress(m_pImpl->m_ExpandAnim);
 	const float HoverT = ForcePreview ? 1.0f : EaseOutCubic(m_pImpl->m_HoverAnim);
+	const float AnimatedMiniTextSlotWidth = m_pImpl->m_MiniTextSlotWidthAnim > 0.0f ? m_pImpl->m_MiniTextSlotWidthAnim : MiniTextSlotWidth;
+	const float AnimatedCompactTextSlotWidth = m_pImpl->m_CompactTextSlotWidthAnim > 0.0f ? m_pImpl->m_CompactTextSlotWidthAnim : CompactTextSlotWidth;
 	const float AnimatedTextSlotWidth = ForcePreview ?
 						(MiniMode ? MiniTextSlotWidth : CompactTextSlotWidth) :
-						(m_pImpl->m_CompactTextSlotWidthAnim > 0.0f ? m_pImpl->m_CompactTextSlotWidthAnim : (MiniMode ? MiniTextSlotWidth : CompactTextSlotWidth));
+						(MiniMode ? mix(AnimatedMiniTextSlotWidth, AnimatedCompactTextSlotWidth, ExpandT) : AnimatedCompactTextSlotWidth);
 	const float PositionTextSlotWidth = LyricsEnabled ? (MiniMode ? MiniTextSlotWidthBase : CompactTextSlotWidthBase) : (MiniMode ? MiniTextSlotWidth : CompactTextSlotWidth);
-	const SMusicPlayerMetrics InitialMetrics = ComputeMusicPlayerMetrics(Layout, Width, Height, ExpandT, PositionTextSlotWidth, AnimatedTextSlotWidth, MiniMode, ShowCover, TextScale);
+	const SMusicPlayerMetrics InitialMetrics = ComputeMusicPlayerMetrics(Layout, Width, Height, ExpandT, PositionTextSlotWidth, AnimatedTextSlotWidth, MiniMode, ShowCover, TextScale, NewStyle, NewLyricsRows);
 	Layout = ResolveDefaultMusicPlayerLayout(Layout, Width, Height, InitialMetrics.m_CompactW);
-	const SMusicPlayerMetrics Metrics = ComputeMusicPlayerMetrics(Layout, Width, Height, ExpandT, PositionTextSlotWidth, AnimatedTextSlotWidth, MiniMode, ShowCover, TextScale);
+	const SMusicPlayerMetrics Metrics = ComputeMusicPlayerMetrics(Layout, Width, Height, ExpandT, PositionTextSlotWidth, AnimatedTextSlotWidth, MiniMode, ShowCover, TextScale, NewStyle, NewLyricsRows);
 	const bool CompactMiniLayout = MiniMode && ExpandT < 0.001f &&
 					       absolute(Metrics.m_ViewRect.w - Metrics.m_CompactRect.w) < 0.001f &&
 					       absolute(Metrics.m_ViewRect.h - Metrics.m_CompactRect.h) < 0.001f;
-	const float TextT = CompactMiniLayout ? 1.0f : EaseOutCubic(std::clamp((ExpandT - 0.04f) / 0.96f, 0.0f, 1.0f));
-	const float ControlsT = CompactMiniLayout ? 0.0f : EaseOutCubic(std::clamp((ExpandT - 0.16f) / 0.84f, 0.0f, 1.0f));
+	const float TextT = CompactMiniLayout ? 1.0f : ExpandT;
+	const float ControlsT = CompactMiniLayout ? 0.0f : ExpandT;
 	const float Scale = Metrics.m_Scale;
 	const float WidthScale = Metrics.m_WidthScale;
 	CUIRect View = ForcePreview || m_pImpl->m_HudViewRect.w <= 0.0f ? Metrics.m_ViewRect : m_pImpl->m_HudViewRect;
@@ -4252,16 +6500,11 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 	const float LyricsTimerFooterH = TimeRowCount > 0 ? m_pImpl->m_LyricsTimerHeightAnim : 0.0f;
 	const float LyricsTimerTabW = TimeRowCount > 0 ? m_pImpl->m_LyricsTimerWidthAnim : 0.0f;
 	const bool DrawLyricsTimerTab = LyricsTimerFooterH > 0.05f && LyricsTimerTabW > 0.05f;
-	const CUIRect LyricsTimerTab = DrawLyricsTimerTab ? MakeLyricsTimerTabRect(View, LyricsTimerTabW, LyricsTimerFooterH) : CUIRect();
 
 	if(GlowColor.a > 0.001f)
 	{
 		const int Corners = HudLayout::BackgroundCorners(IGraphics::CORNER_ALL, View.x - OuterPad, View.y - OuterPad, View.w + OuterPad * 2.0f, View.h + OuterPad * 2.0f, Width, Height);
 		Graphics()->DrawRect(View.x - OuterPad, View.y - OuterPad, View.w + OuterPad * 2.0f, View.h + OuterPad * 2.0f, GlowColor, Corners, Metrics.m_Rounding + OuterPad);
-	}
-	if(DrawLyricsTimerTab)
-	{
-		Graphics()->DrawRect(LyricsTimerTab.x, LyricsTimerTab.y, LyricsTimerTab.w, LyricsTimerTab.h, PanelColor, IGraphics::CORNER_B, std::min(Metrics.m_Rounding, LyricsTimerTab.h * 0.42f));
 	}
 	if(BackgroundEnabled)
 	{
@@ -4278,19 +6521,29 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 	Content.Margin(1.70f * Scale, &Content);
 
 	const bool RenderMiniLayout = CompactMiniLayout;
+	const bool MiniFullTransition = MiniMode && !RenderMiniLayout;
 	const bool RenderCover = ShowCover;
 	const bool RenderVisualizer = g_Config.m_AmfMusicPlayerVisualizer != 0;
+	auto MixHudRect = [](const CUIRect &From, const CUIRect &To, float T) {
+		return CUIRect{mix(From.x, To.x, T), mix(From.y, To.y, T), mix(From.w, To.w, T), mix(From.h, To.h, T)};
+	};
 	const float VisualW = MusicPlayerVisualizerWidth(RenderMiniLayout, Scale, WidthScale, ExpandT);
 	const bool HasMusic = Snapshot.m_PlaybackState == EMusicPlaybackState::PLAYING;
-	const float VisualH = RenderMiniLayout ? std::max(0.0f, View.h - 1.8f * Scale) : (HasMusic ? (8.2f * Scale + ExpandT * 2.1f * Scale) : (3.6f * Scale + ExpandT * 0.6f * Scale));
+	const float VisualH = RenderMiniLayout ?
+		(NewStyle ? std::min(7.0f * Scale, std::max(0.0f, View.h - 2.0f * Scale)) : std::max(0.0f, View.h - 1.8f * Scale)) :
+		(HasMusic ? (8.2f * Scale + ExpandT * 2.1f * Scale) : (3.6f * Scale + ExpandT * 0.6f * Scale));
 	CUIRect ArtRect{};
 	CUIRect VisualRect{};
 	CUIRect TextArea = Content;
+	CUIRect MiniFullTransitionVisualRect{};
+	CUIRect MiniFullTransitionLayoutTextArea{};
+	CUIRect FullCenteredTransitionTextArea{};
+	const float FullSizeTopBandHeight = 25.0f * Scale;
 	if(RenderMiniLayout)
 	{
 		const float MiniVisualPad = 1.05f * Scale * WidthScale;
 		const float MiniCoverPad = 0.95f * Scale * WidthScale;
-		const float MiniArtSize = RenderCover ? std::max(0.0f, View.h - 1.7f * Scale) : 0.0f;
+		const float MiniArtSize = RenderCover ? std::max(0.0f, NewStyle ? std::min(8.5f * Scale, View.h - 2.0f * Scale) : View.h - 1.7f * Scale) : 0.0f;
 		ArtRect = {Content.x + (RenderCover ? 0.1f * Scale * WidthScale : 0.0f), View.y + (View.h - MiniArtSize) * 0.5f, MiniArtSize, MiniArtSize};
 		VisualRect = RenderVisualizer ?
 			CUIRect{View.x + View.w - 1.70f * Scale * WidthScale - VisualW, View.y + (View.h - VisualH) * 0.5f, VisualW, VisualH} :
@@ -4303,14 +6556,65 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 	else
 	{
 		const float VisualPad = 1.15f * Scale * WidthScale;
-		const float ArtSize = RenderCover ? std::min(View.h - 1.6f * Scale, 13.2f * Scale + ExpandT * 2.2f * Scale) : 0.0f;
-		ArtRect = {Content.x + (RenderCover ? 0.1f * Scale * WidthScale : 0.0f), View.y + (View.h - ArtSize) * 0.5f, ArtSize, ArtSize};
+		// Keep the pre-layout-editor Full Size top band fixed while the added
+		// controls extend the panel downward.
+		const float ArtSize = RenderCover ? std::min(FullSizeTopBandHeight - 1.6f * Scale, 13.2f * Scale + ExpandT * 2.2f * Scale) : 0.0f;
+		ArtRect = {Content.x + (RenderCover ? 0.1f * Scale * WidthScale : 0.0f), View.y + (FullSizeTopBandHeight - ArtSize) * 0.5f, ArtSize, ArtSize};
 		VisualRect = RenderVisualizer ?
-			CUIRect{View.x + View.w - 1.95f * Scale * WidthScale - VisualW, View.y + (View.h - VisualH) * 0.5f, VisualW, VisualH} :
+			CUIRect{View.x + View.w - 1.95f * Scale * WidthScale - VisualW, View.y + (FullSizeTopBandHeight - VisualH) * 0.5f, VisualW, VisualH} :
 			CUIRect{View.x + View.w, View.y, 0.0f, 0.0f};
 		if(RenderCover)
 			TextArea.x = ArtRect.x + ArtRect.w + 1.15f * Scale * WidthScale;
 		TextArea.w = RenderVisualizer ? std::max(0.0f, VisualRect.x - VisualPad - TextArea.x) : std::max(0.0f, Content.x + Content.w - TextArea.x);
+		if(MiniFullTransition)
+		{
+			const CUIRect FullArtRect = ArtRect;
+			const CUIRect FullVisualRect = VisualRect;
+			const CUIRect FullTextArea = TextArea;
+			const float MiniVisualW = MusicPlayerVisualizerWidth(true, Scale, WidthScale, 0.0f);
+			const CUIRect &CompactView = Metrics.m_CompactRect;
+			CUIRect CompactContent = CompactView;
+			CompactContent.Margin(1.70f * Scale, &CompactContent);
+			const float MiniVisualH = NewStyle ?
+				std::min(7.0f * Scale, std::max(0.0f, Metrics.m_CompactH - 2.0f * Scale)) :
+				std::max(0.0f, Metrics.m_CompactH - 1.8f * Scale);
+			const float MiniArtSize = RenderCover ?
+				std::max(0.0f, NewStyle ? std::min(8.5f * Scale, Metrics.m_CompactH - 2.0f * Scale) : Metrics.m_CompactH - 1.7f * Scale) : 0.0f;
+			const CUIRect MiniArtRect{CompactContent.x + (RenderCover ? 0.1f * Scale * WidthScale : 0.0f),
+				CompactView.y + (Metrics.m_CompactH - MiniArtSize) * 0.5f, MiniArtSize, MiniArtSize};
+			const CUIRect MiniVisualRect = RenderVisualizer ? CUIRect{
+				CompactView.x + CompactView.w - 1.70f * Scale * WidthScale - MiniVisualW,
+				CompactView.y + (Metrics.m_CompactH - MiniVisualH) * 0.5f, MiniVisualW, MiniVisualH} :
+				CUIRect{CompactView.x + CompactView.w, CompactView.y, 0.0f, 0.0f};
+			CUIRect MiniTextArea = CompactContent;
+			if(RenderCover)
+				MiniTextArea.x = MiniArtRect.x + MiniArtRect.w + 0.95f * Scale * WidthScale;
+			MiniTextArea.w = RenderVisualizer ?
+				std::max(0.0f, MiniVisualRect.x - 1.05f * Scale * WidthScale - MiniTextArea.x) :
+				std::max(0.0f, CompactContent.x + CompactContent.w - MiniTextArea.x);
+
+			MiniFullTransitionVisualRect = MiniVisualRect;
+			MiniFullTransitionLayoutTextArea = MiniTextArea;
+			if(NewStyle)
+			{
+				const float MiniTextInset = 0.35f * Scale * WidthScale;
+				const float MiniTextRightInset = 0.25f * Scale * WidthScale;
+				MiniFullTransitionLayoutTextArea.x += MiniTextInset;
+				MiniFullTransitionLayoutTextArea.w = std::max(0.0f, MiniFullTransitionLayoutTextArea.w - MiniTextInset - MiniTextRightInset);
+				const float MiniSlotWidth = std::max(0.0f, AnimatedTextSlotWidth + 0.20f * Scale * WidthScale);
+				MiniFullTransitionLayoutTextArea.w = std::min(MiniFullTransitionLayoutTextArea.w, MiniSlotWidth);
+			}
+
+			const float TextCenterX = View.x + View.w * 0.5f;
+			const float FullTextRight = RenderVisualizer ? FullVisualRect.x : Content.x + Content.w;
+			const float FullTextHalfW = std::max(0.0f, std::min(TextCenterX - FullTextArea.x, FullTextRight - TextCenterX));
+			FullCenteredTransitionTextArea = FullTextHalfW > 0.0f ?
+				CUIRect{TextCenterX - FullTextHalfW, FullTextArea.y, FullTextHalfW * 2.0f, FullTextArea.h} : FullTextArea;
+
+			ArtRect = MixHudRect(MiniArtRect, FullArtRect, ExpandT);
+			VisualRect = MixHudRect(MiniVisualRect, FullVisualRect, ExpandT);
+			TextArea = MixHudRect(MiniTextArea, FullTextArea, ExpandT);
+		}
 	}
 	const float TextRight = RenderVisualizer ? VisualRect.x : (Content.x + Content.w);
 	const float TextCenterX = View.x + View.w * 0.5f;
@@ -4326,8 +6630,21 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 		const float MiniSlotWidth = std::max(0.0f, AnimatedTextSlotWidth + 0.20f * Scale * WidthScale);
 		LayoutTextArea.w = std::min(LayoutTextArea.w, MiniSlotWidth);
 	}
+	else if(MiniFullTransition)
+		LayoutTextArea = MixHudRect(MiniFullTransitionLayoutTextArea, FullCenteredTransitionTextArea, ExpandT);
+	const CUIRect LyricsTimerTab = DrawLyricsTimerTab ? MakeLyricsTimerTabRect(View, LyricsTimerTabW, LyricsTimerFooterH, TextArea, MusicTimeInFooter) : CUIRect();
+	if(!ForcePreview)
+	{
+		m_pImpl->m_HasRenderedLyricsTimerTabRect = DrawLyricsTimerTab;
+		if(DrawLyricsTimerTab)
+			m_pImpl->m_RenderedLyricsTimerTabRect = LyricsTimerTab;
+	}
+	if(DrawLyricsTimerTab)
+	{
+		Graphics()->DrawRect(LyricsTimerTab.x, LyricsTimerTab.y, LyricsTimerTab.w, LyricsTimerTab.h, PanelColor, IGraphics::CORNER_B, std::min(Metrics.m_Rounding, LyricsTimerTab.h * 0.42f));
+	}
 
-	const float ArtRounding = std::min(2.4f * Scale, ArtRect.w * 0.22f);
+	const float ArtRounding = NewStyle ? std::min(2.6f * Scale, ArtRect.w * 0.18f) : std::min(2.4f * Scale, ArtRect.w * 0.22f);
 	IGraphics::CTextureHandle ArtTexture;
 	if(RenderCover && ArtRect.w > 0.0f &&
 		!m_pImpl->m_vArtFrames.empty() &&
@@ -4342,29 +6659,81 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 		if(!Snapshot.m_Valid)
 			DrawNoMediaNote(Ui(), TextRender(), ArtRect, Visibility);
 		else
-			DrawRoundedFallbackArt(Graphics(), g_pData->m_aImages[IMAGE_AMF_HEART].m_Id, ArtRect, Palette, HoverT, Scale, ArtRounding, Visibility);
+			DrawNoMediaNote(Ui(), TextRender(), ArtRect, Visibility);
 	}
-
-	const bool PlayerHovered = !ForcePreview && Cursor.m_Available && IsPointInsideRect(View, Cursor.m_HudPos, 1.5f * Scale);
+	const bool ExactMiniHover = RenderMiniLayout && ExpandT < 0.001f;
+	const AmfMusicPlayerLayoutPolicy::SRect PlayerHoverBody{View.x, View.y, View.w, View.h};
+	const AmfMusicPlayerLayoutPolicy::SRect PlayerHoverFooter{LyricsTimerTab.x, LyricsTimerTab.y, LyricsTimerTab.w, LyricsTimerTab.h};
+	const bool PlayerHovered = !ForcePreview && Cursor.m_Available && (ExactMiniHover ?
+		AmfMusicPlayerLayoutPolicy::PointInsideBodyOrFooter(PlayerHoverBody, PlayerHoverFooter, DrawLyricsTimerTab, Cursor.m_HudPos.x, Cursor.m_HudPos.y) :
+		IsPointInsideRect(View, Cursor.m_HudPos, 1.5f * Scale));
 	const std::string TrackTitle = MusicPlayerPrimaryText(Snapshot);
-	const bool ShowTimeline = ShowMusicTime && !LyricsEnabled && Snapshot.m_Valid && Snapshot.m_DurationMs > 0 && (RenderMiniLayout || !PlayerHovered);
+	const bool ShowTimeline = !NewStyle && ShowMusicTime && !LyricsEnabled && Snapshot.m_Valid && Snapshot.m_DurationMs > 0 && (RenderMiniLayout || !PlayerHovered);
 	const std::string Title = ShowTimeline ? TimelineText : TrackTitle;
 	const std::string Artist = Snapshot.m_Artist.empty() ? Localize("Unknown artist") : Snapshot.m_Artist;
-	const float TitleFont = (LyricsEnabled ? (MiniMode ? 6.0f : 5.25f) : (RenderMiniLayout ? 6.0f : (ShowTimeline ? 6.6f : 5.25f))) * Scale * TextScale;
+	const float CollapsedTitleFont = (NewStyle ? 5.25f : (LyricsEnabled ? (MiniMode ? 6.0f : 5.25f) : 6.0f)) * Scale * TextScale;
+	const float ExpandedTitleFont = (NewStyle ? 5.25f : (LyricsEnabled ? (MiniMode ? 6.0f : 5.25f) : (ShowTimeline ? 6.6f : 5.25f))) * Scale * TextScale;
+	const float TitleFont = MiniFullTransition ? mix(CollapsedTitleFont, ExpandedTitleFont, ExpandT) :
+		(NewStyle ? 5.25f : (LyricsEnabled ? (MiniMode ? 6.0f : 5.25f) : (RenderMiniLayout ? 6.0f : (ShowTimeline ? 6.6f : 5.25f)))) * Scale * TextScale;
 	const float ArtistFont = 3.45f * Scale * TextScale;
-	const bool ShowArtist = !RenderMiniLayout && TextT > 0.38f && ExpandT > 0.42f;
+	const bool ShowArtist = NewStyle ? Snapshot.m_Valid :
+		(MiniFullTransition ? ExpandT > 0.001f : (!RenderMiniLayout && TextT > 0.38f && ExpandT > 0.42f));
 	const bool MiniControlsVisible = RenderMiniLayout && Cursor.m_Available && PlayerHovered;
 	CUIRect TitleRect = LayoutTextArea;
 	TitleRect.h = TitleFont + (RenderMiniLayout ? 1.2f : 1.8f) * Scale;
-	TitleRect.y = ShowArtist ? View.y + (ShowTimeline ? 3.4f : 4.0f) * Scale : View.y + (View.h - TitleRect.h) * 0.5f - (RenderMiniLayout ? 0.0f : 0.1f * Scale);
+	const float TextBandHeight = RenderMiniLayout ? View.h : FullSizeTopBandHeight;
+	TitleRect.y = ShowArtist ? View.y + (ShowTimeline ? 3.4f : 4.0f) * Scale : View.y + (TextBandHeight - TitleRect.h) * 0.5f - (RenderMiniLayout ? 0.0f : 0.1f * Scale);
 	CUIRect ArtistRect = LayoutTextArea;
 	ArtistRect.h = ArtistFont + 1.6f * Scale;
 	ArtistRect.y = TitleRect.y + TitleRect.h - 0.9f * Scale;
+	if(!RenderMiniLayout)
+		ArtistRect.y += std::min(3.0f * Height / WindowSize.y, 0.75f * Scale) * (MiniFullTransition ? ExpandT : 1.0f);
 	if(!LyricsEnabled && ShowTimeline)
 	{
 		const float PixelHeight = Height / WindowSize.y;
 		TitleRect.x += 2.0f * PixelWidth;
 		TitleRect.y -= 1.0f * PixelHeight;
+	}
+	CUIRect NewCurrentLyricsRect{};
+	CUIRect NewNextLyricsRect{};
+	const float NewCurrentLyricsFont = NewMusicPlayerLyricsFont(Scale, TextScale, MiniMode);
+	const float NewNextLyricsFont = NewCurrentLyricsFont;
+	float NewTextContentBottom = ShowArtist ? ArtistRect.y + ArtistRect.h : TitleRect.y + TitleRect.h;
+	if(NewStyle)
+	{
+		TitleRect.h = TitleFont + 0.3f * Scale;
+		TitleRect.y = View.y + (RenderMiniLayout ? 0.7f : 0.8f) * Scale;
+		ArtistRect.h = ArtistFont + 0.25f * Scale;
+		ArtistRect.y = TitleRect.y + TitleRect.h + 0.25f * Scale;
+		NewTextContentBottom = ArtistRect.y + ArtistRect.h;
+		if(NewLyricsRows > 0)
+		{
+			NewCurrentLyricsRect = LayoutTextArea;
+			NewCurrentLyricsRect.y = NewTextContentBottom + 0.45f * Scale;
+			NewCurrentLyricsRect.h = NewCurrentLyricsFont + 0.2f * Scale;
+			NewTextContentBottom = NewCurrentLyricsRect.y + NewCurrentLyricsRect.h;
+			if(NewLyricsRows > 1)
+			{
+				NewNextLyricsRect = LayoutTextArea;
+				NewNextLyricsRect.y = NewTextContentBottom + 0.35f * Scale;
+				NewNextLyricsRect.h = NewNextLyricsFont + 0.16f * Scale;
+				NewTextContentBottom = NewNextLyricsRect.y + NewNextLyricsRect.h;
+			}
+		}
+	}
+	if(MiniFullTransition)
+	{
+		const CUIRect &CompactView = Metrics.m_CompactRect;
+		const CUIRect &ExpandedView = Metrics.m_ExpandedRect;
+		const float MiniTitleHeight = CollapsedTitleFont + (NewStyle ? 0.3f : 1.2f) * Scale;
+		const float FullTitleHeight = ExpandedTitleFont + (NewStyle ? 0.3f : 1.8f) * Scale;
+		const float MiniTitleY = NewStyle ? CompactView.y + 0.7f * Scale : CompactView.y + (CompactView.h - MiniTitleHeight) * 0.5f;
+		const float FullTitleY = NewStyle ? ExpandedView.y + 0.8f * Scale :
+			(ShowArtist ? ExpandedView.y + (ShowTimeline ? 3.4f : 4.0f) * Scale :
+				ExpandedView.y + (FullSizeTopBandHeight - FullTitleHeight) * 0.5f - 0.1f * Scale);
+		const float TimelineNudge = !LyricsEnabled && ShowTimeline ? Height / WindowSize.y : 0.0f;
+		TitleRect.h = mix(MiniTitleHeight, FullTitleHeight, ExpandT);
+		TitleRect.y = mix(MiniTitleY, FullTitleY, ExpandT) - TimelineNudge;
 	}
 
 	if(RenderVisualizer && (!RenderMiniLayout || !MiniControlsVisible))
@@ -4374,22 +6743,26 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 		const auto aVisualizerLevels = m_pImpl->VisualizerLevels();
 
 		const bool SoftRounding = IsSoftVisualizerRounding();
-		const float VisualInnerPadX = MusicPlayerVisualizerInnerPadX(RenderMiniLayout, Scale, WidthScale);
-		const float VisualInnerPadY = RenderMiniLayout ? std::max(0.8f, 0.9f * Scale) : 0.20f * Scale;
+		const float VisualStyleT = MiniFullTransition ? ExpandT : (RenderMiniLayout ? 0.0f : 1.0f);
+		const float VisualInnerPadX = mix(MusicPlayerVisualizerInnerPadX(true, Scale, WidthScale), MusicPlayerVisualizerInnerPadX(false, Scale, WidthScale), VisualStyleT);
+		const float VisualInnerPadY = mix(std::max(0.8f, 0.9f * Scale), 0.20f * Scale, VisualStyleT);
 		const float VisualInnerW = std::max(0.0f, VisualRect.w - VisualInnerPadX * 2.0f);
 		const float VisualInnerH = std::max(0.0f, VisualRect.h - VisualInnerPadY * 2.0f);
-		const float Gap = MusicPlayerVisualizerGap(RenderMiniLayout, Scale, WidthScale);
-		const float BarW = std::max(PixelWidth, std::min(MusicPlayerVisualizerBarWidth(RenderMiniLayout, Scale, WidthScale), (VisualInnerW - Gap * (NumBars - 1)) / std::max(1.0f, (float)NumBars)));
+		const float Gap = mix(MusicPlayerVisualizerGap(true, Scale, WidthScale), MusicPlayerVisualizerGap(false, Scale, WidthScale), VisualStyleT);
+		const float RequestedBarW = mix(MusicPlayerVisualizerBarWidth(true, Scale, WidthScale), MusicPlayerVisualizerBarWidth(false, Scale, WidthScale), VisualStyleT);
+		const float BarW = std::max(PixelWidth, std::min(RequestedBarW, (VisualInnerW - Gap * (NumBars - 1)) / std::max(1.0f, (float)NumBars)));
 		const float BarsTotalW = NumBars * BarW + (NumBars - 1) * Gap;
 		const float BarsStartX = VisualRect.x + VisualInnerPadX + std::max(0.0f, (VisualInnerW - BarsTotalW) * 0.5f);
-		const float LaneH = std::max(RenderMiniLayout ? 2.8f * Scale : 5.2f * Scale, VisualInnerH);
+		const float LaneH = std::max(mix(2.8f * Scale, 5.2f * Scale, VisualStyleT), VisualInnerH);
 		const float LaneY = VisualRect.y + VisualInnerPadY + (VisualInnerH - LaneH) * 0.5f;
 		const float BaseMidY = LaneY + LaneH * 0.5f;
 		const int VisualizerMode = std::clamp(g_Config.m_AmfMusicPlayerVisualizerMode, 0, 2);
 		const bool CenterMode = VisualizerMode == 1;
 		const bool UpMode = VisualizerMode == 2;
 		const bool UseCoverVisualizerColor = CoverColorMode && (m_pImpl->m_HasCoverTint || m_pImpl->m_HasCoverBarTint);
-		const float ContentAlpha = std::clamp((0.86f + 0.08f * HoverT) * Visibility, 0.0f, 1.0f);
+		const bool CursorOverCompact = Cursor.m_Available && IsPointInsideRect(Metrics.m_CompactRect, Cursor.m_HudPos, 1.5f * Scale);
+		const float ExpansionAlpha = MiniFullTransition && CursorOverCompact ? ExpandT : 1.0f;
+		const float ContentAlpha = std::clamp((0.86f + 0.08f * HoverT) * Visibility * ExpansionAlpha, 0.0f, 1.0f);
 		const std::array<ColorRGBA, COVER_BAR_TINT_CELLS> &aVisualizerBarColors = m_pImpl->UpdateVisualizerBarColors(NumBars, Delta, UseCoverVisualizerColor);
 		const float BarsMaxHalf = std::max(0.95f, VisualInnerH * 0.48f);
 		const float BarsDotHalf = std::max(0.55f, std::min(BarsMaxHalf, BarW * 0.42f));
@@ -4430,10 +6803,39 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 		}
 	}
 
-	const float ControlsRenderT = RenderMiniLayout ? HoverT : ControlsT;
+	const float NewControlsClearance = NewStyle ? NewMusicPlayerControlsOffset(Scale, TextScale, NewLyricsRows, MiniMode) : 0.0f;
 	const float ControlsYOffset = RenderMiniLayout ? 0.0f : (1.0f - ControlsT) * 0.75f * Scale;
-	const float ControlsCenterX = View.x + View.w * 0.5f;
-	const float ButtonY = View.y + View.h - 7.2f * Scale + ControlsYOffset;
+	auto ToLayoutRect = [](const CUIRect &Rect) { return AmfMusicPlayerLayoutPolicy::SRect{Rect.x, Rect.y, Rect.w, Rect.h}; };
+	auto FromLayoutRect = [](const AmfMusicPlayerLayoutPolicy::SRect &Rect) { return CUIRect{Rect.m_X, Rect.m_Y, Rect.m_W, Rect.m_H}; };
+	const auto FullSizeGeometry = AmfMusicPlayerLayoutPolicy::ComputeFullSizeControlGeometry(
+		ToLayoutRect(View), ToLayoutRect(Content), NewStyle ? NewTextContentBottom : (ShowArtist ? ArtistRect.y + ArtistRect.h : TitleRect.y + TitleRect.h),
+		Scale, WidthScale, ControlsYOffset, PixelWidth, RenderMiniLayout ? 0.0f : NewControlsClearance, NewStyle);
+	const float FullSizeButtonBottom = std::max({
+		FullSizeGeometry.m_Previous.m_Y + FullSizeGeometry.m_Previous.m_H,
+		FullSizeGeometry.m_PlayPause.m_Y + FullSizeGeometry.m_PlayPause.m_H,
+		FullSizeGeometry.m_Next.m_Y + FullSizeGeometry.m_Next.m_H});
+	const float ViewBottom = View.y + View.h;
+	const float TransportClearance = std::min(ViewBottom - FullSizeButtonBottom,
+		FullSizeGeometry.m_CurrentTime.m_Y - 0.1f * Scale - FullSizeButtonBottom);
+	const float TransportReveal = std::clamp(TransportClearance / std::max(4.0f * Scale, 0.001f), 0.0f, 1.0f);
+	const float ControlsRenderT = RenderMiniLayout ? HoverT : ControlsT * TransportReveal;
+	const float SeekButtonBottom = std::max({
+		FullSizeGeometry.m_PreviousHitbox.m_Y + FullSizeGeometry.m_PreviousHitbox.m_H,
+		FullSizeGeometry.m_PlayPauseHitbox.m_Y + FullSizeGeometry.m_PlayPauseHitbox.m_H,
+		FullSizeGeometry.m_NextHitbox.m_Y + FullSizeGeometry.m_NextHitbox.m_H});
+	const float SeekTopClearance = FullSizeGeometry.m_SeekHitbox.m_Y - SeekButtonBottom;
+	const float SeekBottomClearance = FullSizeGeometry.m_CurrentTime.m_Y -
+		(FullSizeGeometry.m_SeekHitbox.m_Y + FullSizeGeometry.m_SeekHitbox.m_H) - 0.1f * Scale;
+	const float SeekReveal = std::clamp(std::min(SeekTopClearance, SeekBottomClearance) / std::max(0.6f * Scale, 0.001f), 0.0f, 1.0f);
+	const float VolumeBottom = std::max({
+		FullSizeGeometry.m_MuteHitbox.m_Y + FullSizeGeometry.m_MuteHitbox.m_H,
+		FullSizeGeometry.m_VolumeHitbox.m_Y + FullSizeGeometry.m_VolumeHitbox.m_H,
+		FullSizeGeometry.m_VolumeValue.m_Y + FullSizeGeometry.m_VolumeValue.m_H});
+	const float VolumeReveal = std::clamp((ViewBottom - VolumeBottom) / std::max(2.0f * Scale, 0.001f), 0.0f, 1.0f);
+	const float FullSizeSeekAlpha = ControlsT * SeekReveal;
+	const float FullSizeVolumeAlpha = ControlsT * VolumeReveal;
+	CUIRect CurrentTimeRect = FromLayoutRect(FullSizeGeometry.m_CurrentTime);
+	CUIRect TotalTimeRect = FromLayoutRect(FullSizeGeometry.m_TotalTime);
 	CUIRect PrevRect;
 	CUIRect PlayRect;
 	CUIRect NextRect;
@@ -4452,32 +6854,229 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 	}
 	else
 	{
-		PrevRect = {ControlsCenterX - 10.05f * Scale * WidthScale, ButtonY, 4.8f * Scale * WidthScale, 4.8f * Scale};
-		PlayRect = {ControlsCenterX - 3.45f * Scale * WidthScale, ButtonY - 0.7f * Scale, 6.9f * Scale * WidthScale, 6.9f * Scale};
-		NextRect = {ControlsCenterX + 5.25f * Scale * WidthScale, ButtonY, 4.8f * Scale * WidthScale, 4.8f * Scale};
+		PrevRect = FromLayoutRect(FullSizeGeometry.m_Previous);
+		PlayRect = FromLayoutRect(FullSizeGeometry.m_PlayPause);
+		NextRect = FromLayoutRect(FullSizeGeometry.m_Next);
 	}
 	const CUIRect UiPrevRect = HudToUiRect(PrevRect, UiScreen, Width, Height);
 	const CUIRect UiPlayRect = HudToUiRect(PlayRect, UiScreen, Width, Height);
 	const CUIRect UiNextRect = HudToUiRect(NextRect, UiScreen, Width, Height);
-	const bool ControlsInteractive = Cursor.m_Available && m_pImpl->m_HudVisibleTarget && Visibility >= 0.98f && (RenderMiniLayout ? MiniControlsVisible : ControlsT > 0.45f);
-	const bool Clicked = ControlsInteractive && (Ui()->MouseButtonClicked(0) || Input()->KeyPress(KEY_MOUSE_1));
+	const bool PlayerInputAvailable = Cursor.m_Available && m_pImpl->m_HudVisibleTarget && Visibility >= 0.98f;
+	const bool FullSizeInputAvailable = PlayerInputAvailable && !RenderMiniLayout && ControlsT > 0.45f;
+	const bool ControlsInteractive = PlayerInputAvailable &&
+		(RenderMiniLayout ? MiniControlsVisible : AmfMusicPlayerLayoutPolicy::FullSizeGroupVisible(ControlsT, FullSizeGeometry.m_TransportFits, true));
+	const bool MousePressed = AmfMusicPlayerControls::MouseButtonPressed(
+		Ui()->MouseButton(0), Ui()->LastMouseButton(0), Input()->KeyPress(KEY_MOUSE_1));
+	const bool Clicked = ControlsInteractive && MousePressed;
 	const bool PrevHovered = ControlsInteractive && Snapshot.m_CanPrev &&
-			IsPointInsideRect(PrevRect, Cursor.m_HudPos, 1.2f * Scale);
+			(RenderMiniLayout ? IsPointInsideRect(PrevRect, Cursor.m_HudPos, 1.2f * Scale) : IsPointInsideRect(FromLayoutRect(FullSizeGeometry.m_PreviousHitbox), Cursor.m_HudPos));
 	const bool PlayHovered = ControlsInteractive && Snapshot.m_CanPlayPause &&
-			IsPointInsideRect(PlayRect, Cursor.m_HudPos, 1.2f * Scale);
+			(RenderMiniLayout ? IsPointInsideRect(PlayRect, Cursor.m_HudPos, 1.2f * Scale) : IsPointInsideRect(FromLayoutRect(FullSizeGeometry.m_PlayPauseHitbox), Cursor.m_HudPos));
 	const bool NextHovered = ControlsInteractive && Snapshot.m_CanNext &&
-			IsPointInsideRect(NextRect, Cursor.m_HudPos, 1.2f * Scale);
+			(RenderMiniLayout ? IsPointInsideRect(NextRect, Cursor.m_HudPos, 1.2f * Scale) : IsPointInsideRect(FromLayoutRect(FullSizeGeometry.m_NextHitbox), Cursor.m_HudPos));
+	const bool ShowSeekBar = !RenderMiniLayout && ControlsT > 0.001f && FullSizeGeometry.m_SeekFits && Snapshot.m_Valid;
+	const CUIRect SeekBarRect = FromLayoutRect(FullSizeGeometry.m_SeekBar);
+	const CUIRect SeekHitbox = FromLayoutRect(FullSizeGeometry.m_SeekHitbox);
+	const bool SeekInteractive = ShowSeekBar && FullSizeInputAvailable && Snapshot.m_CanSeek && Snapshot.m_DurationMs > 0 && SeekBarRect.w > 0.0f;
+	const bool ShowVolume = !RenderMiniLayout && ControlsT > 0.001f && FullSizeGeometry.m_VolumeFits && Snapshot.m_Valid;
+	CUIRect VolumeIconRect = FromLayoutRect(FullSizeGeometry.m_Mute);
+	CUIRect VolumeMuteHitbox = FromLayoutRect(FullSizeGeometry.m_MuteHitbox);
+	const CUIRect VolumeBarRect = FromLayoutRect(FullSizeGeometry.m_VolumeBar);
+	const CUIRect VolumeHitbox = FromLayoutRect(FullSizeGeometry.m_VolumeHitbox);
+	CUIRect VolumeValueRect = FromLayoutRect(FullSizeGeometry.m_VolumeValue);
+	const bool VolumeInteractive = ShowVolume && FullSizeInputAvailable && Snapshot.m_CanSetVolume && VolumeBarRect.w > 0.0f;
+	const bool MouseDown = AmfMusicPlayerControls::MouseButtonHeld(
+		Input()->KeyIsPressed(KEY_MOUSE_1), Ui()->MouseButton(0));
+	const bool SeekIdentityMatches = !m_pImpl->m_SeekDragging ||
+		(Snapshot.m_Generation == m_pImpl->m_SeekGeneration && BuildSnapshotTrackKey(Snapshot) == m_pImpl->m_SeekTrackKey);
+	const bool SeekStateValid = m_pImpl->m_HudVisibleTarget && Visibility >= 0.98f && Snapshot.m_Valid &&
+		Snapshot.m_CanSeek && Snapshot.m_DurationMs > 0 && FullSizeGeometry.m_SeekFits && SeekBarRect.w > 0.0f && SeekIdentityMatches;
+	if(MousePressed && Cursor.m_Available && IsPointInsideRect(SeekHitbox, Cursor.m_HudPos))
+		MusicPlayerDebugLog(1, "seek_ui", "mouse press: source='%s' interactive=%d valid=%d can_seek=%d duration_ms=%lld geometry_fits=%d bar_width=%.3f",
+			Snapshot.m_SourceAppUserModelId.c_str(), SeekInteractive ? 1 : 0, Snapshot.m_Valid ? 1 : 0,
+			Snapshot.m_CanSeek ? 1 : 0, (long long)Snapshot.m_DurationMs, FullSizeGeometry.m_SeekFits ? 1 : 0, SeekBarRect.w);
+	AmfMusicPlayerControls::SSliderDragState SeekDragState{
+		m_pImpl->m_SeekDragging,
+		Snapshot.m_DurationMs > 0 ? std::clamp(m_pImpl->m_SeekDragPositionMs / (float)Snapshot.m_DurationMs, 0.0f, 1.0f) : 0.0f,
+		m_pImpl->m_SeekGeneration};
+	const AmfMusicPlayerControls::SSliderDragInput SeekDragInput{
+		SeekInteractive && MousePressed,
+		MouseDown,
+		SeekStateValid,
+		Cursor.m_Available,
+		Cursor.m_HudPos.x,
+		Cursor.m_HudPos.y,
+		SeekBarRect.x,
+		SeekBarRect.w,
+		SeekHitbox.x,
+		SeekHitbox.y,
+		SeekHitbox.w,
+		SeekHitbox.h,
+		Snapshot.m_DurationMs > 0 ? std::clamp(Snapshot.m_PositionMs / (float)Snapshot.m_DurationMs, 0.0f, 1.0f) : 0.0f,
+		Snapshot.m_Generation};
+	const auto SeekDragResult = AmfMusicPlayerControls::UpdateSliderDrag(SeekDragState, SeekDragInput);
+	if(SeekDragResult == AmfMusicPlayerControls::ESliderDragResult::STARTED)
+	{
+		m_pImpl->m_Lyrics.ResetAdvancedPairAnimation();
+		m_pImpl->m_SoundCloudSeekPending = false;
+		m_pImpl->m_SoundCloudSeekPendingSinceTick = 0;
+		m_pImpl->m_SoundCloudSeekPendingPreviousPositionMs = 0;
+		m_pImpl->m_SoundCloudSeekPendingGeneration = 0;
+		m_pImpl->m_SoundCloudSeekPendingSyncEpoch = 0;
+		m_pImpl->m_SoundCloudSeekPendingWasPlaying = false;
+		m_pImpl->m_SoundCloudSeekPendingTrackKey.clear();
+		m_pImpl->m_SeekGeneration = SeekDragState.m_Generation;
+		m_pImpl->m_SeekTrackKey = BuildSnapshotTrackKey(Snapshot);
+		MusicPlayerDebugLog(1, "seek_ui", "drag started: source='%s' position_ms=%lld fraction=%.4f",
+			Snapshot.m_SourceAppUserModelId.c_str(), (long long)Snapshot.m_PositionMs, SeekDragState.m_Fraction);
+	}
+	m_pImpl->m_SeekDragging = SeekDragState.m_Active;
+	if(m_pImpl->m_SeekDragging)
+		m_pImpl->m_Lyrics.ResetAdvancedPairAnimation();
+	if(m_pImpl->m_SeekDragging)
+		m_pImpl->m_SeekDragPositionMs = AmfMusicPlayerControls::ClampSeekOffset(
+			{Snapshot.m_TimelineStartMs, Snapshot.m_TimelineEndMs, Snapshot.m_MinSeekMs, Snapshot.m_MaxSeekMs, Snapshot.m_CanSeek},
+			(int64_t)std::llround(Snapshot.m_DurationMs * SeekDragState.m_Fraction));
+	if(SeekDragResult == AmfMusicPlayerControls::ESliderDragResult::RELEASED)
+	{
+		m_pImpl->m_Lyrics.ResetAdvancedPairAnimation(true);
+		const int64_t TargetPosition = AmfMusicPlayerControls::ClampSeekOffset(
+			{Snapshot.m_TimelineStartMs, Snapshot.m_TimelineEndMs, Snapshot.m_MinSeekMs, Snapshot.m_MaxSeekMs, Snapshot.m_CanSeek},
+			(int64_t)std::llround(Snapshot.m_DurationMs * SeekDragState.m_Fraction));
+		m_pImpl->m_PlaybackAnchorPositionMs = TargetPosition;
+		m_pImpl->m_PlaybackAnchorTick = time_get();
+		if(Snapshot.m_SoundCloudFallbackTimeline)
+		{
+			m_pImpl->m_SoundCloudSeekPending = true;
+			m_pImpl->m_SoundCloudSeekPendingSinceTick = m_pImpl->m_PlaybackAnchorTick;
+			m_pImpl->m_SoundCloudSeekPendingPreviousPositionMs = DisplayPositionMs;
+			m_pImpl->m_SoundCloudSeekPendingGeneration = Snapshot.m_Generation;
+			m_pImpl->m_SoundCloudSeekPendingSyncEpoch = Snapshot.m_SoundCloudUiaSyncEpoch;
+			m_pImpl->m_SoundCloudSeekPendingWasPlaying = Snapshot.m_PlaybackState == EMusicPlaybackState::PLAYING;
+			m_pImpl->m_SoundCloudSeekPendingTrackKey = BuildSnapshotTrackKey(Snapshot);
+		}
+		MusicPlayerDebugLog(1, "seek_ui", "drag released: source='%s' target_track_ms=%lld duration_ms=%lld generation=%llu",
+			Snapshot.m_SourceAppUserModelId.c_str(), (long long)TargetPosition, (long long)Snapshot.m_DurationMs,
+			(unsigned long long)SeekDragState.m_Generation);
+		AmfMusicPlayerControls::SSeekContext Context;
+		Context.m_SourceAppId = Snapshot.m_SourceAppUserModelId;
+		Context.m_Title = Snapshot.m_Title;
+		Context.m_Artist = Snapshot.m_Artist;
+		if(Snapshot.m_SoundCloudFallbackTimeline)
+		{
+			Context.m_FallbackDurationMs = Snapshot.m_DurationMs;
+			Context.m_FallbackRequestId = Snapshot.m_SoundCloudUiaRequestId;
+			Context.m_FallbackSessionIdentity = Snapshot.m_SoundCloudUiaSessionIdentity;
+			Context.m_FallbackTrackIdentity = Snapshot.m_SoundCloudUiaTrackIdentity;
+		}
+		AmfMusicPlayerControls::DispatchSeekIfReleased(m_pImpl->m_pProvider.get(), SeekDragResult, TargetPosition, SeekDragState.m_Generation, Context);
+		m_pImpl->m_Lyrics.ResetClockPauseCompensation();
+	}
+	if(VolumeInteractive && MousePressed && IsPointInsideRect(VolumeMuteHitbox, Cursor.m_HudPos) && m_pImpl->m_pProvider)
+		m_pImpl->m_pProvider->ToggleSourceMute(Snapshot.m_Generation);
+	const bool VolumeIdentityMatches = !m_pImpl->m_SourceVolumeDragging ||
+		(Snapshot.m_Generation == m_pImpl->m_SourceVolumeGeneration && Snapshot.m_ServiceId == m_pImpl->m_SourceVolumeServiceId);
+	const bool VolumeStateValid = AmfMusicPlayerControls::CanContinueVolumeDrag(
+		m_pImpl->m_HudVisibleTarget && Visibility >= 0.98f, Snapshot.m_Valid, Snapshot.m_CanSetVolume,
+		FullSizeGeometry.m_VolumeFits, m_pImpl->m_SourceVolumeDragging, VolumeIdentityMatches, VolumeBarRect.w);
+	AmfMusicPlayerControls::SSliderDragState VolumeDragState{
+		m_pImpl->m_SourceVolumeDragging, m_pImpl->m_SourceVolumeDragValue, m_pImpl->m_SourceVolumeGeneration};
+	const AmfMusicPlayerControls::SSliderDragInput VolumeDragInput{
+		VolumeInteractive && MousePressed,
+		MouseDown,
+		VolumeStateValid,
+		Cursor.m_Available,
+		Cursor.m_HudPos.x,
+		Cursor.m_HudPos.y,
+		VolumeBarRect.x,
+		VolumeBarRect.w,
+		VolumeHitbox.x,
+		VolumeHitbox.y,
+		VolumeHitbox.w,
+		VolumeHitbox.h,
+		Snapshot.m_SourceVolume,
+		Snapshot.m_Generation};
+	const auto VolumeDragResult = AmfMusicPlayerControls::UpdateSliderDrag(VolumeDragState, VolumeDragInput);
+	if(VolumeDragResult == AmfMusicPlayerControls::ESliderDragResult::STARTED)
+	{
+		m_pImpl->m_SourceVolumeGeneration = VolumeDragState.m_Generation;
+		m_pImpl->m_SourceVolumeServiceId = Snapshot.m_ServiceId;
+	}
+	m_pImpl->m_SourceVolumeDragging = VolumeDragState.m_Active;
+	if(m_pImpl->m_SourceVolumeDragging)
+		m_pImpl->m_SourceVolumeDragValue = VolumeDragState.m_Fraction;
+	if(VolumeDragResult == AmfMusicPlayerControls::ESliderDragResult::RELEASED)
+	{
+		m_pImpl->m_SourceVolumeDragValue = VolumeDragState.m_Fraction;
+		m_pImpl->m_SourceVolumePendingUntil = time_get() + time_freq();
+	}
+	AmfMusicPlayerControls::DispatchSourceVolumeDuringDrag(m_pImpl->m_pProvider.get(), VolumeDragResult,
+		VolumeDragState.m_Fraction, m_pImpl->m_SourceVolumeLastDispatchedPercent, VolumeDragState.m_Generation);
+	const int64_t SeekDisplayPositionMs = m_pImpl->m_SeekDragging ? m_pImpl->m_SeekDragPositionMs : DisplayPositionMs;
+	const float SeekFraction = Snapshot.m_DurationMs > 0 ?
+		std::clamp(SeekDisplayPositionMs / (float)Snapshot.m_DurationMs, 0.0f, 1.0f) : 0.0f;
+	const float VolumeDisplayValue = (m_pImpl->m_SourceVolumeDragging || time_get() < m_pImpl->m_SourceVolumePendingUntil) ? m_pImpl->m_SourceVolumeDragValue : Snapshot.m_SourceVolume;
+	const bool VolumeValueAvailable = Snapshot.m_CanSetVolume || m_pImpl->m_SourceVolumeDragging;
+	if(ShowSeekBar)
+	{
+		const ColorRGBA TimelineBackground(135.0f / 255.0f, 139.0f / 255.0f, 145.0f / 255.0f, 1.0f);
+		const ColorRGBA ActiveFill(231.0f / 255.0f, 232.0f / 255.0f, 235.0f / 255.0f, 1.0f);
+		const ColorRGBA HoverFill(243.0f / 255.0f, 244.0f / 255.0f, 246.0f / 255.0f, 1.0f);
+		const ColorRGBA DisabledFill(190.0f / 255.0f, 193.0f / 255.0f, 198.0f / 255.0f, 1.0f);
+		const ColorRGBA ThumbFill(1.0f, 1.0f, 1.0f, 1.0f);
+		const bool SeekHovered = Cursor.m_Available && IsPointInsideRect(SeekHitbox, Cursor.m_HudPos);
+		const ColorRGBA TrackColor = WithAlpha(TimelineBackground, Visibility * FullSizeSeekAlpha);
+		const ColorRGBA FillColor = Snapshot.m_CanSeek && Snapshot.m_DurationMs > 0 ?
+			WithAlpha(SeekHovered ? HoverFill : ActiveFill, Visibility * FullSizeSeekAlpha) : WithAlpha(DisabledFill, 0.76f * Visibility * FullSizeSeekAlpha);
+		Graphics()->DrawRect(SeekBarRect.x, SeekBarRect.y, SeekBarRect.w, SeekBarRect.h, TrackColor, IGraphics::CORNER_ALL, SeekBarRect.h * 0.5f);
+		if(SeekFraction > 0.0f)
+			Graphics()->DrawRect(SeekBarRect.x, SeekBarRect.y, SeekBarRect.w * SeekFraction, SeekBarRect.h, FillColor, IGraphics::CORNER_ALL, SeekBarRect.h * 0.5f);
+		if(Snapshot.m_CanSeek && Snapshot.m_DurationMs > 0)
+		{
+			const float ThumbRadius = View.h * (3.0f / 97.0f);
+			const float ThumbCenterX = SeekBarRect.x + SeekBarRect.w * SeekFraction;
+			const float ThumbCenterY = SeekBarRect.y + SeekBarRect.h * 0.5f;
+			Graphics()->DrawRect(ThumbCenterX - ThumbRadius, ThumbCenterY - ThumbRadius, ThumbRadius * 2.0f, ThumbRadius * 2.0f,
+				WithAlpha(ThumbFill, Visibility * FullSizeSeekAlpha), IGraphics::CORNER_ALL, ThumbRadius);
+		}
+	}
+	if(ShowVolume)
+	{
+		const ColorRGBA VolumeBackground(104.0f / 255.0f, 113.0f / 255.0f, 123.0f / 255.0f, 1.0f);
+		const ColorRGBA ActiveFill(220.0f / 255.0f, 224.0f / 255.0f, 229.0f / 255.0f, 1.0f);
+		const ColorRGBA HoverFill(230.0f / 255.0f, 233.0f / 255.0f, 237.0f / 255.0f, 1.0f);
+		const ColorRGBA ThumbFill(1.0f, 1.0f, 1.0f, 1.0f);
+		const bool VolumeHovered = Cursor.m_Available && (m_pImpl->m_SourceVolumeDragging || IsPointInsideRect(VolumeHitbox, Cursor.m_HudPos));
+		const ColorRGBA VolumeTrack = WithAlpha(VolumeBackground, Visibility * FullSizeVolumeAlpha);
+		const ColorRGBA VolumeFill = WithAlpha(VolumeHovered ? HoverFill : ActiveFill, Visibility * FullSizeVolumeAlpha);
+		Graphics()->DrawRect(VolumeBarRect.x, VolumeBarRect.y, VolumeBarRect.w, VolumeBarRect.h, VolumeTrack, IGraphics::CORNER_ALL, VolumeBarRect.h * 0.5f);
+		if(VolumeValueAvailable && VolumeDisplayValue > 0.0f)
+			Graphics()->DrawRect(VolumeBarRect.x, VolumeBarRect.y, VolumeBarRect.w * VolumeDisplayValue, VolumeBarRect.h, VolumeFill, IGraphics::CORNER_ALL, VolumeBarRect.h * 0.5f);
+		if(VolumeValueAvailable)
+		{
+			const float ThumbRadius = View.h * (3.0f / 97.0f);
+			const float ThumbCenterX = VolumeBarRect.x + VolumeBarRect.w * VolumeDisplayValue;
+			const float ThumbCenterY = VolumeBarRect.y + VolumeBarRect.h * 0.5f;
+			Graphics()->DrawRect(ThumbCenterX - ThumbRadius, ThumbCenterY - ThumbRadius, ThumbRadius * 2.0f, ThumbRadius * 2.0f,
+				WithAlpha(ThumbFill, Visibility * FullSizeVolumeAlpha), IGraphics::CORNER_ALL, ThumbRadius);
+		}
+	}
 
-	if(Clicked && PrevHovered)
-		m_pImpl->m_pProvider->Previous();
-	if(Clicked && PlayHovered)
-		m_pImpl->m_pProvider->PlayPause();
-	if(Clicked && NextHovered)
-		m_pImpl->m_pProvider->Next();
+	AmfMusicPlayerControls::DispatchControlIfAvailable(m_pImpl->m_pProvider.get(), Clicked, PrevHovered,
+		[](IMusicPlaybackProvider &Provider) { Provider.Previous(); });
+	AmfMusicPlayerControls::DispatchControlIfAvailable(m_pImpl->m_pProvider.get(), Clicked, PlayHovered,
+		[this, &Snapshot](IMusicPlaybackProvider &Provider) {
+			m_pImpl->PredictPauseForUserToggle(Snapshot, time_get());
+			Provider.PlayPause();
+		});
+	AmfMusicPlayerControls::DispatchControlIfAvailable(m_pImpl->m_pProvider.get(), Clicked, NextHovered,
+		[](IMusicPlaybackProvider &Provider) { Provider.Next(); });
 
 	const CUIRect UiTextArea = HudToUiRect(LayoutTextArea, UiScreen, Width, Height);
 	const CUIRect UiTitleRect = HudToUiRect(TitleRect, UiScreen, Width, Height);
 	const CUIRect UiArtistRect = HudToUiRect(ArtistRect, UiScreen, Width, Height);
+	const CUIRect UiCurrentLyricsRect = NewStyle && NewLyricsRows > 0 ? HudToUiRect(NewCurrentLyricsRect, UiScreen, Width, Height) : CUIRect{};
+	const CUIRect UiNextLyricsRect = NewStyle && NewLyricsRows > 1 ? HudToUiRect(NewNextLyricsRect, UiScreen, Width, Height) : CUIRect{};
 
 	SLabelProperties Props;
 	Props.m_EllipsisAtEnd = true;
@@ -4485,7 +7084,7 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 
 	Ui()->MapScreen();
 	const float UiTitleFont = TitleFont * UiFontScale;
-	if(LyricsEnabled)
+	if(LyricsEnabled && !NewStyle)
 	{
 		m_pImpl->m_Lyrics.Render(TextRender(), Ui(), UiTitleRect, UiTitleFont, Delta, UiTitleRect.x + UiTitleRect.w * 0.5f);
 	}
@@ -4493,7 +7092,7 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 	{
 	ColorRGBA TitleColor = WithAlpha(ColorRGBA(1.0f, 1.0f, 1.0f, 1.0f), 0.98f * Visibility);
 	TextRender()->TextColor(TitleColor);
-	const float TitleWidth = TextRender()->TextWidth(UiTitleFont, Title.c_str(), -1, -1.0f);
+	const float TitleWidth = ComputeMusicPlayerTextWidth(TextRender(), Title, UiTitleFont);
 	if(ShowTimeline)
 	{
 		if(RenderMiniLayout)
@@ -4568,7 +7167,7 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 		if(MusicTimeInFooter)
 		{
 			const CUIRect RowRect = {UiTimeTab.x, UiTimeTab.y + RowHeight * Row++, UiTimeTab.w, RowHeight};
-			Ui()->DoLabel(&RowRect, MusicPlayerCurrentTimeText(DisplayPositionMs).c_str(), TimerFont, TEXTALIGN_MC);
+			Ui()->DoLabel(&RowRect, MusicPlayerCurrentTimeText(DisplayPositionMs, Snapshot).c_str(), TimerFont, TEXTALIGN_MC);
 		}
 		if(ShowServerTime)
 		{
@@ -4578,23 +7177,84 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 	}
 	if(ShowArtist)
 	{
-		TextRender()->TextColor(WithAlpha(MixColor(Palette.m_Light, ColorRGBA(0.78f, 0.81f, 0.86f, 1.0f), 0.35f), 0.94f * TextT * Visibility));
+		TextRender()->TextColor(WithAlpha(MixColor(Palette.m_Light, ColorRGBA(0.78f, 0.81f, 0.86f, 1.0f), 0.35f), 0.94f * (NewStyle ? 1.0f : TextT) * Visibility));
 		Ui()->DoLabel(&UiArtistRect, Artist.c_str(), ArtistFont * UiFontScale, TEXTALIGN_MC, Props);
 	}
-	if(ControlsRenderT > 0.001f && (!RenderMiniLayout || MiniControlsVisible))
+	if(!NewLyricsVisible)
+		m_pImpl->m_Lyrics.ResetAdvancedPairAnimation();
+	if(NewLyricsRows > 0)
+		m_pImpl->m_Lyrics.RenderFixedPair(TextRender(), Ui(), NewLyrics, UiCurrentLyricsRect, UiNextLyricsRect,
+			NewCurrentLyricsFont * UiFontScale, Delta, Visibility, g_Config.m_AmfSmoothHud != 0,
+			std::max(g_Config.m_AmfAnimDuration, 40), Props);
+	if(ShowSeekBar)
 	{
-		auto RenderButtonIcon = [&](const CUIRect &Rect, const char *pIcon, bool Enabled, bool Hovered) {
-			TextRender()->SetFontPreset(EFontPreset::ICON_FONT);
-			ColorRGBA IconColor = Enabled ? MixColor(ColorRGBA(0.90f, 0.92f, 0.96f, 1.0f), ColorRGBA(1.0f, 1.0f, 1.0f, 1.0f), Hovered ? 0.65f : 0.0f) : ColorRGBA(0.46f, 0.49f, 0.54f, 1.0f);
-			IconColor.a = (Enabled ? ControlsRenderT * (Hovered ? 1.0f : 0.88f) : ControlsRenderT * 0.72f) * Visibility;
-			TextRender()->TextColor(IconColor);
-			const float IconScale = Hovered ? 0.98f : 0.92f;
-			Ui()->DoLabel(&Rect, pIcon, Rect.h * IconScale, TEXTALIGN_MC);
-			TextRender()->SetFontPreset(EFontPreset::DEFAULT_FONT);
-		};
-		RenderButtonIcon(UiPrevRect, FontIcon::BACKWARD_STEP, Snapshot.m_CanPrev, PrevHovered);
-		RenderButtonIcon(UiPlayRect, Snapshot.m_PlaybackState == EMusicPlaybackState::PLAYING ? FontIcon::PAUSE : FontIcon::PLAY, Snapshot.m_CanPlayPause, PlayHovered);
-		RenderButtonIcon(UiNextRect, FontIcon::FORWARD_STEP, Snapshot.m_CanNext, NextHovered);
+		const float TimeFont = 1.35f * Scale * UiFontScale;
+		const CUIRect UiSeekTimeLeft = HudToUiRect(CurrentTimeRect, UiScreen, Width, Height);
+		const CUIRect UiSeekTimeRight = HudToUiRect(TotalTimeRect, UiScreen, Width, Height);
+		const std::string CurrentTime = MusicPlayerCurrentTimeText(SeekDisplayPositionMs, Snapshot);
+		const std::string TotalTime = AmfMusicPlayerControls::FormatTime(Snapshot.m_DurationMs);
+		TextRender()->TextColor(WithAlpha(ColorRGBA(0.88f, 0.91f, 0.96f, 1.0f), (Snapshot.m_CanSeek ? 0.9f : 0.52f) * Visibility * FullSizeSeekAlpha));
+		Ui()->DoLabel(&UiSeekTimeLeft, CurrentTime.c_str(), TimeFont, TEXTALIGN_ML);
+		Ui()->DoLabel(&UiSeekTimeRight, TotalTime.c_str(), TimeFont, TEXTALIGN_MR);
+	}
+	if(ShowVolume)
+	{
+		const CUIRect UiVolumeIconRect = HudToUiRect(VolumeIconRect, UiScreen, Width, Height);
+		const CUIRect UiVolumeValueRect = HudToUiRect(VolumeValueRect, UiScreen, Width, Height);
+		TextRender()->SetFontPreset(EFontPreset::ICON_FONT);
+		TextRender()->TextColor(WithAlpha(ColorRGBA(225.0f / 255.0f, 228.0f / 255.0f, 234.0f / 255.0f, 1.0f),
+			(VolumeValueAvailable ? 1.0f : 0.48f) * Visibility * FullSizeVolumeAlpha));
+		Ui()->DoLabel(&UiVolumeIconRect, Snapshot.m_SourceMuted || (VolumeValueAvailable && VolumeDisplayValue <= 0.001f) ? FontIcon::VOLUME_XMARK : FontIcon::VOLUME_HIGH, UiVolumeIconRect.h * 0.76f, TEXTALIGN_MC);
+		TextRender()->SetFontPreset(EFontPreset::DEFAULT_FONT);
+		if(VolumeValueAvailable)
+		{
+			TextRender()->TextColor(WithAlpha(ColorRGBA(225.0f / 255.0f, 228.0f / 255.0f, 234.0f / 255.0f, 1.0f), Visibility * FullSizeVolumeAlpha));
+			const std::string VolumePercent = AmfMusicPlayerControls::FormatVolumePercent(VolumeValueAvailable, VolumeDisplayValue);
+			Ui()->DoLabel(&UiVolumeValueRect, VolumePercent.c_str(), 1.75f * Scale * UiFontScale, TEXTALIGN_MC);
+		}
+	}
+	auto RenderButtonIcon = [&](const CUIRect &Rect, const char *pIcon, bool Enabled, bool Hovered, float Alpha) {
+		TextRender()->SetFontPreset(EFontPreset::ICON_FONT);
+		ColorRGBA IconColor = Enabled ? MixColor(ColorRGBA(0.90f, 0.92f, 0.96f, 1.0f), ColorRGBA(1.0f, 1.0f, 1.0f, 1.0f), Hovered ? 0.65f : 0.0f) : ColorRGBA(0.46f, 0.49f, 0.54f, 1.0f);
+		IconColor.a = (Enabled ? Alpha * (Hovered ? 1.0f : 0.88f) : Alpha * 0.72f) * Visibility;
+		TextRender()->TextColor(IconColor);
+		const float IconScale = Hovered ? 0.98f : 0.92f;
+		Ui()->DoLabel(&Rect, pIcon, Rect.h * IconScale, TEXTALIGN_MC);
+		TextRender()->SetFontPreset(EFontPreset::DEFAULT_FONT);
+	};
+	if(AmfMusicPlayerLayoutPolicy::TransportGroupVisible(ControlsRenderT, RenderMiniLayout, MiniControlsVisible, FullSizeGeometry.m_TransportFits))
+	{
+		RenderButtonIcon(UiPrevRect, FontIcon::BACKWARD_STEP, Snapshot.m_CanPrev, PrevHovered, ControlsRenderT);
+		RenderButtonIcon(UiPlayRect, Snapshot.m_PlaybackState == EMusicPlaybackState::PLAYING ? FontIcon::PAUSE : FontIcon::PLAY, Snapshot.m_CanPlayPause, PlayHovered, ControlsRenderT);
+		RenderButtonIcon(UiNextRect, FontIcon::FORWARD_STEP, Snapshot.m_CanNext, NextHovered, ControlsRenderT);
+	}
+	if(MiniFullTransition)
+	{
+		const float MiniControlsAlpha = HoverT * (1.0f - ExpandT);
+		if(MiniControlsAlpha > 0.001f)
+		{
+			const float MiniControlScale = std::clamp(TextScale, 0.8f, 1.5f);
+			const float MiniButtonH = 3.75f * Scale * MiniControlScale;
+			const float MiniButtonW = 2.35f * Scale * WidthScale * MiniControlScale;
+			const float MiniGap = 0.30f * Scale * WidthScale * std::max(0.85f, MiniControlScale);
+			const float ButtonsTotalW = MiniButtonW * 3.0f + MiniGap * 2.0f;
+			const float ButtonsX = MiniFullTransitionVisualRect.x + std::max(0.0f, (MiniFullTransitionVisualRect.w - ButtonsTotalW) * 0.5f);
+			const CUIRect &CompactView = Metrics.m_CompactRect;
+			const float ButtonsY = CompactView.y + (CompactView.h - MiniButtonH) * 0.5f;
+			const CUIRect MiniPrevRect{ButtonsX, ButtonsY, MiniButtonW, MiniButtonH};
+			const CUIRect MiniPlayRect{ButtonsX + MiniButtonW + MiniGap, ButtonsY - 0.18f * Scale * MiniControlScale,
+				MiniButtonW, MiniButtonH + 0.36f * Scale * MiniControlScale};
+			const CUIRect MiniNextRect{ButtonsX + (MiniButtonW + MiniGap) * 2.0f, ButtonsY, MiniButtonW, MiniButtonH};
+			const CUIRect UiMiniClip = HudToUiRect(View, UiScreen, Width, Height);
+			const CUIRect UiMiniPrev = HudToUiRect(MiniPrevRect, UiScreen, Width, Height);
+			const CUIRect UiMiniPlay = HudToUiRect(MiniPlayRect, UiScreen, Width, Height);
+			const CUIRect UiMiniNext = HudToUiRect(MiniNextRect, UiScreen, Width, Height);
+			Ui()->ClipEnable(&UiMiniClip);
+			RenderButtonIcon(UiMiniPrev, FontIcon::BACKWARD_STEP, Snapshot.m_CanPrev, false, MiniControlsAlpha);
+			RenderButtonIcon(UiMiniPlay, Snapshot.m_PlaybackState == EMusicPlaybackState::PLAYING ? FontIcon::PAUSE : FontIcon::PLAY, Snapshot.m_CanPlayPause, false, MiniControlsAlpha);
+			RenderButtonIcon(UiMiniNext, FontIcon::FORWARD_STEP, Snapshot.m_CanNext, false, MiniControlsAlpha);
+			Ui()->ClipDisable();
+		}
 	}
 
 	Graphics()->MapScreen(0.0f, 0.0f, Width, Height);

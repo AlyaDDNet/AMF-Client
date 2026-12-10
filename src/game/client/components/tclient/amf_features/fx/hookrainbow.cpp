@@ -1,5 +1,6 @@
 /* Copyright © 2026 BestProject Team */
 #include "hookrainbow.h"
+#include "hook_tip_policy.h"
 
 #include <base/math.h>
 
@@ -26,6 +27,7 @@ void CHookRainbow::OnInit()
 
 void CHookRainbow::OnReset()
 {
+	m_WasActive = false;
 	m_Tracker.Reset();
 	for(CBloomState &State : m_aStates)
 		State = CBloomState();
@@ -251,11 +253,13 @@ void CHookRainbow::OnRender()
 	const float Passed = std::clamp(Time - m_LastTime, 0.0f, 0.1f) * GameClient()->GetAnimationPlaybackSpeed();
 	m_LastTime = Time;
 
-	if(g_Config.m_AmfHookStyle != FGF_HOOK_STYLE_RAINBOW)
+	if(g_Config.m_AmfHookStyle != FGF_HOOK_STYLE_RAINBOW || !AmfHookTipPolicy::IsTipEnabled(g_Config.m_AmfHookTip))
 	{
-		OnReset();
+		if(m_WasActive)
+			OnReset();
 		return;
 	}
+	m_WasActive = true;
 
 	const float Scale = g_Config.m_AmfHookSize / 100.0f;
 	m_Tracker.Update(GameClient(), Passed, g_Config.m_AmfHookChargeTime / 1000.0f, FADE_TIME,

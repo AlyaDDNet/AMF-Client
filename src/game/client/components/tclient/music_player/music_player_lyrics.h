@@ -5,17 +5,37 @@
 
 #include <game/client/ui_rect.h>
 
+#include <algorithm>
+#include <cstdlib>
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
+namespace AmfMusicLyricsClockPolicy
+{
+inline bool SnapshotAdvancedDuringPause(int64_t SnapshotPositionMs, int64_t FrozenPositionMs, int64_t ExistingOffsetMs, int64_t PauseDurationMs)
+{
+	if(PauseDurationMs <= 0)
+		return false;
+	const int64_t SnapshotDriftMs = SnapshotPositionMs - (FrozenPositionMs + ExistingOffsetMs);
+	const int64_t ToleranceMs = std::clamp(PauseDurationMs / 10, int64_t{150}, int64_t{400});
+	return SnapshotDriftMs > 0 && std::llabs(SnapshotDriftMs - PauseDurationMs) <= ToleranceMs;
+}
+
+inline bool SnapshotMatchesPausedPosition(int64_t SnapshotPositionMs, int64_t FrozenPositionMs, int64_t ExistingOffsetMs)
+{
+	return std::llabs(SnapshotPositionMs - (FrozenPositionMs + ExistingOffsetMs)) <= 150;
+}
+}
+
 class CUi;
 class IHttp;
 class IHttpRequest;
 class ITextRender;
 struct STextColorSplit;
+struct SLabelProperties;
 
 class CMusicPlayerLyrics
 {
@@ -35,17 +55,29 @@ public:
 		std::string m_Text;
 	};
 
+	struct SFixedPair
+	{
+		const SLine *m_pFirst = nullptr;
+		const SLine *m_pSecond = nullptr;
+		int m_FirstLineIndex = -1;
+		int m_ActiveLineIndex = -1;
+		int64_t m_PositionMs = 0;
+	};
+
 	void Reset();
 	void ClearActiveTrack();
 	void ClearLayoutState();
 	void Disable();
 	void Update(IHttp *pHttp, const char *pTitle, const char *pArtist, const char *pAlbum, int64_t DurationMs, int64_t SnapshotPositionMs, bool Playing);
+	void ResetClockPauseCompensation();
 	void AbortRequest();
 
 	EDisplayState State() const { return m_DisplayState; }
 	bool IsActive() const { return !m_ActiveKey.empty() || m_pRequest != nullptr; }
 	bool HasSyncedLines() const { return !m_vLines.empty(); }
+	const std::vector<SLine> &SyncedLines() const { return m_vLines; }
 	int64_t CurrentPositionMs() const;
+	SFixedPair CurrentFixedPair() const;
 
 	static float LyricsTextSlotWidth(float Scale, float WidthScale);
 	static bool ParseSyncedLyrics(const char *pSyncedLyrics, std::vector<SLine> &vOut);
@@ -54,8 +86,12 @@ public:
 	void TickDisplay(float Delta);
 	// HUD text-slot width for the current lyrics/status/title content, clamped to MaxWidth.
 	float PreferredTextSlotWidth(ITextRender *pTextRender, float FontSize, float MaxWidth, float Scale, float WidthScale) const;
+	void ResetAdvancedPairAnimation(bool SkipNextPairChange = false);
 
 	void Render(ITextRender *pTextRender, CUi *pUi, const CUIRect &Area, float FontSize, float Delta, float CountdownCenterX);
+	void RenderFixedPair(ITextRender *pTextRender, CUi *pUi, const SFixedPair &Pair,
+		const CUIRect &FirstArea, const CUIRect &SecondArea, float FontSize, float Delta, float Visibility,
+		bool SmoothHud, int AnimationDurationMs, const SLabelProperties &Props);
 
 private:
 	// Display index: -99 = none, negative values = fallback/countdown, >=0 = lyric line.
@@ -98,7 +134,7 @@ private:
 	int ResolveDisplayLineIndex() const;
 	void ApplyCacheEntry(const SCacheEntry &Entry);
 	void StartRequest(IHttp *pHttp, const char *pTitle, const char *pArtist, const char *pAlbum, int64_t DurationMs);
-	void ProcessRequest();
+	void ProcessRequest(IHttp *pHttp);
 	void SyncMediaClock(int64_t SnapshotPositionMs, int64_t DurationMs, bool Playing, bool ForceReset);
 	void EnsureLayout(ITextRender *pTextRender, float FontSize, int LineIndex);
 	int FindLineIndex(int64_t PositionMs) const;
@@ -110,6 +146,11 @@ private:
 
 	std::string m_ActiveKey;
 	std::string m_RequestKey;
+	std::string m_FallbackTitle;
+	std::string m_FallbackArtist;
+	std::string m_FallbackAlbum;
+	int64_t m_FallbackDurationMs = 0;
+	bool m_FallbackAttempted = false;
 	std::string m_TrackTitle;
 	EDisplayState m_DisplayState = EDisplayState::Idle;
 	std::vector<SLine> m_vLines;
@@ -125,16 +166,26 @@ private:
 	int64_t m_ClockTick = 0;
 	bool m_ClockPlaying = false;
 	int64_t m_ClockDurationMs = 0;
+	int64_t m_ClockPauseStartedAtTick = 0;
+	int64_t m_ClockPauseOffsetMs = 0;
 
 	int m_CurrentLineIndex = LINE_NONE;
 	int m_OutgoingLineIndex = LINE_NONE;
 	float m_LineTransitionT = 1.0f;
+	int m_AdvancedPairStartIndex = LINE_NONE;
+	int m_AdvancedOutgoingPairStartIndex = LINE_NONE;
+	float m_AdvancedPairTransitionT = 1.0f;
+	bool m_AdvancedPairSkipNextChange = false;
+	bool m_AdvancedPairSkipFirstRender = false;
 
 	std::string m_LayoutText;
 	float m_LayoutFontSize = 0.0f;
 	std::vector<SCharMetric> m_vCharMetrics;
 	std::vector<STextColorSplit> m_vColorSplits;
 	float m_BaseLineWidth = 0.0f;
+	float m_LayoutTextHeight = 0.0f;
+	float m_LayoutMaxCharacterHeight = 0.0f;
+	float m_LayoutMinCharacterBearingY = 0.0f;
 	bool m_LayoutValid = false;
 };
 

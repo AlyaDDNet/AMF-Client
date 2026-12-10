@@ -174,10 +174,13 @@ namespace AmfImpact
 		bool m_OrdinaryFreezeTile = false;
 		bool m_AutonomousRecoveryKnown = false;
 		bool m_AutonomousRecoveryPossible = false;
-		// Marker set by the isolated native shadow evaluator. It distinguishes a
-		// native UNRESOLVED result from a frame that was never evaluated; unresolved
-		// remains neutral and cannot be promoted by the generic Fall fallback.
+		// Marker set by the isolated native shadow evaluator. It distinguishes an
+		// UNRESOLVED result from a frame that was never evaluated.
 		bool m_AutonomousRecoveryEvaluated = false;
+		// True only when the native shadow replay observed a Speedup changing the
+		// trajectory and could not yet prove a terminal autonomous outcome. This
+		// marker scopes the temporary Fall deferral to an unresolved Speedup route.
+		bool m_SpeedupTrajectoryPending = false;
 		// A native autonomous replay from the authoritative sample before one
 		// actor's new interaction. Kept separate from ordinary SELF_SAFE so it can
 		// exclude only that actor's non-causal Save attribution.
@@ -508,6 +511,10 @@ namespace AmfImpact
 			EImpactPhysicalOutcome m_PostActionOutcome = EImpactPhysicalOutcome::UNKNOWN;
 			bool m_PreActionProblemStateKnown = false;
 			bool m_PreActionAutonomousSafe = false;
+			// Save-only counterfactual: the ordinary frozen Tee had a stable,
+			// independently supported safe-platform baseline before this action.
+			// This must not be used by the separate Fall resolver.
+			bool m_PreActionSaveSelfSafe = false;
 			bool m_PreActionNativeEvaluated = false;
 			bool m_PreActionNativeSelfSafe = false;
 			bool m_PreActionPlatformPreexisted = false;
@@ -585,6 +592,12 @@ namespace AmfImpact
 			// Passive episode-scoped observation of the last isolated native result.
 			// Save uses only a positive result; UNRESOLVED never becomes self-safe.
 			bool m_AutonomousSelfRecoveryNativeProof = false;
+			// Save-only copy of an already-positive native no-helper proof. The
+			// state-specific RECOVERED_SELF latch above may expire on a later unknown
+			// frame, but this evidence remains bound to the same problem episode and
+			// source tick until an actual lifecycle boundary. Fall/Clutch do not read it.
+			uint64_t m_SaveSelfSafeNativeProofEpisodeId = 0;
+			int64_t m_SaveSelfSafeNativeProofTick = -1;
 			bool m_NativeAutonomousResultObserved = false;
 			bool m_NativeAutonomousResultSelfSafe = false;
 			int64_t m_NativeAutonomousResultTick = -1;
@@ -688,11 +701,11 @@ namespace AmfImpact
 		void TrackJumpResetEpisodes(const std::vector<SImpactGameplayFrame> &vFrames, SImpactPhase2Output *pOutput);
 		void TrackSimpleProblemEpisodes(std::vector<SImpactGameplayFrame> &vFrames, SImpactPhase2Output *pOutput);
 		void RecordSimpleInteractions(int TickSpeed, std::vector<SImpactGameplayFrame> &vFrames, SImpactPhase2Output *pOutput);
-		void TrackFrames(int64_t ServerTick, const std::vector<SImpactGameplayFrame> &vFrames);
+		void TrackFrames(int64_t ServerTick, int TeamId, int TickSpeed, const std::vector<SImpactGameplayFrame> &vFrames, SImpactPhase2Output *pOutput);
 		void DetectSimpleRestorations(int TickSpeed, const std::vector<SImpactGameplayFrame> &vFrames, SImpactPhase2Output *pOutput);
 		void ResolvePending(int64_t ServerTick, int TeamId, SImpactPhase2Output *pOutput, const std::vector<SImpactGameplayFrame> &vFrames);
 		void CloseStableProblemEpisodes(int64_t ServerTick, int TickSpeed, const std::vector<SImpactGameplayFrame> &vFrames, SImpactPhase2Output *pOutput);
-		bool MaterializeRecovery(const std::vector<SCausalInteraction> &vInteractions, uint64_t RelatedFallEpisodeId, const SParticipantId &Target, int TeamId, int64_t ProblemStartTick, int64_t ServerTick, int TickSpeed, const std::vector<SImpactGameplayFrame> &vContextFrames, const SImpactGameplayFrame &TargetFrame, bool RestorationObserved, int64_t SelfSafeEvidenceTick, SImpactPhase2Output *pOutput, const char **ppRejectReason = nullptr);
+		bool MaterializeRecovery(const std::vector<SCausalInteraction> &vInteractions, uint64_t RelatedFallEpisodeId, const SParticipantId &Target, int TeamId, int64_t ProblemStartTick, int64_t ServerTick, int TickSpeed, const std::vector<SImpactGameplayFrame> &vContextFrames, const SImpactGameplayFrame &TargetFrame, bool RestorationObserved, int64_t SelfSafeEvidenceTick, SImpactPhase2Output *pOutput, const char **ppRejectReason = nullptr, bool AllowFrozenCandidate = false);
 		bool HasPreHelperRescueFallCandidate(const SImpactPendingEpisode &Recovery, const SImpactPendingEpisode &FallEpisode, const std::vector<SCausalInteraction> &vInteractions) const;
 		bool ConfirmFallEpisode(uint64_t EpisodeId, int64_t ServerTick, int TeamId, SImpactPhase2Output *pOutput, const char *pReason, bool KeepEpisode = false, bool FrozenNow = true, const SImpactGameplayFrame *pPhysicalFrame = nullptr);
 		void ResetTransientForBoundary();

@@ -2665,6 +2665,12 @@ Prediction margin
 Predict events (experimental)
 == Olayları tahmin et (deneysel)
 
+Hold Shift to be more precise.
+== 
+
+Dummy is not connected
+== 
+
 [Important alert message]
 Tap to dismiss…
 == Kapatmak için dokun…
@@ -2685,6 +2691,15 @@ Virtual joystick which only aims and moves the mouse pointer relatively.
 
 Credits
 == Emeği geçenler
+
+Teleport to cursor
+== 
+
+Teleport dummy to cursor
+== 
+
+Practice
+== 
 
 [AntiPing: predict other players]
 Off
@@ -2707,8 +2722,8 @@ No country flags match your filter criteria
 Join
 == Katıl
 
-'%s' not bound.
-== '%s' atanmamış.
+not bound
+== 
 
-Press '%s' to show cursor.
-== İmleci göstermek için '%s' bas.
+Show cursor
+== 

@@ -22,6 +22,7 @@ public:
 	static float Wobble(float Along01, float Phase, float Amount);
 
 private:
+	bool m_WasActive = false;
 	struct CGripState
 	{
 		float m_Phase = 0.0f;

@@ -4,12 +4,14 @@
 #define GAME_CLIENT_UI_H
 
 #include "lineinput.h"
+#include "tooltips.h"
 #include "ui_rect.h"
 
 #include <engine/input.h>
 #include <engine/textrender.h>
 
 #include <chrono>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -17,6 +19,7 @@ class CScrollRegion;
 class IClient;
 class IGraphics;
 class IKernel;
+class CTooltip;
 
 enum class EEditState
 {
@@ -172,6 +175,9 @@ public:
 
 		std::string m_Text;
 		int m_ReadCursorGlyphCount;
+		int m_UiTextGradientPhaseBucket;
+		unsigned m_UiTextGradientColor1;
+		unsigned m_UiTextGradientColor2;
 
 		CTextCursor m_Cursor;
 
@@ -216,6 +222,7 @@ struct SLabelProperties
 	bool m_EnableWidthCheck = true;
 	float m_MinimumFontSize = 5.0f;
 	std::vector<STextColorSplit> m_vColorSplits;
+	void *m_pTooltipId = nullptr;
 
 	void SetColor(const ColorRGBA &Color);
 };
@@ -319,6 +326,7 @@ class CCachedText
 	int m_CursorFlags = 0;
 	STextBoundingBox m_BoundingBox = {0.0f, 0.0f, 0.0f, 0.0f};
 	float m_MaxCharacterHeight = 0.0f;
+	float m_AlignedFontSize = 0.0f;
 
 public:
 	CCachedText() = default;
@@ -332,6 +340,7 @@ public:
 
 	float Width() const { return m_BoundingBox.m_W; }
 	float MaxCharacterHeight() const { return m_MaxCharacterHeight; }
+	float AlignedFontSize() const { return m_AlignedFontSize; }
 };
 
 class CUi
@@ -463,6 +472,10 @@ private:
 
 	CUIRect m_Screen;
 	bool m_UseGraphicsScreenAspect = true;
+	int m_LastUiScale = -1;
+	int m_LastScreenWidth = 0;
+	int m_LastScreenHeight = 0;
+	float m_LastScreenAspect = 0.0f;
 
 	std::vector<CUIRect> m_vClips;
 	void UpdateClipping();
@@ -494,6 +507,7 @@ private:
 
 	std::vector<CUIElement *> m_vpOwnUIElements; // ui elements maintained by CUi class
 	std::vector<CUIElement *> m_vpUIElements;
+	std::unique_ptr<CTooltips> m_pTooltips;
 
 public:
 	static const CLinearScrollbarScale ms_LinearScrollbarScale;
@@ -856,6 +870,25 @@ public:
 		bool m_Init = false;
 	};
 	int DoDropDown(CUIRect *pRect, int CurSelection, const char **pStrs, int Num, SDropDownState &State);
+
+	// tooltips
+	/**
+	 * Adds the tooltip to a cache and renders it when active.
+	 *
+	 * On the first call to this function, the data passed is cached, afterwards the calls are used to detect if the tooltip should be activated.
+	 * If multiple tooltips cover the same rect or the rects intersect, then the tooltip that is added later has priority.
+	 *
+	 * @param pId The ID of the tooltip. Usually a reference to some g_Config value.
+	 * @param pNearRect Place the tooltip near this rect.
+	 * @param pText The text to display in the tooltip.
+	 * @param WidthHint The maximum width of the tooltip, or -1.0f for unlimited.
+	 */
+	void DoToolTip(const void *pId, const CUIRect *pNearRect, const char *pText, float WidthHint = -1.0f) const;
+	void DoToolTip(const CTooltip &Tooltip) const;
+	void DoColoredToolTip(const void *pId, const CUIRect *pNearRect, const std::vector<STooltipColoredLine> &vLines, float FontSize = 10.0f) const;
+	void SetTooltipFadeTime(const void *pId, float Time) const;
+	void OnRenderTooltip() const { m_pTooltips->OnRender(); }
+	void OnReset() const { m_pTooltips->OnReset(); }
 };
 
 #endif

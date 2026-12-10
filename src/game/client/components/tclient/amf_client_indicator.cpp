@@ -9,6 +9,7 @@
 #include <game/client/ui_rect.h>
 
 static constexpr const char *AMF_INDICATOR_TEXTURE_PATH = "amfclient/amf_cat.png";
+static constexpr const char *AMF_INDICATOR_LUNAR_TEXTURE_PATH = "amfclient/amf_cat_lunar.png";
 static constexpr float AMF_INDICATOR_ASPECT = 327.0f / 287.0f;
 static constexpr float AMF_INDICATOR_U1 = 378.0f / 1024.0f;
 static constexpr float AMF_INDICATOR_V1 = 619.0f / 1536.0f;
@@ -22,24 +23,49 @@ CAmfClientIndicator::CAmfClientIndicator()
 
 void CAmfClientIndicator::OnInit()
 {
+	AmfClientIndicatorPolicy::MigrateLegacyHideSelf(g_Config.m_AmfClientIndicatorPosition, g_Config.m_AmfClientIndicatorHideSelf);
+
 	CImageInfo Image;
 	if(!Graphics()->LoadPng(Image, AMF_INDICATOR_TEXTURE_PATH, IStorage::TYPE_ALL))
 	{
-		log_error("amf_client", "Failed to load AMF Client indicator texture '%s'; the indicator will be disabled.", AMF_INDICATOR_TEXTURE_PATH);
-		return;
+		log_error("amf_client", "Failed to load AMF Client indicator texture '%s'.", AMF_INDICATOR_TEXTURE_PATH);
 	}
-
-	m_Texture = Graphics()->LoadTextureRawMove(Image, 0, AMF_INDICATOR_TEXTURE_PATH);
-	if(!m_Texture.IsValid())
-		log_error("amf_client", "Failed to create AMF Client indicator texture '%s'; the indicator will be disabled.", AMF_INDICATOR_TEXTURE_PATH);
-	else if(g_Config.m_AmfPresenceDebug)
+	else
+		m_ClassicTexture = Graphics()->LoadTextureRawMove(Image, 0, AMF_INDICATOR_TEXTURE_PATH);
+	if(m_ClassicTexture.IsValid() && g_Config.m_AmfPresenceDebug)
 		log_info("amf_presence", "AMF indicator PNG loaded path='%s'", AMF_INDICATOR_TEXTURE_PATH);
+
+	CImageInfo LunarImage;
+	if(!Graphics()->LoadPng(LunarImage, AMF_INDICATOR_LUNAR_TEXTURE_PATH, IStorage::TYPE_ALL))
+		log_warn("amf_client", "Failed to load optional AMF Client indicator texture '%s'; Classic will be used.", AMF_INDICATOR_LUNAR_TEXTURE_PATH);
+	else
+	{
+		if(LunarImage.m_Height > 0)
+			m_LunarAspect = static_cast<float>(LunarImage.m_Width) / static_cast<float>(LunarImage.m_Height);
+		m_LunarTexture = Graphics()->LoadTextureRawMove(LunarImage, 0, AMF_INDICATOR_LUNAR_TEXTURE_PATH);
+		if(!m_LunarTexture.IsValid())
+			log_warn("amf_client", "Failed to create optional AMF Client indicator texture '%s'; Classic will be used.", AMF_INDICATOR_LUNAR_TEXTURE_PATH);
+		else if(g_Config.m_AmfPresenceDebug)
+			log_info("amf_presence", "AMF indicator PNG loaded path='%s'", AMF_INDICATOR_LUNAR_TEXTURE_PATH);
+	}
 }
 
 void CAmfClientIndicator::OnShutdown()
 {
-	if(m_Texture.IsValid())
-		Graphics()->UnloadTexture(&m_Texture);
+	if(m_ClassicTexture.IsValid())
+		Graphics()->UnloadTexture(&m_ClassicTexture);
+	if(m_LunarTexture.IsValid())
+		Graphics()->UnloadTexture(&m_LunarTexture);
+}
+
+bool CAmfClientIndicator::UseLunarTexture() const
+{
+	return AmfClientIndicatorPolicy::UsesLunarTexture(g_Config.m_AmfClientIndicatorCatStyle, m_LunarTexture.IsValid());
+}
+
+IGraphics::CTextureHandle CAmfClientIndicator::Texture() const
+{
+	return UseLunarTexture() ? m_LunarTexture : m_ClassicTexture;
 }
 
 void CAmfClientIndicator::OnReset()
@@ -82,7 +108,7 @@ bool CAmfClientIndicator::GetPlayerVersionLabel(int ClientId, char *pVersion, in
 
 bool CAmfClientIndicator::CanRender(int ClientId) const
 {
-	if(!g_Config.m_AmfClientIndicator || !m_Texture.IsValid() || !IsPlayerAmf(ClientId))
+	if(!g_Config.m_AmfClientIndicator || !Texture().IsValid() || !IsPlayerAmf(ClientId))
 		return false;
 
 	return true;
@@ -93,22 +119,18 @@ bool CAmfClientIndicator::CanRenderInWorld(int ClientId) const
 	if(!CanRender(ClientId))
 		return false;
 
-	// Position mode 2 is a local display preference, not a Presence opt-out.
-	// Apply it only to the local Tee's in-world nameplate. Keep the canonical
-	// AMF result visible to TAB, spectator/player lists and server-browser UI.
-	if(g_Config.m_AmfClientIndicatorPosition == 2)
-	{
-		for(const int LocalId : GameClient()->m_aLocalIds)
-		{
-			if(ClientId == LocalId)
-				return false;
-		}
-	}
+	// Both settings are local presentation preferences. Match own Tee and Dummy
+	// by their stable client IDs, independent of which connection is controlled.
+	const int MainClientId = GameClient()->m_aLocalIds[IClient::CONN_MAIN];
+	const int DummyClientId = Client()->DummyConnected() ? GameClient()->m_aLocalIds[IClient::CONN_DUMMY] : -1;
+	const bool IsLocalClient = AmfClientIndicatorPolicy::IsLocalClientId(ClientId, MainClientId, DummyClientId);
+	if(!AmfClientIndicatorPolicy::ShouldShowForRole(true, IsLocalClient, g_Config.m_AmfClientIndicatorHideSelf, g_Config.m_AmfClientIndicatorHideOthers))
+		return false;
 
 	if(g_Config.m_AmfPresenceDebug && IsPlayerAmf(ClientId) && !m_aDebugRenderedWorld[ClientId])
 	{
 		m_aDebugRenderedWorld[ClientId] = true;
-		log_info("amf_presence", "AMF world indicator renderer accepted client_id=%d texture_loaded=%d", ClientId, m_Texture.IsValid());
+		log_info("amf_presence", "AMF world indicator renderer accepted client_id=%d texture_loaded=%d", ClientId, Texture().IsValid());
 	}
 	return true;
 }
@@ -144,25 +166,29 @@ bool CAmfClientIndicator::LayoutName(const CUIRect &Available, int ClientId, flo
 
 void CAmfClientIndicator::RenderIcon(const CUIRect &Rect, float Alpha) const
 {
-	if(!m_Texture.IsValid())
+	const bool Lunar = UseLunarTexture();
+	const IGraphics::CTextureHandle &SelectedTexture = Lunar ? m_LunarTexture : m_ClassicTexture;
+	if(!SelectedTexture.IsValid())
 		return;
 
-	Graphics()->TextureSet(m_Texture);
+	Graphics()->TextureSet(SelectedTexture);
 	Graphics()->QuadsBegin();
 	Graphics()->SetColor(1.0f, 1.0f, 1.0f, Alpha);
-	Graphics()->QuadsSetSubset(AMF_INDICATOR_U1, AMF_INDICATOR_V1, AMF_INDICATOR_U2, AMF_INDICATOR_V2);
-	float Width = Rect.h * AMF_INDICATOR_ASPECT;
-	float Height = Rect.h;
-	if(Width > Rect.w)
-	{
-		Width = Rect.w;
-		Height = Width / AMF_INDICATOR_ASPECT;
-	}
+	if(Lunar)
+		Graphics()->QuadsSetSubset(0.0f, 0.0f, 1.0f, 1.0f);
+	else
+		Graphics()->QuadsSetSubset(AMF_INDICATOR_U1, AMF_INDICATOR_V1, AMF_INDICATOR_U2, AMF_INDICATOR_V2);
+	// Keep the shared layout box and center, but fit each image at its native
+	// aspect ratio so Lunar is never stretched to match Classic's sprite crop.
+	const float Aspect = Lunar ? m_LunarAspect : AMF_INDICATOR_ASPECT;
+	AmfClientIndicatorPolicy::SIconRect IconRect = AmfClientIndicatorPolicy::FitTextureAspect(Rect.x, Rect.y, Rect.w, Rect.h, Aspect);
+	if(Lunar)
+		IconRect = AmfClientIndicatorPolicy::ScaleAroundCenter(IconRect, AmfClientIndicatorPolicy::LUNAR_VISIBLE_AREA_SCALE);
 	const IGraphics::CQuadItem Quad(
-		Rect.x + (Rect.w - Width) / 2.0f,
-		Rect.y + (Rect.h - Height) / 2.0f,
-		Width,
-		Height);
+		IconRect.m_X,
+		IconRect.m_Y,
+		IconRect.m_Width,
+		IconRect.m_Height);
 	Graphics()->QuadsDrawTL(&Quad, 1);
 	Graphics()->QuadsEnd();
 	Graphics()->SetColor(1.0f, 1.0f, 1.0f, 1.0f);

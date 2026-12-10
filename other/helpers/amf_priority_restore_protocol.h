@@ -32,6 +32,11 @@ constexpr bool ShouldApplyPriority(std::uint32_t CurrentPriority, std::uint32_t 
 	return CurrentPriority != RequestedPriority;
 }
 
+constexpr bool NeedsPriorityVerification(bool CurrentPriorityKnown, bool PriorityChangedSuccessfully)
+{
+	return !CurrentPriorityKnown || PriorityChangedSuccessfully;
+}
+
 constexpr bool ShouldRestorePriority(bool ChangedByAmf, std::uint32_t CurrentPriority, std::uint32_t AppliedPriority)
 {
 	return ChangedByAmf && CurrentPriority == AppliedPriority;

@@ -31,8 +31,11 @@ inline std::array<vec2, 4> TransformQuad(const std::array<vec2, 4> &Points, vec2
 			Point = vec2(Relative.x * Cos - Relative.y * Sin, Relative.x * Sin + Relative.y * Cos) + Pivot;
 		}
 	}
-	for(vec2 &Point : Result)
-		Point += Offset;
+	if(Offset.x != 0.0f || Offset.y != 0.0f)
+	{
+		for(vec2 &Point : Result)
+			Point += Offset;
+	}
 	return Result;
 }
 

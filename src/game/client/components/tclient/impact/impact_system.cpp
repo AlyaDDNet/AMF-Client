@@ -4,6 +4,7 @@
  * Licensed under licenses/AMF-Impact-LICENSE.txt.
  */
 #include "impact_system.h"
+#include "impact_collision.h"
 #include "impact_context_policy.h"
 
 #include <base/log.h>
@@ -20,10 +21,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdarg>
 #include <cstdlib>
 #include <limits>
+#include <mutex>
 #include <string>
 #include <utility>
 
@@ -38,6 +41,31 @@
 
 namespace AmfImpact
 {
+	class CImpactKillProfileScope
+	{
+		const char *m_pStep;
+		uint64_t m_RunId;
+		bool m_Active;
+		std::chrono::nanoseconds m_Start;
+
+	public:
+		CImpactKillProfileScope(const char *pStep, uint64_t RunId, bool Active = true) :
+			m_pStep(pStep),
+			m_RunId(RunId),
+			m_Active(Active && std::getenv("AMF_KILL_PROFILE") != nullptr),
+			m_Start(m_Active ? time_get_nanoseconds() : std::chrono::nanoseconds{})
+		{
+		}
+
+		~CImpactKillProfileScope()
+		{
+			if(m_Active)
+				log_info("amf-impact-profile", "scope=%s run_id=%llu duration_ms=%.3f", m_pStep,
+					static_cast<unsigned long long>(m_RunId),
+					std::chrono::duration<double, std::milli>(time_get_nanoseconds() - m_Start).count());
+		}
+	};
+
 	class CActivePersistenceQueue
 	{
 		struct SOperation
@@ -64,8 +92,12 @@ namespace AmfImpact
 					const int64_t Started = time_get();
 					if(Operation.m_Remove)
 						CPersistence::RemoveActive(m_pStorage);
-					else if(!CPersistence::SaveActive(m_pStorage, Operation.m_Snapshot, Operation.m_NextRunId, Operation.m_NextEventId))
-						log_warn("amf-impact", "failed to persist active checkpoint run %llu", static_cast<unsigned long long>(Operation.m_Snapshot.m_RunId));
+					else
+					{
+						const char *pFailureStage = nullptr;
+						if(!CPersistence::SaveActive(m_pStorage, Operation.m_Snapshot, Operation.m_NextRunId, Operation.m_NextEventId, &pFailureStage))
+							log_warn("amf-impact", "failed to persist active checkpoint run %llu at stage=%s", static_cast<unsigned long long>(Operation.m_Snapshot.m_RunId), pFailureStage != nullptr ? pFailureStage : "unknown");
+					}
 #if defined(CONF_DEBUG)
 					const int64_t Duration = time_get() - Started;
 					if(Duration >= time_freq() / 20)
@@ -118,6 +150,161 @@ namespace AmfImpact
 			SOperation Operation;
 			Operation.m_Remove = true;
 			Enqueue(std::move(Operation));
+		}
+	};
+
+	class CHistoryPersistenceQueue
+	{
+	public:
+		enum class EOperation
+		{
+			APPEND,
+			DELETE,
+		};
+		struct SOperation
+		{
+			EOperation m_Type = EOperation::APPEND;
+			uint64_t m_RunId = 0;
+			SRunSnapshot m_Snapshot;
+		};
+		struct SCompletion
+		{
+			EOperation m_Type = EOperation::APPEND;
+			uint64_t m_RunId = 0;
+			bool m_Succeeded = false;
+			std::vector<SRunHistoryIndexEntry> m_vEntries;
+		};
+
+	private:
+		struct SState
+		{
+			CFifoAsyncOperationQueue<SOperation> m_Operations;
+			std::mutex m_CompletionMutex;
+			std::deque<SCompletion> m_vCompletions;
+
+			void Publish(SCompletion Completion)
+			{
+				std::lock_guard<std::mutex> Lock(m_CompletionMutex);
+				m_vCompletions.push_back(std::move(Completion));
+			}
+			bool TryTakeCompletion(SCompletion *pCompletion)
+			{
+				std::lock_guard<std::mutex> Lock(m_CompletionMutex);
+				if(m_vCompletions.empty())
+					return false;
+				*pCompletion = std::move(m_vCompletions.front());
+				m_vCompletions.pop_front();
+				return true;
+			}
+		};
+		class CDrainJob final : public IJob
+		{
+			std::shared_ptr<SState> m_pState;
+			IStorage *m_pStorage;
+
+		protected:
+			void Run() override
+			{
+				SOperation Operation;
+				while(m_pState->m_Operations.TakeNext(&Operation))
+				{
+					const bool Profile = std::getenv("AMF_KILL_PROFILE") != nullptr;
+					const auto Started = Profile ? time_get_nanoseconds() : std::chrono::nanoseconds{};
+					SCompletion Completion;
+					Completion.m_Type = Operation.m_Type;
+					Completion.m_RunId = Operation.m_RunId;
+					if(Operation.m_Type == EOperation::APPEND)
+					{
+						Completion.m_Succeeded = CPersistence::AppendHistoryRunAtomic(m_pStorage, Operation.m_Snapshot, &Completion.m_vEntries);
+						if(Completion.m_Succeeded && !CPersistence::RemovePendingHistoryRun(m_pStorage, Operation.m_RunId))
+							log_warn("amf-impact", "saved finalized run %llu but could not remove its recovery outbox file",
+								static_cast<unsigned long long>(Operation.m_RunId));
+					}
+					else
+					{
+						Completion.m_Succeeded = CPersistence::LoadOrBuildHistoryIndex(m_pStorage, &Completion.m_vEntries);
+						if(Completion.m_Succeeded)
+						{
+							const bool Exists = std::any_of(Completion.m_vEntries.begin(), Completion.m_vEntries.end(), [&Operation](const SRunHistoryIndexEntry &Entry) {
+								return Entry.m_Summary.m_RunId == Operation.m_RunId;
+							});
+							if(Exists)
+								Completion.m_Succeeded = CPersistence::DeleteHistoryRunAtomic(m_pStorage, Operation.m_RunId, &Completion.m_vEntries);
+						}
+						if(Completion.m_Succeeded &&
+							(!CPersistence::RemovePendingHistoryRun(m_pStorage, Operation.m_RunId) ||
+								!CPersistence::RemovePendingHistoryDelete(m_pStorage, Operation.m_RunId)))
+							log_warn("amf-impact", "completed history deletion %llu but could not remove all recovery outbox files",
+								static_cast<unsigned long long>(Operation.m_RunId));
+					}
+					if(!Completion.m_Succeeded)
+						log_warn("amf-impact", "background history %s failed for run %llu; its recovery outbox was retained",
+							Operation.m_Type == EOperation::APPEND ? "append" : "delete", static_cast<unsigned long long>(Operation.m_RunId));
+					if(Profile)
+					{
+						uint64_t SourceBytes = 0;
+						IOHANDLE Source = m_pStorage->OpenFile("amf_impact/history.json", IOFLAG_READ, IStorage::TYPE_SAVE);
+						if(Source)
+						{
+							const int64_t Length = io_length(Source);
+						if(Length > 0)
+							SourceBytes = static_cast<uint64_t>(Length);
+						io_close(Source);
+						}
+						log_info("amf-impact-profile", "scope=history-worker operation=%s run_id=%llu success=%d source_bytes=%llu duration_ms=%.3f",
+							Operation.m_Type == EOperation::APPEND ? "append" : "delete", static_cast<unsigned long long>(Operation.m_RunId),
+							Completion.m_Succeeded ? 1 : 0, static_cast<unsigned long long>(SourceBytes),
+							std::chrono::duration<double, std::milli>(time_get_nanoseconds() - Started).count());
+					}
+					m_pState->Publish(std::move(Completion));
+				}
+			}
+
+		public:
+			CDrainJob(std::shared_ptr<SState> pState, IStorage *pStorage) :
+				m_pState(std::move(pState)),
+				m_pStorage(pStorage)
+			{
+			}
+		};
+
+		IEngine *m_pEngine;
+		IStorage *m_pStorage;
+		std::shared_ptr<SState> m_pState = std::make_shared<SState>();
+
+		void Enqueue(SOperation Operation)
+		{
+			if(m_pState->m_Operations.Enqueue(std::move(Operation)))
+				m_pEngine->AddJob(std::make_shared<CDrainJob>(m_pState, m_pStorage));
+		}
+
+	public:
+		CHistoryPersistenceQueue(IEngine *pEngine, IStorage *pStorage) :
+			m_pEngine(pEngine),
+			m_pStorage(pStorage)
+		{
+		}
+
+		void Append(SRunSnapshot SnapshotData)
+		{
+			SOperation Operation;
+			Operation.m_Type = EOperation::APPEND;
+			Operation.m_RunId = SnapshotData.m_RunId;
+			Operation.m_Snapshot = std::move(SnapshotData);
+			Enqueue(std::move(Operation));
+		}
+
+		void Delete(uint64_t RunId)
+		{
+			SOperation Operation;
+			Operation.m_Type = EOperation::DELETE;
+			Operation.m_RunId = RunId;
+			Enqueue(std::move(Operation));
+		}
+
+		bool TryTakeCompletion(SCompletion *pCompletion)
+		{
+			return m_pState->TryTakeCompletion(pCompletion);
 		}
 	};
 
@@ -499,33 +686,9 @@ namespace AmfImpact
 		return "ACTIVE";
 	}
 
-	static bool IsSafeImpactTile(int Tile)
-	{
-		return Tile != TILE_DEATH && Tile != TILE_FREEZE && Tile != TILE_DFREEZE && Tile != TILE_LFREEZE;
-	}
-
 	static bool IsSafeImpactPosition(const CGameClient *pGameClient, const vec2 &Pos)
 	{
-		const float HalfSize = CCharacterCore::PhysicalSize() * 0.5f;
-		const CCollision *pCollision = pGameClient->Collision();
-		if(pCollision->TestBox(Pos, CCharacterCore::PhysicalSizeVec2()))
-			return false;
-
-		const vec2 aSamplePoints[] = {
-			Pos,
-			Pos + vec2(-HalfSize, -HalfSize),
-			Pos + vec2(HalfSize, -HalfSize),
-			Pos + vec2(-HalfSize, HalfSize),
-			Pos + vec2(HalfSize, HalfSize),
-		};
-		for(const vec2 &SamplePos : aSamplePoints)
-		{
-			const int X = round_to_int(SamplePos.x);
-			const int Y = round_to_int(SamplePos.y);
-			if(!IsSafeImpactTile(pCollision->GetTile(X, Y)) || !IsSafeImpactTile(pCollision->GetFrontTile(X, Y)))
-				return false;
-		}
-		return pCollision->IsOnGround(Pos, CCharacterCore::PhysicalSize());
+		return pGameClient != nullptr && IsSafeImpactMapPosition(pGameClient->Collision(), Pos);
 	}
 
 	static bool IsDeathImpactPosition(const CGameClient *pGameClient, const vec2 &Pos)
@@ -628,23 +791,7 @@ namespace AmfImpact
 
 	static bool HasImpactTileAtPosition(const CGameClient *pGameClient, const vec2 &Pos, int Tile)
 	{
-		const float HalfSize = CCharacterCore::PhysicalSize() * 0.5f;
-		const CCollision *pCollision = pGameClient->Collision();
-		const vec2 aSamplePoints[] = {
-			Pos,
-			Pos + vec2(-HalfSize, -HalfSize),
-			Pos + vec2(HalfSize, -HalfSize),
-			Pos + vec2(-HalfSize, HalfSize),
-			Pos + vec2(HalfSize, HalfSize),
-		};
-		for(const vec2 &SamplePos : aSamplePoints)
-		{
-			const int X = round_to_int(SamplePos.x);
-			const int Y = round_to_int(SamplePos.y);
-			if(pCollision->GetTile(X, Y) == Tile || pCollision->GetFrontTile(X, Y) == Tile)
-				return true;
-		}
-		return false;
+		return pGameClient != nullptr && HasImpactMapTileAtPosition(pGameClient->Collision(), Pos, Tile);
 	}
 
 	static bool HasImpactCenterTileAtPosition(const CGameClient *pGameClient, const vec2 &Pos, int Tile)
@@ -749,7 +896,8 @@ namespace AmfImpact
 		return CImpactSystem::IsParticipantSlotObserved(
 			pGameClient->m_Snap.m_apPlayerInfos[ClientId] != nullptr,
 			RawCurrent.m_FromRawCurrentSnapshot,
-			RawPrevious.m_FromRawPreviousSnapshot);
+			RawPrevious.m_FromRawPreviousSnapshot,
+			pGameClient->m_aClients[ClientId].m_SpecCharPresent);
 	}
 
 	static bool IsImpactSpectator(const CGameClient *pGameClient, int ClientId)
@@ -966,6 +1114,36 @@ namespace AmfImpact
 		return Client()->GameTick(g_Config.m_ClDummy);
 	}
 
+	const SRunSnapshot *CImpactSystem::HistoryRun(uint64_t RunId)
+	{
+		if(RunId == 0)
+			return nullptr;
+		if(std::find(m_vPendingHistoryDeletes.begin(), m_vPendingHistoryDeletes.end(), RunId) != m_vPendingHistoryDeletes.end())
+			return nullptr;
+		const auto Pending = std::find_if(m_vPendingHistoryRuns.begin(), m_vPendingHistoryRuns.end(), [RunId](const SRunSnapshot &SnapshotData) {
+			return SnapshotData.m_RunId == RunId;
+		});
+		if(Pending != m_vPendingHistoryRuns.end())
+			return &*Pending;
+		if(m_HistoryDetailCacheValid && m_HistoryDetailCacheRunId == RunId)
+			return &m_HistoryDetailCache;
+		const auto IndexedRun = std::find_if(m_vHistoryIndex.begin(), m_vHistoryIndex.end(), [RunId](const SRunHistoryIndexEntry &Entry) {
+			return Entry.m_Summary.m_RunId == RunId;
+		});
+		if(IndexedRun == m_vHistoryIndex.end())
+			return nullptr;
+		SRunSnapshot Loaded;
+		if(!CPersistence::LoadHistoryRun(Storage(), *IndexedRun, &Loaded))
+		{
+			log_warn("amf-impact", "could not load a saved run detail from its history index");
+			return nullptr;
+		}
+		m_HistoryDetailCache = std::move(Loaded);
+		m_HistoryDetailCacheRunId = RunId;
+		m_HistoryDetailCacheValid = true;
+		return &m_HistoryDetailCache;
+	}
+
 	void CImpactSystem::LoadKogMapMetadataCache()
 	{
 		m_vKogMapMetadataCache.clear();
@@ -973,39 +1151,43 @@ namespace AmfImpact
 			return;
 		void *pData = nullptr;
 		unsigned Length = 0;
-		if(!Storage()->ReadFile(KOG_MAP_METADATA_FILE, IStorage::TYPE_SAVE, &pData, &Length) || pData == nullptr)
-			return;
-		json_value *pRoot = JsonParse(static_cast<const json_char *>(pData), Length);
-		if(pRoot != nullptr)
 		{
-			const json_value *pEntries = MapMetadataField(pRoot, "entries");
-			if(pRoot->type == json_object && pEntries != nullptr && pEntries->type == json_array)
+			if(!Storage()->ReadFile(KOG_MAP_METADATA_FILE, IStorage::TYPE_SAVE, &pData, &Length) || pData == nullptr)
+				return;
+		}
+		{
+			json_value *pRoot = JsonParse(static_cast<const json_char *>(pData), Length);
+			if(pRoot != nullptr)
 			{
-				for(int Index = 0; Index < json_array_length(pEntries) && m_vKogMapMetadataCache.size() < MAX_KOG_MAP_METADATA_CACHE_ENTRIES; ++Index)
+				const json_value *pEntries = MapMetadataField(pRoot, "entries");
+				if(pRoot->type == json_object && pEntries != nullptr && pEntries->type == json_array)
 				{
-					const json_value *pEntry = json_array_get(pEntries, Index);
-					std::string Map;
-					std::string Category;
-					if(!ReadMapMetadataString(pEntry, "map", &Map) || !ReadMapMetadataString(pEntry, "category", &Category))
-						continue;
-					int Stars = -1;
-					const json_value *pStars = MapMetadataField(pEntry, "rating");
-					if(pStars != nullptr && pStars->type == json_integer)
-						Stars = json_int_get(pStars);
-					SMapDifficultyMetadata Metadata;
-					Metadata.m_Category = Category;
-					Metadata.m_Stars = Stars;
-					const std::string MapKey = NormalizeKogMapMetadataKey(Map.c_str());
-					if(MapKey.empty() || !IsMapDifficultyMetadataUsable(Metadata) || Metadata.m_Stars < -1 || Metadata.m_Stars > MAX_MAP_DIFFICULTY_STARS)
-						continue;
-					bool Duplicate = false;
-					for(const SKogMapMetadataCacheEntry &Cached : m_vKogMapMetadataCache)
-						Duplicate |= Cached.m_MapKey == MapKey;
-					if(!Duplicate)
-						m_vKogMapMetadataCache.push_back({MapKey, std::move(Metadata)});
+					for(int Index = 0; Index < json_array_length(pEntries) && m_vKogMapMetadataCache.size() < MAX_KOG_MAP_METADATA_CACHE_ENTRIES; ++Index)
+					{
+						const json_value *pEntry = json_array_get(pEntries, Index);
+						std::string Map;
+						std::string Category;
+						if(!ReadMapMetadataString(pEntry, "map", &Map) || !ReadMapMetadataString(pEntry, "category", &Category))
+							continue;
+						int Stars = -1;
+						const json_value *pStars = MapMetadataField(pEntry, "rating");
+						if(pStars != nullptr && pStars->type == json_integer)
+							Stars = json_int_get(pStars);
+						SMapDifficultyMetadata Metadata;
+						Metadata.m_Category = Category;
+						Metadata.m_Stars = Stars;
+						const std::string MapKey = NormalizeKogMapMetadataKey(Map.c_str());
+						if(MapKey.empty() || !IsMapDifficultyMetadataUsable(Metadata) || Metadata.m_Stars < -1 || Metadata.m_Stars > MAX_MAP_DIFFICULTY_STARS)
+							continue;
+						bool Duplicate = false;
+						for(const SKogMapMetadataCacheEntry &Cached : m_vKogMapMetadataCache)
+							Duplicate |= Cached.m_MapKey == MapKey;
+						if(!Duplicate)
+							m_vKogMapMetadataCache.push_back({MapKey, std::move(Metadata)});
+					}
 				}
+				json_value_free(pRoot);
 			}
-			json_value_free(pRoot);
 		}
 		free(pData);
 	}
@@ -1059,9 +1241,7 @@ namespace AmfImpact
 			if(!MergeKogMapMetadata(Entry.m_Metadata, Metadata, &Merged))
 			{
 				if(g_Config.m_Debug)
-					ImpactDebugLog("IMPACT_MAP_METADATA_CACHE_CONFLICT map=\"%s\" cached_category=\"%s\" cached_rating=%d incoming_category=\"%s\" incoming_rating=%d action=%s",
-						MapKey.c_str(), Entry.m_Metadata.m_Category.c_str(), Entry.m_Metadata.m_Stars, Metadata.m_Category.c_str(), Metadata.m_Stars,
-						Authoritative ? "REPLACE_AUTHORITATIVE" : "KEEP_CACHED");
+					;
 				if(!Authoritative)
 					return;
 				Entry.m_Metadata = Metadata;
@@ -1090,10 +1270,6 @@ namespace AmfImpact
 		m_MapInfoNextRequestTick = -1;
 		m_MapInfoRequestExhausted = false;
 		m_MapInfoSessionKey.clear();
-		m_MapMetadataLastDiagnosticKey.clear();
-		m_KogCategoryLastDiagnosticKey.clear();
-		m_KogCategoryContextLastDiagnosticKey.clear();
-		m_KogVoteRatingLastDiagnosticKey.clear();
 	}
 
 	void CImpactSystem::PumpMapInfoRequest()
@@ -1110,19 +1286,19 @@ namespace AmfImpact
 		m_MapInfoCaptureDeadlineTick = -1;
 		if(!Automatic)
 		{
-			ImpactDebugLog("IMPACT_MAPINFO_CAPTURE status=TIMEOUT server_tick=%lld", static_cast<long long>(ServerTick));
+			;
 			return;
 		}
 		if(m_MapInfoRequestAttempts >= MAX_AUTOMATIC_MAPINFO_REQUESTS)
 		{
 			m_MapInfoRequestExhausted = true;
 			m_MapInfoNextRequestTick = -1;
-			ImpactDebugLog("IMPACT_MAPINFO_REQUEST attempt=%d status=TIMEOUT reason=MAX_RETRIES", m_MapInfoRequestAttempts);
+			;
 		}
 		else
 		{
 			m_MapInfoNextRequestTick = ServerTick + std::max(1, Client()->GameTickSpeed()) * MAPINFO_RETRY_DELAY_SECONDS;
-			ImpactDebugLog("IMPACT_MAPINFO_REQUEST attempt=%d status=TIMEOUT next_retry_tick=%lld", m_MapInfoRequestAttempts, static_cast<long long>(m_MapInfoNextRequestTick));
+			;
 		}
 	}
 
@@ -1145,7 +1321,7 @@ namespace AmfImpact
 		}
 		if(m_MapInfoRequestExhausted)
 		{
-			LogMapMetadataResolution("NONE", Context, 0, "MAPINFO_TIMEOUT");
+			;
 			return;
 		}
 		if(!ShouldRequestKogMapInfo(true, CurrentMetadata, m_MapInfoCapturePending, m_MapInfoRequestAttempts, CurrentServerTick, m_MapInfoNextRequestTick))
@@ -1156,7 +1332,7 @@ namespace AmfImpact
 		m_MapInfoCaptureDeadlineTick = CurrentServerTick + std::max(1, Client()->GameTickSpeed()) * MAPINFO_REQUEST_TIMEOUT_SECONDS;
 		m_MapInfoNextRequestTick = -1;
 		GameClient()->m_Chat.SendChat(0, "/mapinfo", 0);
-		ImpactDebugLog("IMPACT_MAPINFO_REQUEST server_tick=%lld attempt=%d connection=0", static_cast<long long>(CurrentServerTick), m_MapInfoRequestAttempts);
+		;
 	}
 
 	bool CImpactSystem::IsCurrentServerContext() const
@@ -1187,10 +1363,8 @@ namespace AmfImpact
 			m_ServerContext.m_MapStars = Metadata.m_Stars;
 		if(g_Config.m_Debug && (PreviousCategory != m_ServerContext.m_MapDifficulty || PreviousRating != m_ServerContext.m_MapStars))
 		{
-			LogKogCategoryResolve(m_ServerContext, m_ServerContext.m_Map.c_str(), PreviousCategory.c_str(), "RUNTIME", Metadata.m_Category.c_str(), pSource != nullptr ? pSource : "UNKNOWN", "ACCEPTED", "LATE_PROVIDER_UPDATE");
-			ImpactDebugLog("KOG_DIFFICULTY_RUNTIME event=LATE_PROVIDER server_key=\"%s\" map=\"%s\" previous_difficulty=\"%s\" candidate_difficulty=\"%s\" new_difficulty=\"%s\" rating=%d source=%s status=ACCEPTED reason=LATE_PROVIDER_UPDATE",
-				m_ServerContext.m_ServerKey.c_str(), m_ServerContext.m_Map.c_str(), PreviousCategory.c_str(), Metadata.m_Category.c_str(), m_ServerContext.m_MapDifficulty.c_str(), m_ServerContext.m_MapStars,
-				pSource != nullptr ? pSource : "UNKNOWN");
+			;
+			;
 		}
 		std::string PreviousRunCategory;
 		const bool RunIdentityMatches = m_HasCurrentRun && m_CurrentRun.Context().m_ServerKey == m_ServerContext.m_ServerKey && m_CurrentRun.Context().m_Map == m_ServerContext.m_Map;
@@ -1202,12 +1376,8 @@ namespace AmfImpact
 		}
 		if(RunMetadataChanged && g_Config.m_Debug)
 		{
-			ImpactDebugLog("KOG_CATEGORY_ACTIVE_RUN map=\"%s\" category=\"%s\" rating=%d source=%s reason=LATE_PROVIDER_UPDATE",
-				m_ServerContext.m_Map.c_str(), m_CurrentRun.Context().m_MapDifficulty.c_str(), m_CurrentRun.Context().m_MapStars,
-				pSource != nullptr ? pSource : "UNKNOWN");
-			ImpactDebugLog("KOG_DIFFICULTY_ACTIVE_RUN event=LATE_PROVIDER run_id=%llu server_key=\"%s\" map=\"%s\" previous_difficulty=\"%s\" candidate_difficulty=\"%s\" new_difficulty=\"%s\" rating=%d source=%s status=ACCEPTED reason=LATE_PROVIDER_UPDATE",
-				static_cast<unsigned long long>(m_CurrentRun.RunId()), m_ServerContext.m_ServerKey.c_str(), m_ServerContext.m_Map.c_str(), PreviousRunCategory.c_str(), Metadata.m_Category.c_str(),
-				m_CurrentRun.Context().m_MapDifficulty.c_str(), m_CurrentRun.Context().m_MapStars, pSource != nullptr ? pSource : "UNKNOWN");
+			;
+			;
 		}
 		RefreshImpactEligibility();
 	}
@@ -1221,8 +1391,7 @@ namespace AmfImpact
 
 		const SKogVoteRatingLookup Lookup = LookupKogVoteListRating(GameClient()->m_Voting, m_ServerContext.m_Map.c_str());
 		const char *pLookupStatus = Lookup.m_Accepted ? "ACCEPTED" : (Lookup.m_ExactNameMatches > 0 ? "REJECTED" : "NOT_FOUND");
-		LogKogVoteRatingLookup(m_ServerContext.m_Map.c_str(), Lookup.m_OptionsTotal, Lookup.m_ExactNameMatches, pLookupStatus,
-			Lookup.m_Reason.c_str(), Lookup.m_RawOption.c_str(), Lookup.m_Accepted ? Lookup.m_Rating : -1);
+		;
 		if(!Lookup.m_Accepted)
 			return;
 		const int Rating = Lookup.m_Rating;
@@ -1230,8 +1399,7 @@ namespace AmfImpact
 		if(const SMapDifficultyMetadata *pCached = FindKogMapMetadata(m_ServerContext.m_Map.c_str()); pCached != nullptr && pCached->m_Stars >= 0)
 		{
 			if(pCached->m_Stars != Rating && g_Config.m_Debug)
-				ImpactDebugLog("KOG_METADATA_CONFLICT map=\"%s\" strong_source=CACHE strong_rating=%d vote_rating=%d action=KEEP_STRONG_SOURCE",
-					m_ServerContext.m_Map.c_str(), pCached->m_Stars, Rating);
+				;
 			return;
 		}
 
@@ -1243,12 +1411,6 @@ namespace AmfImpact
 		m_ServerContext.m_MapStars = Rating;
 		if(m_HasCurrentRun && m_CurrentRun.Context().m_ServerKey == m_ServerContext.m_ServerKey && m_CurrentRun.Context().m_Map == m_ServerContext.m_Map)
 			m_CurrentRun.UpdateMapDifficultyMetadata(Metadata);
-
-		SRunContext Context = m_ServerContext;
-		LogMapMetadataResolution("KOG_VOTE_LIST", Context, 0);
-		if(g_Config.m_Debug)
-			ImpactDebugLog("KOG_VOTE_METADATA_MATCH map=\"%s\" raw_option=\"%s\" rating=%d status=ACCEPTED",
-				m_ServerContext.m_Map.c_str(), Lookup.m_RawOption.c_str(), Rating);
 
 		// A complete vote-list result makes an automatic /mapinfo request
 		// unnecessary. A later authoritative /mapinfo response may still replace
@@ -1295,87 +1457,14 @@ namespace AmfImpact
 			DiscardActiveAnalysis();
 	}
 
-	void CImpactSystem::LogMapMetadataResolution(const char *pSource, const SRunContext &Context, int Attempt, const char *pReason)
-	{
-		if(!g_Config.m_Debug || pSource == nullptr)
-			return;
-		const std::string DiagnosticKey = std::string(pSource) + "|" + Context.m_Map + "|" + Context.m_MapDifficulty + "|" + std::to_string(Context.m_MapStars) + "|" + (pReason != nullptr ? pReason : "") + "|" + std::to_string(Attempt);
-		if(m_MapMetadataLastDiagnosticKey == DiagnosticKey)
-			return;
-		m_MapMetadataLastDiagnosticKey = DiagnosticKey;
-		const char *pProvider = IsKogCommunity(Context.m_CommunityId.c_str()) ? "KOG" : (Context.m_CommunityId.empty() ? "UNKNOWN" : Context.m_CommunityId.c_str());
-		ImpactDebugLog("IMPACT_MAP_METADATA provider=%s map=\"%s\" server=\"%s\" source=%s category=\"%s\" rating=%d status=%s attempt=%d reason=\"%s\"",
-			pProvider, Context.m_Map.c_str(), Context.m_ServerName.c_str(), pSource, Context.m_MapDifficulty.c_str(), Context.m_MapStars,
-			Context.m_MapDifficulty.empty() ? "UNKNOWN" : "RESOLVED", Attempt, pReason != nullptr ? pReason : "NONE");
-	}
 
-	void CImpactSystem::LogKogCategoryResolve(const SRunContext &Context, const char *pCandidateMap, const char *pExistingCategory, const char *pExistingSource,
-		const char *pCandidateCategory, const char *pCandidateSource, const char *pStatus, const char *pReason)
-	{
-		if(!g_Config.m_Debug || pCandidateMap == nullptr || pExistingCategory == nullptr || pExistingSource == nullptr ||
-			pCandidateCategory == nullptr || pCandidateSource == nullptr || pStatus == nullptr || pReason == nullptr)
-			return;
-		const std::string DiagnosticKey = Context.m_ServerKey + "|" + Context.m_Map + "|" + pCandidateMap + "|" + pExistingCategory + "|" + pExistingSource + "|" +
-			pCandidateCategory + "|" + pCandidateSource + "|" + pStatus + "|" + pReason;
-		if(m_KogCategoryLastDiagnosticKey == DiagnosticKey)
-			return;
-		m_KogCategoryLastDiagnosticKey = DiagnosticKey;
-		ImpactDebugLog("KOG_CATEGORY_RESOLVE server_key=\"%s\" current_map=\"%s\" candidate_map=\"%s\" existing_category=\"%s\" existing_source=%s candidate_category=\"%s\" candidate_source=%s status=%s reason=%s",
-			Context.m_ServerKey.c_str(), Context.m_Map.c_str(), pCandidateMap, pExistingCategory, pExistingSource, pCandidateCategory, pCandidateSource, pStatus, pReason);
-	}
 
-	void CImpactSystem::LogKogVoteRatingLookup(const char *pMapName, int OptionsTotal, int ExactNameMatches, const char *pStatus, const char *pReason, const char *pRawOption, int Rating)
-	{
-		if(!g_Config.m_Debug || pMapName == nullptr || pStatus == nullptr || pReason == nullptr)
-			return;
-		const std::string DiagnosticKey = m_MapInfoSessionKey + "|" + pMapName + "|" + std::to_string(OptionsTotal) + "|" +
-			std::to_string(ExactNameMatches) + "|" + pStatus + "|" + pReason + "|" + (pRawOption != nullptr ? pRawOption : "");
-		if(m_KogVoteRatingLastDiagnosticKey == DiagnosticKey)
-			return;
-		m_KogVoteRatingLastDiagnosticKey = DiagnosticKey;
-		ImpactDebugLog("KOG_VOTE_RATING_LOOKUP map=\"%s\" options_total=%d exact_name_matches=%d status=%s reason=%s",
-			pMapName, OptionsTotal, ExactNameMatches, pStatus, pReason);
-		if(ExactNameMatches > 0)
-			ImpactDebugLog("KOG_VOTE_RATING_OPTION map=\"%s\" raw=\"%s\" parse_status=%s reason=%s rating=%d",
-				pMapName, pRawOption != nullptr ? pRawOption : "", pStatus, pReason, Rating);
-	}
 
-	void CImpactSystem::LogDifficultyResult(const char *pEvent, const SRunSnapshot &SnapshotData, const char *pSource, const char *pStatus, const char *pReason)
-	{
-		if(!g_Config.m_Debug || pEvent == nullptr || pSource == nullptr || pStatus == nullptr || pReason == nullptr)
-			return;
-		const std::string DiagnosticKey = std::string(pEvent) + "|" + std::to_string(SnapshotData.m_RunId) + "|" + SnapshotData.m_Context.m_ServerKey + "|" +
-			SnapshotData.m_Context.m_Map + "|" + SnapshotData.m_Context.m_MapDifficulty + "|" + std::to_string(SnapshotData.m_Context.m_MapStars) + "|" + pSource + "|" + pStatus + "|" + pReason;
-		if(m_KogDifficultyResultLastDiagnosticKey == DiagnosticKey)
-			return;
-		m_KogDifficultyResultLastDiagnosticKey = DiagnosticKey;
-		ImpactDebugLog("KOG_DIFFICULTY_RESULT event=%s run_id=%llu server_key=\"%s\" map=\"%s\" previous_difficulty=\"\" new_difficulty=\"%s\" rating=%d source=%s status=%s reason=%s result=%s",
-			pEvent, static_cast<unsigned long long>(SnapshotData.m_RunId), SnapshotData.m_Context.m_ServerKey.c_str(), SnapshotData.m_Context.m_Map.c_str(),
-			SnapshotData.m_Context.m_MapDifficulty.c_str(), SnapshotData.m_Context.m_MapStars, pSource, pStatus, pReason, RunResultName(SnapshotData.m_Result));
-	}
 
-	void CImpactSystem::LogDifficultyUiSource(const char *pSource, uint64_t RunId, const SRunContext &Context, const char *pReason)
-	{
-		if(!g_Config.m_Debug || pSource == nullptr || pReason == nullptr)
-			return;
-		const std::string DiagnosticKey = std::string(pSource) + "|" + std::to_string(RunId) + "|" + Context.m_ServerKey + "|" + Context.m_Map + "|" +
-			Context.m_MapDifficulty + "|" + std::to_string(Context.m_MapStars) + "|" + pReason;
-		if(m_KogDifficultyUiLastDiagnosticKey == DiagnosticKey)
-			return;
-		m_KogDifficultyUiLastDiagnosticKey = DiagnosticKey;
-		const std::string Display = MapDifficultyDisplayName(Context);
-		ImpactDebugLog("KOG_DIFFICULTY_UI_SOURCE source=%s run_id=%llu server_key=\"%s\" map=\"%s\" previous_difficulty=\"\" candidate_difficulty=\"%s\" displayed_difficulty=\"%s\" rating=%d status=READ reason=%s",
-			pSource, static_cast<unsigned long long>(RunId), Context.m_ServerKey.c_str(), Context.m_Map.c_str(), Context.m_MapDifficulty.c_str(),
-			Display.c_str(), Context.m_MapStars, pReason);
-	}
 
 	void CImpactSystem::OnConsoleInit()
 	{
 		Console()->Register("amf_impact_delete_run", "i[run-id]", CFGFLAG_CLIENT, ConDeleteRun, this, "Delete an AMF Impact history run");
-#if defined(CONF_DEBUG)
-		Console()->Register("amf_impact_capture_mapinfo", "", CFGFLAG_CLIENT, ConCaptureMapInfo, this,
-			"Request one server /mapinfo response and capture it in the Impact debug log");
-#endif
 	}
 
 	void CImpactSystem::ConDeleteRun(IConsole::IResult *pResult, void *pUserData)
@@ -1386,523 +1475,12 @@ namespace AmfImpact
 	}
 
 #if defined(CONF_DEBUG)
-	void CImpactSystem::ConCaptureMapInfo(IConsole::IResult *pResult, void *pUserData)
-	{
-		(void)pResult;
-		CImpactSystem *pThis = static_cast<CImpactSystem *>(pUserData);
-		if(pThis == nullptr)
-			return;
-		if(!g_Config.m_Debug)
-		{
-			log_warn("amf-impact", "amf_impact_capture_mapinfo requires debug=1");
-			return;
-		}
-		if(pThis->Client()->State() != IClient::STATE_ONLINE && pThis->Client()->State() != IClient::STATE_DEMOPLAYBACK)
-		{
-			log_warn("amf-impact", "amf_impact_capture_mapinfo requires an active connection");
-			return;
-		}
-
-		// The command is deliberately explicit and one-shot. It uses the normal
-		// client command path, while the server executes /mapinfo privately for
-		// this client. Manual capture never consumes the bounded automatic retry
-		// budget.
-		pThis->m_MapInfoCapturePending = true;
-		pThis->m_MapInfoRequestAutomatic = false;
-		pThis->m_MapInfoCaptureDeadlineTick = pThis->Client()->GameTick(0) + std::max(1, pThis->Client()->GameTickSpeed()) * 10;
-		pThis->GameClient()->m_Chat.SendChat(0, "/mapinfo", 0);
-		pThis->ImpactDebugLog("IMPACT_MAPINFO_REQUEST server_tick=%lld connection=0", static_cast<long long>(pThis->Client()->GameTick(0)));
-	}
 #endif
 
-	void CImpactSystem::ImpactDebugLog(const char *pFmt, ...)
-	{
-		if(!g_Config.m_Debug || pFmt == nullptr)
-			return;
-		if(m_hImpactDebugLog == nullptr)
-		{
-			// The file is intentionally relative to the client working directory.
-			// Launching build\\Release\\DDNet.exe from that directory creates the
-			// requested build\\Release\\amf_impact_debug.log file.
-			m_hImpactDebugLog = io_open("amf_impact_debug.log", IOFLAG_APPEND);
-			if(m_hImpactDebugLog == nullptr)
-			{
-				if(!m_ImpactDebugLogOpenFailed)
-				{
-					log_warn("amf-impact", "failed to open amf_impact_debug.log");
-					m_ImpactDebugLogOpenFailed = true;
-				}
-				return;
-			}
-			m_ImpactDebugLogOpenFailed = false;
-		}
-		if(!m_ImpactDebugSessionStarted)
-		{
-			char aSession[128];
-			str_format(aSession, sizeof(aSession), "IMPACT_DEBUG_SESSION_START timestamp=%lld", static_cast<long long>(time_timestamp()));
-			WriteImpactDebugLine(aSession);
-			m_ImpactDebugSessionStarted = true;
-		}
-		if(!m_ImpactDebugEnabled)
-		{
-			char aEnabled[128];
-			str_format(aEnabled, sizeof(aEnabled), "IMPACT_DEBUG_ENABLED timestamp=%lld", static_cast<long long>(time_timestamp()));
-			WriteImpactDebugLine(aEnabled);
-			m_ImpactDebugEnabled = true;
-		}
 
-		char aMessage[4096];
-		va_list Args;
-		va_start(Args, pFmt);
-		str_format_v(aMessage, sizeof(aMessage), pFmt, Args);
-		va_end(Args);
-		WriteImpactDebugLine(aMessage);
-	}
 
-	void CImpactSystem::WriteImpactDebugLine(const char *pLine)
-	{
-		if(m_hImpactDebugLog == nullptr || pLine == nullptr)
-			return;
-		const unsigned Length = static_cast<unsigned>(str_length(pLine));
-		io_write(m_hImpactDebugLog, pLine, Length);
-		io_write_newline(m_hImpactDebugLog);
-		io_flush(m_hImpactDebugLog);
-	}
 
-	void CImpactSystem::CloseImpactDebugLog()
-	{
-		if(m_hImpactDebugLog != nullptr)
-		{
-			io_flush(m_hImpactDebugLog);
-			io_close(m_hImpactDebugLog);
-			m_hImpactDebugLog = nullptr;
-		}
-	}
 
-	void CImpactSystem::LogPhase2Debug(const SImpactPhase2Debug &Debug)
-	{
-		if(!g_Config.m_Debug)
-			return;
-		const char *pLabel = Debug.m_DebugLabel.empty() ? "PHASE2_DEBUG" : Debug.m_DebugLabel.c_str();
-		const int64_t ServerTick = Debug.m_ServerTick >= 0 ? Debug.m_ServerTick :
-			(Debug.m_RestorationTick >= 0 ? Debug.m_RestorationTick : Debug.m_StartTick);
-		const int64_t EmissionTick = Debug.m_EmissionTick >= 0 ? Debug.m_EmissionTick : ServerTick;
-		const SParticipantId &Target = Debug.m_Target;
-		const SParticipantId &Saver = Debug.m_PotentialSaver;
-		const std::string Contributors = Phase2ContributorList(Debug.m_vContributors);
-
-		if(Debug.m_DebugLabel == "PROBLEM_EPISODE")
-		{
-			ImpactDebugLog("PROBLEM_EPISODE server_tick=%lld client_id=%d generation=%u team_id=%d jump_state_before_shot=%s downward_shot_known=%d downward_shot=%d shot_tick=%lld jump_reset_shot_seen=%d previous_recovery_need=%s current_recovery_need=%s initial_recovery_need=%s physical_outcome=%s self_origin_evidence=%d external_cause_evidence=%d teammate_cause=%d harm_cause=%s harm_confidence=%s fall_episode_id=%llu fall_suppressed=%d fall_confirmed=%d fall_already_confirmed=%d reason='%s'",
-				static_cast<long long>(ServerTick), Target.m_ClientId, Target.m_SlotGeneration, Debug.m_TeamId,
-				JumpStateName(Debug.m_JumpStateBeforeShot), Debug.m_DownwardShotKnown ? 1 : 0, Debug.m_DownwardShot ? 1 : 0,
-				static_cast<long long>(Debug.m_JumpResetShotTick), Debug.m_JumpResetShotSeen ? 1 : 0,
-				RecoveryNeedName(Debug.m_PreviousRecoveryNeed), RecoveryNeedName(Debug.m_RecoveryNeed), RecoveryNeedName(Debug.m_InitialRecoveryNeed), PhysicalOutcomeName(Debug.m_PhysicalOutcome), Debug.m_SelfOriginEvidence ? 1 : 0,
-				Debug.m_ExternalCauseEvidence ? 1 : 0, Debug.m_TeammateCause ? 1 : 0, HarmCauseName(Debug.m_HarmCause),
-				CausalConfidenceName(Debug.m_HarmCausalConfidence), static_cast<unsigned long long>(Debug.m_EpisodeId),
-				Debug.m_FallSuppressed ? 1 : 0, Debug.m_ConfirmedFall ? 1 : 0,
-				Debug.m_FallAlreadyConfirmed ? 1 : 0,
-				Debug.m_Reason.c_str());
-		}
-		else if(Debug.m_DebugLabel == "FALL_TRACE")
-		{
-			ImpactDebugLog("FALL_TRACE server_tick=%lld target=%d generation=%u team_id=%d episode_id=%llu physical_outcome=%s frozen=%d deep_frozen=%d position_known=%d velocity_known=%d supported=%d safe_position=%d freeze_start=%lld freeze_end=%lld confirmed_fall=%d fall_already_confirmed=%d reason='%s'",
-				static_cast<long long>(ServerTick), Target.m_ClientId, Target.m_SlotGeneration, Debug.m_TeamId,
-				static_cast<unsigned long long>(Debug.m_EpisodeId), PhysicalOutcomeName(Debug.m_PhysicalOutcome),
-				Debug.m_FrozenNow ? 1 : 0, Debug.m_DeepFrozen ? 1 : 0, Debug.m_PositionKnown ? 1 : 0,
-				Debug.m_VelocityKnown ? 1 : 0, Debug.m_Supported ? 1 : 0, Debug.m_SafeCollisionPosition ? 1 : 0,
-				static_cast<long long>(Debug.m_FreezeStart), static_cast<long long>(Debug.m_FreezeEnd),
-				Debug.m_ConfirmedFall ? 1 : 0, Debug.m_FallAlreadyConfirmed ? 1 : 0, Debug.m_Reason.c_str());
-		}
-		else if(Debug.m_DebugLabel == "SAVE_REJECTED" || Debug.m_DebugLabel == "SAVE_REJECTED_REFREEZE")
-		{
-			ImpactDebugLog("%s server_tick=%lld target=%d generation=%u team_id=%d started=%d eligible=%d recovery_need=%s episode_id=%llu actor=%d self_safe_tick=%lld first_physical_change_tick=%lld reason='%s'", pLabel,
-				static_cast<long long>(ServerTick), Target.m_ClientId, Target.m_SlotGeneration, Debug.m_TeamId,
-				Debug.m_Started ? 1 : 0, Debug.m_Eligible ? 1 : 0, RecoveryNeedName(Debug.m_RecoveryNeed),
-				static_cast<unsigned long long>(Debug.m_EpisodeId), Saver.m_ClientId,
-				static_cast<long long>(Debug.m_SelfSafeEvidenceTick), static_cast<long long>(Debug.m_FirstPhysicalChangeTick),
-				Debug.m_Reason.c_str());
-		}
-		else if(Debug.m_DebugLabel == "SELF_SAFE_INVALIDATED")
-		{
-			ImpactDebugLog("SELF_SAFE_INVALIDATED source_tick=%lld event_tick=%lld target=%d generation=%u team_id=%d episode_id=%llu start_tick=%lld episode_state=%s physical_outcome=%s frozen=%d support_known=%d supported=%d safe_position_known=%d safe_position=%d recovery_evaluated=%d recovery_known=%d recovery_possible=%d self_safe_evidence_tick=%lld reason='%s'",
-				static_cast<long long>(ServerTick), static_cast<long long>(EmissionTick), Target.m_ClientId, Target.m_SlotGeneration,
-				Debug.m_TeamId, static_cast<unsigned long long>(Debug.m_EpisodeId), static_cast<long long>(Debug.m_StartTick),
-				ImpactEpisodeStateName(Debug.m_EpisodeState), PhysicalOutcomeName(Debug.m_PhysicalOutcome), Debug.m_FrozenNow ? 1 : 0,
-				Debug.m_SupportKnown ? 1 : 0, Debug.m_Supported ? 1 : 0,
-				Debug.m_SafeCollisionPositionKnown ? 1 : 0, Debug.m_SafeCollisionPosition ? 1 : 0,
-				Debug.m_AutonomousRecoveryEvaluated ? 1 : 0, Debug.m_AutonomousRecoveryKnown ? 1 : 0,
-				Debug.m_AutonomousRecoveryPossible ? 1 : 0, static_cast<long long>(Debug.m_SelfSafeEvidenceTick), Debug.m_Reason.c_str());
-		}
-		else if(Debug.m_DebugLabel == "FALL_CONFIRM")
-		{
-			ImpactDebugLog("FALL_EMITTED source_tick=%lld event_tick=%lld target=%d generation=%u team_id=%d episode_id=%llu fall_confirmed=1 fall_already_confirmed=1 confirmation_reason='%s'",
-				static_cast<long long>(ServerTick), static_cast<long long>(EmissionTick), Target.m_ClientId, Target.m_SlotGeneration, Debug.m_TeamId,
-				static_cast<unsigned long long>(Debug.m_EpisodeId), Debug.m_Reason.c_str());
-			ImpactDebugLog("FALL_RAW_EVENT source_tick=%lld event_tick=%lld target=%d generation=%u team_id=%d episode_id=%llu raw_falls=1 reason='%s'",
-				static_cast<long long>(ServerTick), static_cast<long long>(EmissionTick), Target.m_ClientId, Target.m_SlotGeneration, Debug.m_TeamId,
-				static_cast<unsigned long long>(Debug.m_EpisodeId), Debug.m_Reason.c_str());
-		}
-		else if(Debug.m_DebugLabel == "FALL_DUPLICATE_SUPPRESSED")
-		{
-			ImpactDebugLog("FALL_NOT_EMITTED source_tick=%lld event_tick=%lld target=%d generation=%u team_id=%d episode_id=%llu fall_confirmed=0 fall_already_confirmed=1 suppress_reason='DUPLICATE' reason='%s'",
-				static_cast<long long>(ServerTick), static_cast<long long>(EmissionTick), Target.m_ClientId, Target.m_SlotGeneration, Debug.m_TeamId,
-				static_cast<unsigned long long>(Debug.m_EpisodeId), Debug.m_Reason.c_str());
-		}
-		else if(Debug.m_DebugLabel == "FALL_CLEANUP")
-		{
-			ImpactDebugLog("FALL_CLEANUP source_tick=%lld event_tick=%lld target=%d generation=%u team_id=%d episode_id=%llu fall_already_confirmed=%d related_recovery_episode_id=%llu reason='%s'",
-				static_cast<long long>(ServerTick), static_cast<long long>(EmissionTick), Target.m_ClientId, Target.m_SlotGeneration, Debug.m_TeamId,
-				static_cast<unsigned long long>(Debug.m_EpisodeId), Debug.m_FallAlreadyConfirmed ? 1 : 0,
-				static_cast<unsigned long long>(Debug.m_RelatedRecoveryEpisodeId), Debug.m_Reason.c_str());
-		}
-		else if(Debug.m_DebugLabel == "FALL_NOT_EMITTED")
-		{
-			ImpactDebugLog("FALL_NOT_EMITTED source_tick=%lld event_tick=%lld target=%d generation=%u team_id=%d episode_id=%llu fall_confirmed=0 fall_already_confirmed=%d suppress_reason='%s'",
-				static_cast<long long>(ServerTick), static_cast<long long>(EmissionTick), Target.m_ClientId, Target.m_SlotGeneration, Debug.m_TeamId,
-				static_cast<unsigned long long>(Debug.m_EpisodeId), Debug.m_FallAlreadyConfirmed ? 1 : 0, Debug.m_Reason.c_str());
-		}
-		else if(Debug.m_DebugLabel == "SAVE_INTERACTION")
-		{
-			ImpactDebugLog("SAVE_INTERACTION server_tick=%lld episode_id=%llu actor=%d actor_generation=%u target=%d target_generation=%u team_id=%d started=%d eligible=%d hook_state=%d hooked_player=%d hook_evidence=%d hammer_target_evidence_known=%d hammer_evidence=%d explicit_support_evidence=%d target_specific=%d hook_span_count=%zu ownership=%s pre_action_safe=%d pre_action_safe_source=%s native_pre_action_result=%s platform_preexisted_before_action=%d freeze_refresh_observed_before_action=%d reason='%s'",
-				static_cast<long long>(ServerTick), static_cast<unsigned long long>(Debug.m_EpisodeId), Saver.m_ClientId, Saver.m_SlotGeneration,
-				Target.m_ClientId, Target.m_SlotGeneration, Debug.m_TeamId, Debug.m_Started ? 1 : 0, Debug.m_Eligible ? 1 : 0,
-				Debug.m_HookState, Debug.m_HookedPlayer, Debug.m_HookEvidence ? 1 : 0, Debug.m_HammerTargetEvidenceKnown ? 1 : 0, Debug.m_HammerEvidence ? 1 : 0,
-				Debug.m_HookControlContinuity ? 1 : 0, Debug.m_TargetSpecificEvidence ? 1 : 0, Debug.m_vHookSpans.size(),
-				OwnershipStatusName(Debug.m_OwnershipStatus), Debug.m_PreActionSafe ? 1 : 0,
-				Debug.m_PreActionSafeSource.empty() ? "NONE" : Debug.m_PreActionSafeSource.c_str(),
-				Debug.m_NativePreActionResult.empty() ? "NOT_EVALUATED" : Debug.m_NativePreActionResult.c_str(),
-				Debug.m_PlatformPreexistedBeforeAction ? 1 : 0, Debug.m_FreezeRefreshObservedBeforeAction ? 1 : 0, Debug.m_Reason.c_str());
-		}
-		else if(Debug.m_DebugLabel == "SAVE_RESTORE")
-		{
-			ImpactDebugLog("SAVE_RESTORE source_tick=%lld event_tick=%lld episode_id=%llu target=%d generation=%u team_id=%d actor=%d actor_generation=%u owner_status=%s action_tick=%lld restore_tick=%lld pre_action_safe=%d pre_action_safe_source=%s native_pre_action_result=%s platform_preexisted_before_action=%d freeze_refresh_observed_before_action=%d physical_change=%d alive_known=%d alive=%d freeze_known=%d frozen=%d present=%d reason='%s'",
-				static_cast<long long>(ServerTick), static_cast<long long>(EmissionTick), static_cast<unsigned long long>(Debug.m_EpisodeId), Target.m_ClientId, Target.m_SlotGeneration, Debug.m_TeamId,
-				Saver.m_ClientId, Saver.m_SlotGeneration, OwnershipStatusName(Debug.m_OwnershipStatus),
-				static_cast<long long>(Debug.m_ActionTick), static_cast<long long>(Debug.m_RestorationTick), Debug.m_PreActionSafe ? 1 : 0,
-				Debug.m_PreActionSafeSource.empty() ? "NONE" : Debug.m_PreActionSafeSource.c_str(),
-				Debug.m_NativePreActionResult.empty() ? "NOT_EVALUATED" : Debug.m_NativePreActionResult.c_str(),
-				Debug.m_PlatformPreexistedBeforeAction ? 1 : 0, Debug.m_FreezeRefreshObservedBeforeAction ? 1 : 0,
-				Debug.m_PhysicalChangeEvidence ? 1 : 0, Debug.m_AliveKnown ? 1 : 0, Debug.m_Alive ? 1 : 0,
-				Debug.m_FreezeKnown ? 1 : 0, Debug.m_FrozenNow ? 1 : 0, Debug.m_Present ? 1 : 0, Debug.m_Reason.c_str());
-		}
-		else if(Debug.m_DebugLabel == "CLUTCH_CRISIS_EVAL")
-		{
-			const char *pProofStatus = Debug.m_Reason.find("proof_status=PROVEN") != std::string::npos ? "PROVEN" :
-				Debug.m_Reason.find("proof_status=UNKNOWN") != std::string::npos ? "UNKNOWN" : "NOT_PROVEN";
-			ImpactDebugLog("CLUTCH_CRISIS_EVAL server_tick=%lld team_id=%d clutch_episode_id=%llu actor_candidate=%d actor_generation=%u participant_count=%d armed=%d armed_tick=%lld proof_status=%s reason='%s'",
-				static_cast<long long>(ServerTick), Debug.m_TeamId, static_cast<unsigned long long>(Debug.m_ClutchEpisodeId), Saver.m_ClientId, Saver.m_SlotGeneration, Debug.m_UnfrozenCount,
-				Debug.m_Started ? 1 : 0, static_cast<long long>(Debug.m_ClutchArmedTick),
-				pProofStatus, Debug.m_Reason.c_str());
-		}
-		else if(Debug.m_DebugLabel == "CLUTCH_EPISODE_ARM" || Debug.m_DebugLabel == "CLUTCH_EPISODE_ARMED" || Debug.m_DebugLabel == "CLUTCH_EPISODE_ENDED" || Debug.m_DebugLabel == "CLUTCH_EPISODE_CLEAR")
-		{
-			ImpactDebugLog("%s server_tick=%lld episode_id=%llu clutch_episode_id=%llu actor=%d generation=%u team_id=%d participant_count=%d armed_tick=%lld reason='%s'",
-				pLabel, static_cast<long long>(ServerTick), static_cast<unsigned long long>(Debug.m_EpisodeId), static_cast<unsigned long long>(Debug.m_ClutchEpisodeId), Saver.m_ClientId, Saver.m_SlotGeneration, Debug.m_TeamId,
-				Debug.m_UnfrozenCount, static_cast<long long>(Debug.m_ClutchArmedTick), Debug.m_Reason.c_str());
-		}
-		else if(Debug.m_DebugLabel == "CLUTCH_PENDING_ATTACH")
-		{
-			ImpactDebugLog("CLUTCH_PENDING_ATTACH server_tick=%lld episode_id=%llu clutch_episode_id=%llu actor=%d actor_generation=%u target=%d target_generation=%u team_id=%d armed_tick=%lld reason='%s'",
-				static_cast<long long>(ServerTick), static_cast<unsigned long long>(Debug.m_EpisodeId), static_cast<unsigned long long>(Debug.m_ClutchEpisodeId), Saver.m_ClientId, Saver.m_SlotGeneration,
-				Target.m_ClientId, Target.m_SlotGeneration, Debug.m_TeamId, static_cast<long long>(Debug.m_ClutchArmedTick), Debug.m_Reason.c_str());
-		}
-		else if(Debug.m_DebugLabel == "CLUTCH_FINAL_PROOF")
-		{
-			ImpactDebugLog("CLUTCH_FINAL_PROOF server_tick=%lld episode_id=%llu clutch_episode_id=%llu actor=%d actor_generation=%u target=%d target_generation=%u team_id=%d armed_tick=%lld result=%s reason='%s'",
-				static_cast<long long>(ServerTick), static_cast<unsigned long long>(Debug.m_EpisodeId), static_cast<unsigned long long>(Debug.m_ClutchEpisodeId), Saver.m_ClientId, Saver.m_SlotGeneration,
-				Target.m_ClientId, Target.m_SlotGeneration, Debug.m_TeamId, static_cast<long long>(Debug.m_ClutchArmedTick),
-				Debug.m_Stage == EImpactPhase2DebugStage::CANDIDATE ? "ACCEPTED" : "REJECTED", Debug.m_Reason.c_str());
-		}
-		else if(Debug.m_DebugLabel == "CLUTCH_SAVE_CONFIRM")
-		{
-			ImpactDebugLog("CLUTCH_SAVE_CONFIRM server_tick=%lld episode_id=%llu clutch_episode_id=%llu actor=%d actor_generation=%u target=%d target_generation=%u team_id=%d save_confirmed=YES armed_tick=%lld reason='%s'",
-				static_cast<long long>(ServerTick), static_cast<unsigned long long>(Debug.m_EpisodeId), static_cast<unsigned long long>(Debug.m_ClutchEpisodeId), Saver.m_ClientId, Saver.m_SlotGeneration,
-				Target.m_ClientId, Target.m_SlotGeneration, Debug.m_TeamId, static_cast<long long>(Debug.m_ClutchArmedTick), Debug.m_Reason.c_str());
-		}
-		else if(Debug.m_DebugLabel == "CLUTCH_RAW_DELTA")
-		{
-			ImpactDebugLog("CLUTCH_RAW_DELTA server_tick=%lld episode_id=%llu clutch_episode_id=%llu actor=%d actor_generation=%u target=%d target_generation=%u team_id=%d reason='%s'",
-				static_cast<long long>(ServerTick), static_cast<unsigned long long>(Debug.m_EpisodeId), static_cast<unsigned long long>(Debug.m_ClutchEpisodeId), Saver.m_ClientId, Saver.m_SlotGeneration,
-				Target.m_ClientId, Target.m_SlotGeneration, Debug.m_TeamId, Debug.m_Reason.c_str());
-		}
-		else if(Debug.m_DebugLabel == "CLUTCH_CANDIDATE")
-		{
-			ImpactDebugLog("CLUTCH_CANDIDATE server_tick=%lld episode_id=%llu clutch_episode_id=%llu actor=%d actor_generation=%u target=%d target_generation=%u team_id=%d armed_tick=%lld reason='%s'",
-				static_cast<long long>(ServerTick), static_cast<unsigned long long>(Debug.m_EpisodeId), static_cast<unsigned long long>(Debug.m_ClutchEpisodeId), Saver.m_ClientId, Saver.m_SlotGeneration,
-				Target.m_ClientId, Target.m_SlotGeneration, Debug.m_TeamId, static_cast<long long>(Debug.m_ClutchArmedTick), Debug.m_Reason.c_str());
-		}
-		else if(Debug.m_DebugLabel == "SAVE_PENDING" || Debug.m_DebugLabel == "SAVE_CONFIRMED")
-		{
-			ImpactDebugLog("SAVE_PENDING source_tick=%lld event_tick=%lld episode_id=%llu target=%d generation=%u actor=%d contributors=%s action_tick=%lld restore_tick=%lld confirmed_ticks=%lld required_ticks=%lld pre_action_safe=%d pre_action_safe_source=%s native_pre_action_result=%s platform_preexisted_before_action=%d freeze_refresh_observed_before_action=%d physical_change=%d fall_already_confirmed=%d alive_known=%d alive=%d freeze_known=%d frozen=%d unknown_interruption=%d reason='%s'",
-				static_cast<long long>(ServerTick), static_cast<long long>(EmissionTick), static_cast<unsigned long long>(Debug.m_EpisodeId), Target.m_ClientId, Target.m_SlotGeneration,
-				Saver.m_ClientId, Contributors.c_str(), static_cast<long long>(Debug.m_ActionTick), static_cast<long long>(Debug.m_RestorationTick),
-				static_cast<long long>(Debug.m_ConfirmedTicks), static_cast<long long>(Debug.m_RequiredTicks), Debug.m_PreActionSafe ? 1 : 0,
-				Debug.m_PreActionSafeSource.empty() ? "NONE" : Debug.m_PreActionSafeSource.c_str(),
-				Debug.m_NativePreActionResult.empty() ? "NOT_EVALUATED" : Debug.m_NativePreActionResult.c_str(),
-				Debug.m_PlatformPreexistedBeforeAction ? 1 : 0, Debug.m_FreezeRefreshObservedBeforeAction ? 1 : 0,
-				Debug.m_PhysicalChangeEvidence ? 1 : 0, Debug.m_FallAlreadyConfirmed ? 1 : 0, Debug.m_AliveKnown ? 1 : 0, Debug.m_Alive ? 1 : 0,
-				Debug.m_FreezeKnown ? 1 : 0, Debug.m_FrozenNow ? 1 : 0, Debug.m_UnknownInterruption ? 1 : 0, Debug.m_Reason.c_str());
-			if(Debug.m_Stage == EImpactPhase2DebugStage::CONFIRMED &&
-				(Debug.m_EventType == EImpactEventType::SAVE_CONFIRMED || Debug.m_EventType == EImpactEventType::UPDOWN_CONFIRMED || Debug.m_EventType == EImpactEventType::ALED_CONFIRMED))
-			ImpactDebugLog("SAVE_CONFIRMED_RESULT source_tick=%lld event_tick=%lld episode_id=%llu target=%d generation=%u save=1 owner=%d owner_generation=%u mechanic=%s ownership=%s proof_id=%llu harm_episode_id=%llu start_tick=%lld restore_tick=%lld confirm_tick=%lld fall_already_confirmed=%d reason='%s'",
-				static_cast<long long>(ServerTick), static_cast<long long>(EmissionTick), static_cast<unsigned long long>(Debug.m_EpisodeId), Target.m_ClientId, Target.m_SlotGeneration,
-				Saver.m_ClientId, Saver.m_SlotGeneration, Phase2DebugEventTypeName(Debug), OwnershipStatusName(Debug.m_OwnershipStatus), static_cast<unsigned long long>(Debug.m_RescueProofId),
-				static_cast<unsigned long long>(Debug.m_RelatedFallEpisodeId), static_cast<long long>(Debug.m_StartTick), static_cast<long long>(Debug.m_RestorationTick), static_cast<long long>(ServerTick),
-				Debug.m_FallAlreadyConfirmed ? 1 : 0, Debug.m_Reason.c_str());
-		}
-		else if(Debug.m_DebugLabel == "SAVE_RESULT")
-		{
-			const bool Save = Debug.m_Stage == EImpactPhase2DebugStage::CONFIRMED &&
-				(Debug.m_EventType == EImpactEventType::SAVE_CONFIRMED || Debug.m_EventType == EImpactEventType::UPDOWN_CONFIRMED || Debug.m_EventType == EImpactEventType::ALED_CONFIRMED);
-			ImpactDebugLog("SAVE_RESULT source_tick=%lld event_tick=%lld episode_id=%llu target=%d generation=%u save=%d owner=%d owner_generation=%u mechanic=%s ownership=%s proof_id=%llu harm_episode_id=%llu start_tick=%lld restore_tick=%lld reason='%s'",
-				static_cast<long long>(ServerTick), static_cast<long long>(EmissionTick), static_cast<unsigned long long>(Debug.m_EpisodeId), Target.m_ClientId, Target.m_SlotGeneration,
-				Save ? 1 : 0, Saver.m_ClientId, Saver.m_SlotGeneration, Phase2DebugEventTypeName(Debug), OwnershipStatusName(Debug.m_OwnershipStatus), static_cast<unsigned long long>(Debug.m_RescueProofId),
-				static_cast<unsigned long long>(Debug.m_RelatedFallEpisodeId), static_cast<long long>(Debug.m_StartTick), static_cast<long long>(Debug.m_RestorationTick), Debug.m_Reason.c_str());
-		}
-		else if(Debug.m_DebugLabel == "HARM_DEATH_RESOLVE")
-		{
-			ImpactDebugLog("HARM_DEATH_RESOLVE server_tick=%lld episode_id=%llu target=%d generation=%u killer=%d weapon=%d manual_kill=%d reset=%d disconnect=%d teammate_cause=%d confirmed_fall=%d fall_already_confirmed=%d participant_found=%d last_character_context=%d recovery_need=%s initial_recovery_need=%s reason='%s'",
-				static_cast<long long>(ServerTick), static_cast<unsigned long long>(Debug.m_EpisodeId), Target.m_ClientId, Target.m_SlotGeneration,
-				Debug.m_Killer, Debug.m_Weapon, Debug.m_ManualKill ? 1 : 0, Debug.m_Reset ? 1 : 0, Debug.m_Disconnect ? 1 : 0,
-				Debug.m_TeammateCause ? 1 : 0, Debug.m_ConfirmedFall ? 1 : 0, Debug.m_FallAlreadyConfirmed ? 1 : 0, Debug.m_ParticipantFound ? 1 : 0,
-				Debug.m_LastCharacterContext ? 1 : 0, RecoveryNeedName(Debug.m_RecoveryNeed), RecoveryNeedName(Debug.m_InitialRecoveryNeed), Debug.m_Reason.c_str());
-			const bool LinkedToHarm = Debug.m_EpisodeId != 0 || Debug.m_ConfirmedFall;
-			ImpactDebugLog("%s server_tick=%lld target=%d generation=%u team_id=%d started=%d eligible=%d episode_id=%llu reason='%s'",
-				LinkedToHarm ? "DEATH_LINKED_TO_HARM" : "DEATH_REJECTED", static_cast<long long>(ServerTick), Target.m_ClientId,
-				Target.m_SlotGeneration, Debug.m_TeamId, Debug.m_Started ? 1 : 0, Debug.m_Eligible ? 1 : 0,
-				static_cast<unsigned long long>(Debug.m_EpisodeId), Debug.m_Reason.c_str());
-			if(Debug.m_FallAlreadyConfirmed)
-				ImpactDebugLog("FALL_ALREADY_CONFIRMED server_tick=%lld target=%d generation=%u team_id=%d started=%d eligible=%d episode_id=%llu reason='%s'",
-					static_cast<long long>(ServerTick), Target.m_ClientId, Target.m_SlotGeneration, Debug.m_TeamId, Debug.m_Started ? 1 : 0, Debug.m_Eligible ? 1 : 0,
-					static_cast<unsigned long long>(Debug.m_EpisodeId), Debug.m_Reason.c_str());
-			else
-				ImpactDebugLog("%s server_tick=%lld target=%d generation=%u team_id=%d started=%d eligible=%d episode_id=%llu reason='%s'",
-					Debug.m_ConfirmedFall ? "FALL_EMITTED" : "FALL_NOT_EMITTED", static_cast<long long>(ServerTick), Target.m_ClientId,
-					Target.m_SlotGeneration, Debug.m_TeamId, Debug.m_Started ? 1 : 0, Debug.m_Eligible ? 1 : 0,
-					static_cast<unsigned long long>(Debug.m_EpisodeId), Debug.m_Reason.c_str());
-		}
-		else
-		{
-			ImpactDebugLog("%s server_tick=%lld episode_id=%llu event_id=%llu type=%s target=%d generation=%u team_id=%d state=%s ownership=%s reason='%s'",
-				pLabel, static_cast<long long>(ServerTick), static_cast<unsigned long long>(Debug.m_EpisodeId), static_cast<unsigned long long>(Debug.m_EventId),
-				ImpactEventTypeName(Debug.m_EventType), Target.m_ClientId, Target.m_SlotGeneration, Debug.m_TeamId,
-				ImpactEpisodeStateName(Debug.m_EpisodeState), OwnershipStatusName(Debug.m_OwnershipStatus), Debug.m_Reason.c_str());
-		}
-
-		// These two records are the compact, authoritative lifecycle decisions. They
-		// deliberately carry both the source tick (the tick of the observed evidence)
-		// and the emission tick (the Update call that published the decision), so a
-		// sparse-frame cleanup cannot make an old decision look like a new event.
-		if(Debug.m_DebugLabel == "PROBLEM_EPISODE" || Debug.m_DebugLabel == "FALL_CONFIRM" ||
-			Debug.m_DebugLabel == "FALL_DUPLICATE_SUPPRESSED" || Debug.m_DebugLabel == "FALL_NOT_EMITTED" ||
-			Debug.m_DebugLabel == "FALL_CLEANUP")
-		{
-			ImpactDebugLog("FALL_DECISION source_tick=%lld event_tick=%lld target=%d generation=%u team_id=%d episode_id=%llu result=%s basis=%s physical_outcome=%s position_known=%d x=%d y=%d velocity_known=%d vel_x=%d vel_y=%d support_known=%d supported=%d safe_collision_position_known=%d safe_collision_position=%d ordinary_freeze_tile_known=%d ordinary_freeze_tile=%d freeze_start=%lld freeze_end=%lld origin_actor=%d contributors=%s fall_confirmed=%d fall_already_confirmed=%d recovery_evaluated=%d recovery_known=%d recovery_possible=%d episode_self_safe=%d self_safe_tick=%lld first_physical_change_tick=%lld reason='%s'",
-				static_cast<long long>(ServerTick), static_cast<long long>(EmissionTick), Target.m_ClientId, Target.m_SlotGeneration, Debug.m_TeamId,
-				static_cast<unsigned long long>(Debug.m_EpisodeId), Phase2FallDecisionResult(Debug), Phase2FallDecisionBasis(Debug),
-				PhysicalOutcomeName(Debug.m_PhysicalOutcome), Debug.m_PositionKnown ? 1 : 0, Debug.m_X, Debug.m_Y,
-				Debug.m_VelocityKnown ? 1 : 0, Debug.m_VelX, Debug.m_VelY,
-				Debug.m_SupportKnown ? 1 : 0, Debug.m_Supported ? 1 : 0,
-				Debug.m_SafeCollisionPositionKnown ? 1 : 0, Debug.m_SafeCollisionPosition ? 1 : 0,
-				Debug.m_OrdinaryFreezeTileKnown ? 1 : 0, Debug.m_OrdinaryFreezeTile ? 1 : 0,
-				static_cast<long long>(Debug.m_FreezeStart), static_cast<long long>(Debug.m_FreezeEnd),
-				Debug.m_PotentialSaver.m_ClientId, Contributors.c_str(),
-				Debug.m_ConfirmedFall ? 1 : 0, Debug.m_FallAlreadyConfirmed ? 1 : 0,
-				Debug.m_AutonomousRecoveryEvaluated ? 1 : 0, Debug.m_AutonomousRecoveryKnown ? 1 : 0,
-				Debug.m_AutonomousRecoveryPossible ? 1 : 0, Debug.m_AutonomousSelfRecoveryProven ? 1 : 0,
-				static_cast<long long>(Debug.m_SelfSafeEvidenceTick), static_cast<long long>(Debug.m_FirstPhysicalChangeTick), Debug.m_Reason.c_str());
-		}
-		if(Debug.m_DebugLabel == "SAVE_INTERACTION" || Debug.m_DebugLabel == "SAVE_RESTORE" ||
-			Debug.m_DebugLabel == "SAVE_PENDING" || Debug.m_DebugLabel == "SAVE_CONFIRMED" ||
-			Debug.m_DebugLabel == "SAVE_REJECTED" || Debug.m_DebugLabel == "SAVE_REJECTED_REFREEZE")
-		{
-			ImpactDebugLog("SAVE_DECISION source_tick=%lld event_tick=%lld target=%d generation=%u team_id=%d episode_id=%llu actor=%d contributors=%s lifecycle=%s pre_action_safe=%d pre_action_safe_source=%s native_pre_action_result=%s self_safe_tick=%lld first_physical_change_tick=%lld episode_self_safe=%d recovery_evaluated=%d recovery_known=%d recovery_possible=%d platform_preexisted_before_action=%d freeze_refresh_observed_before_action=%d physical_change=%d action_tick=%lld restore_tick=%lld confirmed_ticks=%lld required_ticks=%lld result=%s reason='%s'",
-				static_cast<long long>(ServerTick), static_cast<long long>(EmissionTick), Target.m_ClientId, Target.m_SlotGeneration, Debug.m_TeamId,
-				static_cast<unsigned long long>(Debug.m_RelatedRecoveryEpisodeId != 0 ? Debug.m_RelatedRecoveryEpisodeId : Debug.m_EpisodeId),
-				Saver.m_ClientId, Contributors.c_str(), Phase2DebugEventTypeName(Debug), Debug.m_PreActionSafe ? 1 : 0,
-				Debug.m_PreActionSafeSource.empty() ? "NONE" : Debug.m_PreActionSafeSource.c_str(),
-				Debug.m_NativePreActionResult.empty() ? "NOT_EVALUATED" : Debug.m_NativePreActionResult.c_str(),
-				static_cast<long long>(Debug.m_SelfSafeEvidenceTick), static_cast<long long>(Debug.m_FirstPhysicalChangeTick),
-				Debug.m_AutonomousSelfRecoveryProven ? 1 : 0, Debug.m_AutonomousRecoveryEvaluated ? 1 : 0,
-				Debug.m_AutonomousRecoveryKnown ? 1 : 0, Debug.m_AutonomousRecoveryPossible ? 1 : 0,
-				Debug.m_PlatformPreexistedBeforeAction ? 1 : 0, Debug.m_FreezeRefreshObservedBeforeAction ? 1 : 0,
-				Debug.m_PhysicalChangeEvidence ? 1 : 0, static_cast<long long>(Debug.m_ActionTick), static_cast<long long>(Debug.m_RestorationTick),
-				static_cast<long long>(Debug.m_ConfirmedTicks), static_cast<long long>(Debug.m_RequiredTicks), Phase2SaveDecisionResult(Debug), Debug.m_Reason.c_str());
-		}
-
-		if(Debug.m_RelatedFallEpisodeId != 0 || Debug.m_RelatedRecoveryEpisodeId != 0)
-		{
-			ImpactDebugLog("EPISODE_BINDING source_tick=%lld event_tick=%lld target=%d generation=%u harm_episode_id=%llu recovery_episode_id=%llu episode_id=%llu event_type=%s reason='%s'",
-				static_cast<long long>(ServerTick), static_cast<long long>(EmissionTick), Target.m_ClientId, Target.m_SlotGeneration,
-				static_cast<unsigned long long>(Debug.m_RelatedFallEpisodeId),
-				static_cast<unsigned long long>(Debug.m_RelatedRecoveryEpisodeId),
-				static_cast<unsigned long long>(Debug.m_EpisodeId), Phase2DebugEventTypeName(Debug), Debug.m_Reason.c_str());
-		}
-
-		if(Debug.m_HookEvidence || !Debug.m_vHookSpans.empty())
-		{
-			ImpactDebugLog("SAVE_STATE server_tick=%lld episode_id=%llu target=%d generation=%u actor=%d actor_generation=%u recovery_need=%s frozen=%d natural_unfreeze=%d hammer_unfreeze=%d unknown_unfreeze=%d hammer_target_evidence_known=%d hook_span_count=%zu hook_control_continuity=%d",
-				static_cast<long long>(ServerTick), static_cast<unsigned long long>(Debug.m_EpisodeId), Target.m_ClientId, Target.m_SlotGeneration,
-				Saver.m_ClientId, Saver.m_SlotGeneration, RecoveryNeedName(Debug.m_RecoveryNeed), Debug.m_FrozenNow ? 1 : 0,
-				Debug.m_UnfreezeCause == EImpactUnfreezeCause::NATURAL ? 1 : 0, Debug.m_UnfreezeCause == EImpactUnfreezeCause::HAMMER ? 1 : 0,
-				Debug.m_UnfreezeCause == EImpactUnfreezeCause::UNKNOWN ? 1 : 0, Debug.m_HammerTargetEvidenceKnown ? 1 : 0, Debug.m_vHookSpans.size(), Debug.m_HookControlContinuity ? 1 : 0);
-			for(size_t SpanIndex = 0; SpanIndex < Debug.m_vHookSpans.size(); ++SpanIndex)
-			{
-				const SImpactHookSpanDebug &Span = Debug.m_vHookSpans[SpanIndex];
-				ImpactDebugLog("HOOK_SPAN server_tick=%lld episode_id=%llu span_id=%zu start_tick=%lld end_tick=%lld last_grabbed_tick=%lld actor=%d actor_generation=%u target=%d target_generation=%u grab_count=%u release=%d rehook=%d explicit_control_evidence=%d active=%d",
-					static_cast<long long>(ServerTick), static_cast<unsigned long long>(Debug.m_EpisodeId), SpanIndex + 1,
-					static_cast<long long>(Span.m_StartTick), static_cast<long long>(Span.m_EndTick), static_cast<long long>(Span.m_LastGrabbedTick),
-					Span.m_Actor.m_ClientId, Span.m_Actor.m_SlotGeneration, Span.m_Target.m_ClientId, Span.m_Target.m_SlotGeneration,
-					Span.m_ConfirmedObservations, Span.m_EndTick >= 0 ? 1 : 0, Span.m_Rehook ? 1 : 0,
-					Span.m_MeaningfulControl ? 1 : 0, Span.m_Active ? 1 : 0);
-			}
-		}
-		if((Debug.m_DebugLabel == "SAVE_RESULT" && (Debug.m_HookEvidence || !Debug.m_vHookSpans.empty())) ||
-			((Debug.m_DebugLabel == "SAVE_PENDING" || Debug.m_DebugLabel == "SAVE_CONFIRMED") &&
-				(Debug.m_EventType == EImpactEventType::UPDOWN_CONFIRMED || Debug.m_HookEvidence)))
-		{
-			const bool Save = Debug.m_Stage == EImpactPhase2DebugStage::CONFIRMED &&
-				(Debug.m_EventType == EImpactEventType::SAVE_CONFIRMED || Debug.m_EventType == EImpactEventType::ALED_CONFIRMED);
-			ImpactDebugLog("SAVE_RESULT server_tick=%lld episode_id=%llu target=%d actor=%d save=%d reason='%s'",
-				static_cast<long long>(ServerTick), static_cast<unsigned long long>(Debug.m_EpisodeId), Target.m_ClientId, Saver.m_ClientId, Save ? 1 : 0, Debug.m_Reason.c_str());
-		}
-	}
-
-	void CImpactSystem::LogLiveFrameTransitions(const std::vector<SImpactGameplayFrame> &vFrames)
-	{
-		if(!g_Config.m_Debug)
-			return;
-
-		if(m_LastDebugFrameCount != static_cast<int>(vFrames.size()))
-		{
-			ImpactDebugLog("PHASE2_FRAME_SET server_tick=%lld frame_count=%zu", static_cast<long long>(CurrentTick()), vFrames.size());
-			m_LastDebugFrameCount = static_cast<int>(vFrames.size());
-		}
-
-		std::array<bool, MAX_CLIENTS> aSeen{};
-		for(const SImpactGameplayFrame &Frame : vFrames)
-		{
-			const int ClientId = Frame.m_Participant.m_ClientId;
-			if(ClientId < 0 || ClientId >= MAX_CLIENTS)
-				continue;
-			aSeen[ClientId] = true;
-
-			const int FrameState =
-				(Frame.m_Present ? 1 : 0) |
-				(Frame.m_CurrentCharacterKnown ? 2 : 0) |
-				(Frame.m_PreviousCharacterKnown ? 4 : 0) |
-				(Frame.m_PositionKnown ? 8 : 0) |
-				(Frame.m_VelocityKnown ? 16 : 0) |
-				(Frame.m_AliveKnown ? 32 : 0) |
-				(Frame.m_Alive ? 64 : 0) |
-				(Frame.m_FreezeKnown ? 128 : 0) |
-				(Frame.m_Frozen ? 256 : 0) |
-				(Frame.m_DeepFrozen ? 512 : 0) |
-				(Frame.m_SupportKnown ? 1024 : 0) |
-				(Frame.m_Supported ? 2048 : 0) |
-				(Frame.m_SoloKnown ? 4096 : 0) |
-				(Frame.m_Solo ? 8192 : 0) |
-				(Frame.m_Eligible ? 16384 : 0) |
-				(Frame.m_AutonomousRecoveryKnown ? 32768 : 0) |
-				(Frame.m_AutonomousRecoveryPossible ? 65536 : 0);
-			const bool FrameChanged = m_aLastFrameDebugState[ClientId] != FrameState || m_aLastDebugFrameTeam[ClientId] != Frame.m_TeamId;
-
-			int HookedByCount = 0;
-			for(const SImpactGameplayFrame &Actor : vFrames)
-				if(Actor.m_HookKnown && Actor.m_HookState == HOOK_GRABBED && Actor.m_HookedPlayer == ClientId)
-					++HookedByCount;
-
-			if(FrameChanged)
-			{
-				ImpactDebugLog("FRAME_STATE server_tick=%lld client_id=%d generation=%u team_id=%d present=%d current_character=%d previous_character=%d alive_known=%d alive=%d freeze_known=%d frozen=%d deep_frozen=%d supported=%d position=%d,%d eligible=%d solo_known=%d solo=%d",
-					static_cast<long long>(Frame.m_ServerTick), ClientId, Frame.m_Participant.m_SlotGeneration, Frame.m_TeamId,
-					Frame.m_Present ? 1 : 0, Frame.m_CurrentCharacterKnown ? 1 : 0, Frame.m_PreviousCharacterKnown ? 1 : 0,
-					Frame.m_AliveKnown ? 1 : 0, Frame.m_Alive ? 1 : 0, Frame.m_FreezeKnown ? 1 : 0, Frame.m_Frozen ? 1 : 0,
-					Frame.m_DeepFrozen ? 1 : 0, Frame.m_Supported ? 1 : 0, Frame.m_X, Frame.m_Y, Frame.m_Eligible ? 1 : 0,
-					Frame.m_SoloKnown ? 1 : 0, Frame.m_Solo ? 1 : 0);
-				ImpactDebugLog("PHASE2_FRAME server_tick=%lld client_id=%d generation=%u team_id=%d eligible=%d frozen=%d deep_frozen=%d recovery_need=%s hooked_by_count=%d interaction_available=%d",
-					static_cast<long long>(Frame.m_ServerTick), ClientId, Frame.m_Participant.m_SlotGeneration, Frame.m_TeamId,
-					Frame.m_Eligible ? 1 : 0, Frame.m_Frozen ? 1 : 0, Frame.m_DeepFrozen ? 1 : 0,
-					RecoveryNeedName(Frame.m_RecoveryNeed), HookedByCount, HookedByCount > 0 ? 1 : 0);
-			}
-
-			const int FreezeState = !Frame.m_FreezeKnown ? 0 : Frame.m_Frozen ? 2 : 1;
-			if(m_aLastDebugFreezeState[ClientId] != FreezeState)
-			{
-				ImpactDebugLog("FREEZE_RAW server_tick=%lld client_id=%d generation=%u team_id=%d old_state=%s new_state=%s freeze_end=%lld deep_frozen=%d supported=%d position=%d,%d",
-					static_cast<long long>(Frame.m_ServerTick), ClientId, Frame.m_Participant.m_SlotGeneration, Frame.m_TeamId,
-					ImpactRawFreezeStateName(m_aLastDebugFreezeState[ClientId]), ImpactRawFreezeStateName(FreezeState),
-					static_cast<long long>(Frame.m_FreezeEnd), Frame.m_DeepFrozen ? 1 : 0, Frame.m_Supported ? 1 : 0, Frame.m_X, Frame.m_Y);
-			}
-
-			const int HookKnown = Frame.m_HookKnown ? 1 : 0;
-			const bool HookChanged = m_aLastDebugHookKnown[ClientId] != HookKnown ||
-				m_aLastDebugHookState[ClientId] != Frame.m_HookState || m_aLastDebugHookedPlayer[ClientId] != Frame.m_HookedPlayer;
-			if(HookChanged)
-			{
-				const SImpactGameplayFrame *pTargetFrame = nullptr;
-				for(const SImpactGameplayFrame &Target : vFrames)
-					if(Target.m_Participant.m_ClientId == Frame.m_HookedPlayer)
-					{
-						pTargetFrame = &Target;
-						break;
-					}
-				const bool TargetExists = pTargetFrame != nullptr && pTargetFrame->m_Present;
-				const bool SameTeam = TargetExists && pTargetFrame->m_TeamId == Frame.m_TeamId;
-				const int TargetGeneration = pTargetFrame != nullptr ? static_cast<int>(pTargetFrame->m_Participant.m_SlotGeneration) :
-					(Frame.m_HookedPlayer >= 0 && Frame.m_HookedPlayer < MAX_CLIENTS ? static_cast<int>(m_aSlotGeneration[Frame.m_HookedPlayer]) : 0);
-				const bool WasGrabbed = m_aLastDebugHookKnown[ClientId] == 1 && m_aLastDebugHookState[ClientId] == HOOK_GRABBED && m_aLastDebugHookedPlayer[ClientId] >= 0;
-				const bool IsGrabbed = HookKnown && Frame.m_HookState == HOOK_GRABBED && Frame.m_HookedPlayer >= 0;
-				const char *pTransition = "INITIAL";
-				if(!WasGrabbed && IsGrabbed)
-					pTransition = "HOOK_GRABBED";
-				else if(WasGrabbed && !IsGrabbed)
-					pTransition = "HOOK_RELEASED";
-				else if(m_aLastDebugHookedPlayer[ClientId] != Frame.m_HookedPlayer)
-					pTransition = "HOOKED_PLAYER_CHANGED";
-				else if(m_aLastDebugHookKnown[ClientId] != HookKnown || m_aLastDebugHookState[ClientId] != Frame.m_HookState)
-					pTransition = "HOOK_STATE_CHANGED";
-				ImpactDebugLog("HOOK_RAW server_tick=%lld actor_client_id=%d actor_generation=%u team_id=%d hook_state=%d hooked_player=%d target_exists=%d target_generation=%d same_team=%d actor_eligible=%d target_eligible=%d transition=%s",
-					static_cast<long long>(Frame.m_ServerTick), ClientId, Frame.m_Participant.m_SlotGeneration, Frame.m_TeamId,
-					Frame.m_HookState, Frame.m_HookedPlayer, TargetExists ? 1 : 0, TargetGeneration, SameTeam ? 1 : 0,
-					Frame.m_Eligible ? 1 : 0, pTargetFrame != nullptr && pTargetFrame->m_Eligible ? 1 : 0, pTransition);
-				if(!WasGrabbed && IsGrabbed && pTargetFrame != nullptr && SameTeam)
-					LogRawHookActionObservation(Frame, *pTargetFrame);
-			}
-
-			m_aLastFrameDebugState[ClientId] = FrameState;
-			m_aLastDebugFrameTeam[ClientId] = Frame.m_TeamId;
-			m_aLastDebugFreezeState[ClientId] = FreezeState;
-			m_aLastDebugHookKnown[ClientId] = HookKnown;
-			m_aLastDebugHookState[ClientId] = Frame.m_HookState;
-			m_aLastDebugHookedPlayer[ClientId] = Frame.m_HookedPlayer;
-		}
-
-		for(int ClientId = 0; ClientId < MAX_CLIENTS; ++ClientId)
-		{
-			if(aSeen[ClientId])
-				continue;
-			if(m_aLastFrameDebugState[ClientId] != -1)
-			{
-				ImpactDebugLog("FRAME_STATE server_tick=%lld client_id=%d generation=%u team_id=%d present=0 current_character=0 previous_character=0 alive_known=0 alive=0 freeze_known=0 frozen=0 deep_frozen=0 supported=0 position=0,0 eligible=0 reason='frame absent from current team snapshot'",
-					static_cast<long long>(CurrentTick()), ClientId, m_aSlotGeneration[ClientId], m_aLastDebugFrameTeam[ClientId]);
-			}
-			if(m_aLastDebugFreezeState[ClientId] != -1 && m_aLastDebugFreezeState[ClientId] != 0)
-				ImpactDebugLog("FREEZE_RAW server_tick=%lld client_id=%d generation=%u team_id=%d old_state=%s new_state=UNKNOWN freeze_end=0 deep_frozen=0 supported=0 position=0,0 reason='frame absent from current team snapshot'",
-					static_cast<long long>(CurrentTick()), ClientId, m_aSlotGeneration[ClientId], m_aLastDebugFrameTeam[ClientId],
-					ImpactRawFreezeStateName(m_aLastDebugFreezeState[ClientId]));
-			if(m_aLastDebugHookKnown[ClientId] == 1 && m_aLastDebugHookState[ClientId] == HOOK_GRABBED && m_aLastDebugHookedPlayer[ClientId] >= 0)
-				ImpactDebugLog("HOOK_RAW server_tick=%lld actor_client_id=%d actor_generation=%u team_id=%d hook_state=%d hooked_player=-1 target_exists=0 target_generation=0 same_team=0 actor_eligible=0 target_eligible=0 transition=HOOK_RELEASED reason='actor frame absent from current team snapshot'",
-					static_cast<long long>(CurrentTick()), ClientId, m_aSlotGeneration[ClientId], m_aLastDebugFrameTeam[ClientId], HOOK_IDLE);
-			m_aLastFrameDebugState[ClientId] = -1;
-			m_aLastDebugFrameTeam[ClientId] = -1;
-			m_aLastDebugFreezeState[ClientId] = -1;
-			m_aLastDebugHookKnown[ClientId] = -1;
-			m_aLastDebugHookState[ClientId] = -1;
-			m_aLastDebugHookedPlayer[ClientId] = -1;
-		}
-	}
 
 	void CImpactSystem::LogRawHookActionObservation(const SImpactGameplayFrame &Actor, const SImpactGameplayFrame &Target)
 	{
@@ -1938,31 +1516,11 @@ namespace AmfImpact
 		const int CurrentHookState = ActorCurrent.m_Valid ? ActorCurrent.m_Character.m_HookState : -1;
 		const int CurrentHookedPlayer = ActorCurrent.m_Valid ? ActorCurrent.m_Character.m_HookedPlayer : -1;
 		const int64_t FirstObservedTick = Actor.m_ServerTick;
-		ImpactDebugLog("HOOK_ACTION_OBSERVATION actor=%d target=%d server_tick=%lld raw_previous_tick=%lld raw_current_tick=%lld raw_tick_gap=%lld actor_raw_hook_state_previous=%d actor_raw_hook_state_current=%d actor_raw_hooked_player_previous=%d actor_raw_hooked_player_current=%d target_raw_position_previous=%d,%d target_raw_position_current=%d,%d target_raw_velocity_previous=%d,%d target_raw_velocity_current=%d,%d target_supported_current=%d target_safe_collision_current=%d target_freeze_tile_current=%d target_frozen_current=%d hook_transition_first_observed_tick=%lld intra_tick_order_known=0 strictly_before_observed_action=%d authoritative_pre_action=%d platform_preexisted_action_from_prior_authoritative_frame=%d",
-			ActorId, TargetId, static_cast<long long>(Actor.m_ServerTick), PreviousTick, CurrentTick, TickGap,
-			PreviousHookState, CurrentHookState, PreviousHookedPlayer, CurrentHookedPlayer,
-			TargetPrevious.m_Valid ? TargetPrevious.m_Character.m_X : 0, TargetPrevious.m_Valid ? TargetPrevious.m_Character.m_Y : 0,
-			TargetCurrent.m_Valid ? TargetCurrent.m_Character.m_X : 0, TargetCurrent.m_Valid ? TargetCurrent.m_Character.m_Y : 0,
-			TargetPrevious.m_Valid ? TargetPrevious.m_Character.m_VelX : 0, TargetPrevious.m_Valid ? TargetPrevious.m_Character.m_VelY : 0,
-			TargetCurrent.m_Valid ? TargetCurrent.m_Character.m_VelX : 0, TargetCurrent.m_Valid ? TargetCurrent.m_Character.m_VelY : 0,
-			Target.m_Supported ? 1 : 0, Target.m_SafeCollisionPosition ? 1 : 0, Target.m_OrdinaryFreezeTile ? 1 : 0,
-			Target.m_Frozen ? 1 : 0, static_cast<long long>(FirstObservedTick), StrictlyBeforeObservedAction ? 1 : 0,
-			StrictlyBeforeObservedAction ? 1 : 0, PlatformPreexistedAction ? 1 : 0);
-		ImpactDebugLog("PRE_ACTION_EVIDENCE actor=%d target=%d action_first_observed_tick=%lld last_clean_raw_tick=%lld last_clean_raw_position=%d,%d last_clean_raw_velocity=%d,%d tick_gap_to_action=%lld strictly_before_observed_action=%d authoritative=%d platform_preexisted_action_from_prior_authoritative_frame=%d reason='raw previous snapshot precedes the first observed hook state; it does not prove intra-tick server causality'",
-			ActorId, TargetId, static_cast<long long>(FirstObservedTick), PreviousTick,
-			TargetPrevious.m_Valid ? TargetPrevious.m_Character.m_X : 0, TargetPrevious.m_Valid ? TargetPrevious.m_Character.m_Y : 0,
-			TargetPrevious.m_Valid ? TargetPrevious.m_Character.m_VelX : 0, TargetPrevious.m_Valid ? TargetPrevious.m_Character.m_VelY : 0,
-			TickGap, StrictlyBeforeObservedAction ? 1 : 0, TargetPrevious.m_Valid ? 1 : 0, PlatformPreexistedAction ? 1 : 0);
+		;
+		;
 		if(Actor.m_ServerTick == Target.m_ServerTick && Target.m_Supported && Target.m_SafeCollisionPosition)
 		{
-			ImpactDebugLog("SAME_TICK_CAUSALITY actor=%d target=%d tick=%lld current_supported=%d current_safe_collision=%d current_freeze_tile=%d previous_raw_tick=%lld previous_raw_position=%d,%d previous_raw_velocity=%d,%d current_raw_position=%d,%d current_raw_velocity=%d,%d hook_first_observed_tick=%lld intra_tick_order_known=0 can_prove_platform_preexisted_hook=0 can_prove_hook_created_platform=0 platform_preexisted_action_from_prior_authoritative_frame=%d dual_replay_skipped=1 reason='client snapshot does not expose movement/collision/hook ordering inside the server tick'",
-				ActorId, TargetId, static_cast<long long>(Actor.m_ServerTick), Target.m_Supported ? 1 : 0, Target.m_SafeCollisionPosition ? 1 : 0,
-				Target.m_OrdinaryFreezeTile ? 1 : 0, PreviousTick,
-				TargetPrevious.m_Valid ? TargetPrevious.m_Character.m_X : 0, TargetPrevious.m_Valid ? TargetPrevious.m_Character.m_Y : 0,
-				TargetPrevious.m_Valid ? TargetPrevious.m_Character.m_VelX : 0, TargetPrevious.m_Valid ? TargetPrevious.m_Character.m_VelY : 0,
-				TargetCurrent.m_Valid ? TargetCurrent.m_Character.m_X : 0, TargetCurrent.m_Valid ? TargetCurrent.m_Character.m_Y : 0,
-				TargetCurrent.m_Valid ? TargetCurrent.m_Character.m_VelX : 0, TargetCurrent.m_Valid ? TargetCurrent.m_Character.m_VelY : 0,
-				static_cast<long long>(FirstObservedTick), PlatformPreexistedAction ? 1 : 0);
+			;
 		}
 	}
 
@@ -1973,6 +1531,7 @@ namespace AmfImpact
 		constexpr int MAX_SAFE_SIMULATION_TICKS = SERVER_TICK_SPEED * 12;
 		for(SImpactGameplayFrame &Frame : vFrames)
 		{
+			Frame.m_SpeedupTrajectoryPending = false;
 			if(!Frame.m_Frozen || Frame.m_AutonomousRecoveryKnown || !Frame.m_Participant.IsValid() ||
 				!m_Phase2.DebugHasActiveFrozenEpisode(Frame.m_Participant))
 				continue;
@@ -2027,17 +1586,10 @@ namespace AmfImpact
 			const bool PreActionReplay = ExternalInteractionActive && !CurrentHammerInteraction &&
 				NewHookActorCount == 1 && !PreviousTargetHookActive;
 			const SRawAuthoritativeCharacterObservation &Raw = PreActionReplay ? RawPrevious : RawCurrent;
-			const auto LogSkipped = [&](const char *pReason) {
-				if(!g_Config.m_Debug)
-					return;
-				ImpactDebugLog("SHADOW_AUTONOMOUS target=%d generation=%u source_raw_tick=%lld simulation_used=0 simulation_skipped=1 simulation_ticks=0 terminal=AMBIGUOUS terminal_position=0,0 terminal_velocity=0,0 terminal_supported=0 terminal_tile=-1 result=UNRESOLVED reason='%s' shadow_simulations=%llu shadow_total_ticks=%llu",
-					ClientId, Frame.m_Participant.m_SlotGeneration, static_cast<long long>(Raw.m_ObjectTick), pReason,
-					static_cast<unsigned long long>(m_ShadowSimulationCount), static_cast<unsigned long long>(m_ShadowSimulationTotalTicks));
-			};
 
 			if(!Raw.m_Valid || (PreActionReplay ? !Raw.m_FromRawPreviousSnapshot : !Raw.m_FromRawCurrentSnapshot))
 			{
-				LogSkipped(PreActionReplay ? "pre_action_raw_previous_snapshot_missing" : "raw_current_snapshot_missing");
+				;
 				continue;
 			}
 			if(PreActionReplay && (!RawCurrent.m_Valid || !RawCurrent.m_FromRawCurrentSnapshot ||
@@ -2047,60 +1599,60 @@ namespace AmfImpact
 				!RawCurrent.m_HasExtendedData || RawCurrent.m_ExtendedData.m_FreezeEnd != Raw.m_ExtendedData.m_FreezeEnd ||
 				RawCurrent.m_ExtendedData.m_FreezeEnd <= RawCurrent.m_ObjectTick))
 			{
-				LogSkipped("pre_action_raw_snapshots_not_aligned_or_freeze_changed");
+				;
 				continue;
 			}
 			if(!Raw.m_HasExtendedData)
 			{
-				LogSkipped("raw_extended_character_missing");
+				;
 				continue;
 			}
 			if(Raw.m_ObjectTick < 0)
 			{
-				LogSkipped("raw_object_tick_missing");
+				;
 				continue;
 			}
 		const bool DeepFrozen = Raw.m_ExtendedData.m_FreezeEnd == -1;
 		const bool LiveFrozen = (Raw.m_ExtendedData.m_Flags & CHARACTERFLAG_MOVEMENTS_DISABLED) != 0;
 		if(DeepFrozen || LiveFrozen)
 		{
-				LogSkipped(DeepFrozen ? "deep_freeze_transition_or_state" : "live_freeze_input_can_matter");
+				;
 				continue;
 		}
 		if(Raw.m_ExtendedData.m_FreezeEnd <= Raw.m_ObjectTick)
 			{
-				LogSkipped("finite_authoritative_freeze_end_missing");
+				;
 				continue;
 			}
 			if(Raw.m_Character.m_HookState == HOOK_GRABBED || Raw.m_Character.m_HookedPlayer >= 0)
 			{
-				LogSkipped("target_has_own_hook_state");
+				;
 				continue;
 			}
 			const CCharacter *pLiveCharacter = GameClient()->m_GameWorld.GetCharacterById(ClientId);
 			if(!PreActionReplay && pLiveCharacter == nullptr)
 			{
-				LogSkipped("target_native_character_unavailable");
+				;
 				continue;
 			}
 			if(!PreActionReplay && pLiveCharacter->m_CanMoveInFreeze)
 			{
-				LogSkipped("native_character_can_move_in_freeze");
+				;
 				continue;
 			}
 			if(ExternalInteractionActive && !PreActionReplay)
 		{
-			LogSkipped("external_target_interaction_already_affects_target");
+			;
 			continue;
 		}
 		if(GameClient()->m_GameWorld.Collision() == nullptr)
 		{
-			LogSkipped("target_native_collision_unavailable");
+			;
 			continue;
 		}
 		if(GameClient()->m_GameWorld.m_WorldConfig.m_PredictFreeze == 0)
 		{
-			LogSkipped("native_freeze_prediction_disabled");
+			;
 			continue;
 		}
 		// In AMF 19.9 CGameClient::UpdatePrediction explicitly set the main
@@ -2124,12 +1676,12 @@ namespace AmfImpact
 		CCharacter *pCharacter = ShadowWorld.GetCharacterById(ClientId);
 		if(pCharacter == nullptr)
 		{
-			LogSkipped("native_target_clone_missing");
+			;
 			continue;
 		}
 		if(PreActionReplay && pCharacter->m_CanMoveInFreeze)
 		{
-			LogSkipped("pre_action_native_character_can_move_in_freeze");
+			;
 			continue;
 		}
 
@@ -2138,6 +1690,7 @@ namespace AmfImpact
 		const vec2 StartVelocity = pCharacter->Core()->m_Vel;
 		bool SafeSupportObserved = false;
 		bool FreezeRefreshObserved = false;
+		bool SpeedupInfluencedTrajectory = false;
 		int PreviousFreezeTime = pCharacter->m_FreezeTime;
 		int PreviousFreezeEnd = pCharacter->Core()->m_FreezeEnd;
 		int SimulationTicks = 0;
@@ -2150,9 +1703,11 @@ namespace AmfImpact
 		vec2 TerminalVelocity = StartVelocity;
 		const int FreezeEnd = Raw.m_ExtendedData.m_FreezeEnd;
 		// Include the first state observation after the authoritative freeze end.
-		// The previous limit stopped one tick before that boundary, turning an
-		// otherwise deterministic natural unfreeze into UNRESOLVED.
-		const int SimulationLimit = std::min(MAX_SAFE_SIMULATION_TICKS, std::max(1, FreezeEnd - StartTick + 3));
+		// Native freeze tiles can refresh this deadline while a speedup carries the
+		// Tee across the map, so the bound is extended only when the cloned native
+		// character actually reports a later freeze end. The existing hard cap still
+		// bounds work for persistent/ambiguous trajectories.
+		int SimulationLimit = std::min(MAX_SAFE_SIMULATION_TICKS, std::max(1, FreezeEnd - StartTick + 3));
 
 		for(int Step = 0; Step < SimulationLimit; ++Step)
 		{
@@ -2176,9 +1731,11 @@ namespace AmfImpact
 			TerminalTile = ShadowWorld.Collision()->GetPureMapIndex(Position);
 			if(IsDeathImpactPosition(GameClient(), Position))
 			{
-				pTerminal = "PERSISTENT_HARMFUL_FREEZE";
-				pResult = "UNRESOLVED";
-				pReason = "native clone reached an authoritative death tile";
+				pTerminal = "DEATH";
+				pResult = SpeedupInfluencedTrajectory ? "HARMFUL" : "UNRESOLVED";
+				pReason = SpeedupInfluencedTrajectory ?
+					"native Speedup-influenced clone reached a death tile before autonomous recovery" :
+					"native clone reached a death tile without a proven Speedup influence";
 				break;
 			}
 			if(Frozen && Supported && SafePosition && !FreezeTile && !FreezeRefreshObserved)
@@ -2188,18 +1745,18 @@ namespace AmfImpact
 			if(!Frozen)
 			{
 				pTerminal = "NATURAL_UNFREEZE";
-				// A native clone can first become supported on the same step on which
-				// its ordinary freeze expires. That is already a decisive autonomous
-				// safe boundary when the terminal position is safe and no freeze refresh
-				// was observed; requiring a prior frozen supported frame loses the live
-				// airborne-to-platform case. Active refresh remains non-self-safe.
-				if(Supported && SafePosition && !FreezeTile && !FreezeRefreshObserved &&
-					(SafeSupportObserved || !Frozen))
+				// Preserve the exact 2.0.1 natural-unfreeze rule for ordinary
+				// trajectories. A proven Speedup trajectory has its separate boundary
+				// rule because a legitimate refresh may occur while it is being carried.
+				const bool SafeAutonomousBoundary = SpeedupInfluencedTrajectory ?
+					(SafeSupportObserved || FreezeRefreshObserved) :
+					(!FreezeRefreshObserved && (SafeSupportObserved || !Frozen));
+				if(Supported && SafePosition && !FreezeTile && SafeAutonomousBoundary)
 				{
 					pResult = "SELF_SAFE";
 					pReason = SafeSupportObserved ?
-						"native clone reached natural unfreeze after safe autonomous support" :
-						"native clone reached natural unfreeze at a safe supported autonomous boundary";
+						(FreezeRefreshObserved ? "native clone reached natural unfreeze after refreshed freeze and safe autonomous support" : "native clone reached natural unfreeze after safe autonomous support") :
+						"native Speedup-influenced clone reached natural unfreeze at a safe supported boundary";
 				}
 				else
 				{
@@ -2216,24 +1773,32 @@ namespace AmfImpact
 			if(pCharacter == nullptr)
 			{
 				pTerminal = "DEATH";
-				pResult = "UNRESOLVED";
-				pReason = "native clone character disappeared during Tick";
+				pResult = SpeedupInfluencedTrajectory ? "HARMFUL" : "UNRESOLVED";
+				pReason = SpeedupInfluencedTrajectory ?
+					"native Speedup-influenced clone died during Tick before autonomous recovery" :
+					"native clone disappeared during Tick without a proven Speedup influence";
 				break;
 			}
+			SpeedupInfluencedTrajectory |= pCharacter->m_SpeedupInfluencedTrajectory;
 			const int CurrentFreezeTime = pCharacter->m_FreezeTime;
 			const int CurrentFreezeEnd = pCharacter->Core()->m_FreezeEnd;
 			if(CurrentFreezeTime > PreviousFreezeTime + 1 || CurrentFreezeEnd > PreviousFreezeEnd + 1)
 			{
 				FreezeRefreshObserved = true;
 				SafeSupportObserved = false;
+				if(SpeedupInfluencedTrajectory)
+				{
+					const int64_t RefreshedLimit64 = static_cast<int64_t>(CurrentFreezeEnd) - StartTick + 3;
+					const int RefreshedLimit = static_cast<int>(std::clamp<int64_t>(RefreshedLimit64, 1, MAX_SAFE_SIMULATION_TICKS));
+					SimulationLimit = std::max(SimulationLimit, RefreshedLimit);
+				}
 			}
 			PreviousFreezeTime = CurrentFreezeTime;
 			PreviousFreezeEnd = CurrentFreezeEnd;
 		}
 
-		m_ShadowSimulationCount++;
-		m_ShadowSimulationTotalTicks += static_cast<uint64_t>(SimulationTicks);
 		const bool PositiveSelfSafe = str_comp(pResult, "SELF_SAFE") == 0;
+		const bool PositiveAutonomousHarmful = str_comp(pResult, "HARMFUL") == 0;
 		// A previous-snapshot counterfactual is Save attribution metadata only. It
 		// must not rewrite current RecoveryNeed or feed Fall/Clutch processing.
 		if(PreActionReplay)
@@ -2246,28 +1811,26 @@ namespace AmfImpact
 			// Preserve normal current-snapshot behavior for existing SELF_SAFE
 			// diagnostics and consumers.
 			Frame.m_AutonomousRecoveryEvaluated = true;
+			Frame.m_SpeedupTrajectoryPending = SpeedupInfluencedTrajectory && !PositiveSelfSafe && !PositiveAutonomousHarmful;
 			if(PositiveSelfSafe)
 			{
 				Frame.m_AutonomousRecoveryKnown = true;
 				Frame.m_AutonomousRecoveryPossible = true;
 				Frame.m_RecoveryNeed = EImpactRecoveryNeed::SELF_SAFE;
 			}
+			else if(PositiveAutonomousHarmful)
+			{
+				Frame.m_AutonomousRecoveryKnown = true;
+				Frame.m_AutonomousRecoveryPossible = false;
+			}
 		}
 		if(g_Config.m_Debug)
-			ImpactDebugLog("SHADOW_AUTONOMOUS target=%d generation=%u source_raw_tick=%lld replay=%s start_position=%d,%d start_velocity=%d,%d ordinary_frozen=1 simulation_used=1 simulation_skipped=0 simulation_ticks=%d terminal=%s terminal_position=%d,%d terminal_velocity=%d,%d terminal_supported=%d terminal_tile=%d result=%s gameplay_self_safe_veto=%d save_actor_veto=%d reason='%s' shadow_simulations=%llu shadow_total_ticks=%llu",
-				ClientId, Frame.m_Participant.m_SlotGeneration, static_cast<long long>(Raw.m_ObjectTick), PreActionReplay ? "PRE_ACTION" : "CURRENT",
-				static_cast<int>(StartPosition.x), static_cast<int>(StartPosition.y), static_cast<int>(StartVelocity.x), static_cast<int>(StartVelocity.y), SimulationTicks, pTerminal,
-				static_cast<int>(TerminalPosition.x), static_cast<int>(TerminalPosition.y), static_cast<int>(TerminalVelocity.x), static_cast<int>(TerminalVelocity.y),
-				TerminalSupported ? 1 : 0, TerminalTile, pResult, !PreActionReplay && PositiveSelfSafe ? 1 : 0,
-				PreActionReplay && PositiveSelfSafe ? 1 : 0, pReason,
-				static_cast<unsigned long long>(m_ShadowSimulationCount), static_cast<unsigned long long>(m_ShadowSimulationTotalTicks));
+			;
 		}
 	}
 
-	void CImpactSystem::ResetDiagnosticLogDeduplication()
+	void CImpactSystem::ResetAledResearchState()
 	{
-		m_KogDifficultyResultLastDiagnosticKey.clear();
-		m_KogDifficultyUiLastDiagnosticKey.clear();
 		for(std::string &Key : m_aLastAledActionLogKey)
 			Key.clear();
 		for(std::string &Key : m_aLastAledStateLogKey)
@@ -2341,13 +1904,7 @@ namespace AmfImpact
 			Hammer.m_AttackTick, Debug.m_RestorationTick);
 		if(g_Config.m_Debug && !Record.m_V2DecisionLogged)
 		{
-			ImpactDebugLog("ALED_V2_DECISION problem_episode_id=%llu recovery_episode_id=%llu actor=%d target=%d restore_tick=%lld hammer_tick=%lld sample_tick=%lld v2_is_aled=%d orientation=%s topology=%s status=%s reason=%s freeze_between=%d opposite_sides=%d corner_freeze_pair=%d legacy_axis=%s candidate_created=%d production_source=V2",
-				static_cast<unsigned long long>(Record.m_ProblemEpisodeId), static_cast<unsigned long long>(Record.m_RecoveryEpisodeId),
-				Record.m_ActorId, Record.m_TargetId, static_cast<long long>(Record.m_RestoreTick), static_cast<long long>(Hammer.m_AttackTick),
-				static_cast<long long>(Record.m_TargetSampleTick), Record.m_V2IsAledGeometryValid ? 1 : 0,
-				AledGeometryV2TopologyName(Record.m_V2Orientation), AledGeometryV2TopologyName(Record.m_V2Topology),
-				AledGeometryV2StatusName(Record.m_V2Status), Record.m_V2Reason.c_str(), Record.m_V2Result.m_FreezeBetween,
-				Record.m_V2Result.m_OppositeSides, Record.m_V2Result.m_CornerFreezePair, AledGeometryProbeAxisName(Record.m_BarrierAxis), Candidate ? 1 : 0);
+			;
 			Record.m_V2DecisionLogged = true;
 		}
 		if(!Candidate)
@@ -2434,24 +1991,12 @@ namespace AmfImpact
 
 	void CImpactSystem::LogAledCandidate(const SAledResearchGeometryProbeRecord &Record)
 	{
-		ImpactDebugLog("ALED_CANDIDATE problem_episode_id=%llu recovery_episode_id=%llu actor=%d actor_generation=%u target=%d target_generation=%u hammer_tick=%lld restore_tick=%lld geometry_sample_tick=%lld freeze_between=%d opposite_sides=%d barrier_axis=%s actor_side=%s target_side=%s status=VALID reason='existing_save_owner_geometry_and_hammer_context' v2_topology=%s v2_orientation=%s v2_status=%s v2_is_aled=%d production_source=V2",
-			static_cast<unsigned long long>(Record.m_ProblemEpisodeId), static_cast<unsigned long long>(Record.m_RecoveryEpisodeId),
-			Record.m_ActorId, Record.m_ActorGeneration, Record.m_TargetId, Record.m_TargetGeneration,
-			static_cast<long long>(Record.m_HammerAttackTick), static_cast<long long>(Record.m_RestoreTick), static_cast<long long>(Record.m_TargetSampleTick),
-			Record.m_FreezeBetween, Record.m_OppositeSides, AledGeometryProbeAxisName(Record.m_BarrierAxis),
-			AledGeometryProbeSideName(Record.m_ActorSide), AledGeometryProbeSideName(Record.m_TargetSide),
-			AledGeometryV2TopologyName(Record.m_V2Topology), AledGeometryV2TopologyName(Record.m_V2Orientation),
-			AledGeometryV2StatusName(Record.m_V2Status), Record.m_V2IsAledGeometryValid ? 1 : 0);
+		;
 	}
 
 	void CImpactSystem::LogAledConfirmed(const SAledResearchGeometryProbeRecord &Record, int AledCountAfter)
 	{
-		ImpactDebugLog("ALED_CONFIRMED recovery_episode_id=%llu actor=%d target=%d save_confirm_tick=%lld hammer_tick=%lld restore_tick=%lld barrier_axis=%s actor_side=%s target_side=%s freeze_between=%d opposite_sides=%d aled_count_after=%d reason='canonical_save_confirmed_side_car' v2_topology=%s v2_orientation=%s v2_status=%s production_source=V2",
-			static_cast<unsigned long long>(Record.m_RecoveryEpisodeId), Record.m_ActorId, Record.m_TargetId,
-			static_cast<long long>(Record.m_ConfirmTick), static_cast<long long>(Record.m_HammerAttackTick), static_cast<long long>(Record.m_RestoreTick),
-			AledGeometryProbeAxisName(Record.m_BarrierAxis), AledGeometryProbeSideName(Record.m_ActorSide),
-			AledGeometryProbeSideName(Record.m_TargetSide), Record.m_FreezeBetween, Record.m_OppositeSides, AledCountAfter,
-			AledGeometryV2TopologyName(Record.m_V2Topology), AledGeometryV2TopologyName(Record.m_V2Orientation), AledGeometryV2StatusName(Record.m_V2Status));
+		;
 	}
 
 	CImpactSystem::SAledResearchGeometryProbeRecord CImpactSystem::BuildAledResearchGeometryProbe(const SImpactPhase2Debug &Debug)
@@ -2778,36 +2323,15 @@ namespace AmfImpact
 
 	void CImpactSystem::LogAledGeometryProbe(const SAledResearchGeometryProbeRecord &Record)
 	{
-		ImpactDebugLog("ALED_GEOMETRY_PROBE problem_episode_id=%llu recovery_episode_id=%llu actor_id=%d target_id=%d snapshot_sequence=%llu server_tick=%lld restore_tick=%lld geometry_status=%s geometry_reason=%s actor_position_source=%s actor_sample_tick=%lld actor_object_tick=%lld actor_pos=%d,%d target_position_source=%s target_sample_tick=%lld target_object_tick=%lld target_frozen_pos=%d,%d actor_target_tick_gap=%lld target_restore_tick_gap=%lld",
-			static_cast<unsigned long long>(Record.m_ProblemEpisodeId), static_cast<unsigned long long>(Record.m_RecoveryEpisodeId), Record.m_ActorId, Record.m_TargetId,
-			static_cast<unsigned long long>(Record.m_SnapshotSequence), static_cast<long long>(Record.m_ServerTick), static_cast<long long>(Record.m_RestoreTick),
-			Record.m_Status.c_str(), Record.m_Reason.c_str(), Record.m_ActorPositionSource.c_str(),
-			static_cast<long long>(Record.m_ActorSampleTick), static_cast<long long>(Record.m_ActorObjectTick), Record.m_ActorX, Record.m_ActorY,
-			Record.m_TargetPositionSource.c_str(), static_cast<long long>(Record.m_TargetSampleTick), static_cast<long long>(Record.m_TargetObjectTick),
-			Record.m_TargetX, Record.m_TargetY, static_cast<long long>(Record.m_ActorTargetTickGap), static_cast<long long>(Record.m_TargetRestoreTickGap));
-		ImpactDebugLog("ALED_GEOMETRY_SAMPLE_ALIGNMENT problem_episode_id=%llu recovery_episode_id=%llu actor_id=%d target_id=%d selection=%s actor_sample_tick=%lld actor_physical_tick=%lld actor_object_tick=%lld target_sample_tick=%lld target_physical_tick=%lld target_object_tick=%lld physical_tick_gap=%lld object_tick_gap=%lld",
-			static_cast<unsigned long long>(Record.m_ProblemEpisodeId), static_cast<unsigned long long>(Record.m_RecoveryEpisodeId), Record.m_ActorId, Record.m_TargetId,
-			Record.m_SampleSelectionReason.c_str(), static_cast<long long>(Record.m_ActorSampleTick), static_cast<long long>(Record.m_ActorPhysicalTick),
-			static_cast<long long>(Record.m_ActorObjectTick), static_cast<long long>(Record.m_TargetSampleTick), static_cast<long long>(Record.m_TargetPhysicalTick),
-			static_cast<long long>(Record.m_TargetObjectTick), static_cast<long long>(Record.m_ActorTargetTickGap), static_cast<long long>(Record.m_ActorTargetObjectTickGap));
-		ImpactDebugLog("ALED_GEOMETRY_PROBE_TILES problem_episode_id=%llu recovery_episode_id=%llu actor_tile=%d,%d target_tile=%d,%d scan_start_tile=%d,%d scan_end_tile=%d,%d tiles_scanned=%d freeze_between=%d freeze_tile_count=%d game_freeze_count=%d front_freeze_count=%d switch_freeze_count=%d nearest_freeze_tile=%d,%d",
-			static_cast<unsigned long long>(Record.m_ProblemEpisodeId), static_cast<unsigned long long>(Record.m_RecoveryEpisodeId), Record.m_ActorTileX, Record.m_ActorTileY,
-			Record.m_TargetTileX, Record.m_TargetTileY, Record.m_ScanStartX, Record.m_ScanStartY, Record.m_ScanEndX, Record.m_ScanEndY, Record.m_TilesScanned,
-			Record.m_FreezeBetween, Record.m_FreezeTileCount, Record.m_GameFreezeCount, Record.m_FrontFreezeCount, Record.m_SwitchFreezeCount,
-			Record.m_NearestFreezeX, Record.m_NearestFreezeY);
-		ImpactDebugLog("ALED_GEOMETRY_PROBE_BARRIER problem_episode_id=%llu recovery_episode_id=%llu barrier_axis=%s actor_side=%s target_side=%s opposite_sides=%d",
-			static_cast<unsigned long long>(Record.m_ProblemEpisodeId), static_cast<unsigned long long>(Record.m_RecoveryEpisodeId),
-			AledGeometryProbeAxisName(Record.m_BarrierAxis), AledGeometryProbeSideName(Record.m_ActorSide), AledGeometryProbeSideName(Record.m_TargetSide), Record.m_OppositeSides);
+		;
+		;
+		;
+		;
 	}
 
 	void CImpactSystem::LogAledGeometryResult(const SAledResearchGeometryProbeRecord &Record, const SImpactPhase2Debug &Debug)
 	{
-		ImpactDebugLog("ALED_GEOMETRY_RESULT problem_episode_id=%llu recovery_episode_id=%llu actor_id=%d target_id=%d save_confirmed=1 confirmed_ticks=%lld required_ticks=%lld geometry_status=%s geometry_reason=%s freeze_between=%d opposite_sides=%d barrier_axis=%s v2_is_aled=%d v2_orientation=%s v2_topology=%s v2_status=%s production_source=V2",
-			static_cast<unsigned long long>(Record.m_ProblemEpisodeId), static_cast<unsigned long long>(Record.m_RecoveryEpisodeId), Record.m_ActorId, Record.m_TargetId,
-			static_cast<long long>(Debug.m_ConfirmedTicks), Debug.m_RequiredTicks >= 0 ? static_cast<long long>(Debug.m_RequiredTicks) : 35LL,
-			Record.m_Status.c_str(), Record.m_Reason.c_str(), Record.m_FreezeBetween, Record.m_OppositeSides, AledGeometryProbeAxisName(Record.m_BarrierAxis),
-			Record.m_V2IsAledGeometryValid ? 1 : 0, AledGeometryV2TopologyName(Record.m_V2Orientation),
-			AledGeometryV2TopologyName(Record.m_V2Topology), AledGeometryV2StatusName(Record.m_V2Status));
+		;
 	}
 
 	void CImpactSystem::LogAledGeometryV2(SAledResearchGeometryProbeRecord &Record)
@@ -2828,56 +2352,51 @@ namespace AmfImpact
 			Record.m_V2Status = EAledGeometryV2Status::SKIPPED;
 			Record.m_V2Result = {};
 			Record.m_V2Reason = Reason;
-			ImpactDebugLog("ALED_GEOMETRY_V2 problem_episode_id=%llu recovery_episode_id=%llu actor=%d target=%d sample_tick=%lld actor_tile=%d,%d target_tile=%d,%d legacy_axis=%s v2_topology=UNKNOWN v2_status=SKIPPED reason=%s tile_reads=0 segment_tiles=0 freeze_between=-1 opposite_sides=-1 actor_on_freeze=0 target_on_freeze=0 corner_freeze_pair=0",
-				static_cast<unsigned long long>(Record.m_ProblemEpisodeId), static_cast<unsigned long long>(Record.m_RecoveryEpisodeId),
-				Record.m_ActorId, Record.m_TargetId, static_cast<long long>(Record.m_TargetSampleTick), Record.m_ActorTileX, Record.m_ActorTileY,
-				Record.m_TargetTileX, Record.m_TargetTileY, AledGeometryProbeAxisName(Record.m_BarrierAxis), Reason.c_str());
-			ImpactDebugLog("ALED_GEOMETRY_V2_RESULT problem_episode_id=%llu recovery_episode_id=%llu legacy=%s v2=UNKNOWN confidence=UNKNOWN reason=%s",
-				static_cast<unsigned long long>(Record.m_ProblemEpisodeId), static_cast<unsigned long long>(Record.m_RecoveryEpisodeId),
-				AledGeometryProbeAxisName(Record.m_BarrierAxis), Reason.c_str());
+			;
+			;
 		};
 
 		if(!IsAledResearchClientIdValid(Record.m_ActorId))
 		{
 			Reason = "NO_ACTOR";
-			LogSkipped();
+			;
 			return;
 		}
 		if(!IsAledResearchClientIdValid(Record.m_TargetId))
 		{
 			Reason = "NO_TARGET";
-			LogSkipped();
+			;
 			return;
 		}
 		if(Record.m_Reason == "INSUFFICIENT_AUTHORITATIVE_HISTORY" || Record.m_Reason == "MISALIGNED_SAMPLE")
 		{
 			Reason = Record.m_Reason;
-			LogSkipped();
+			;
 			return;
 		}
 		if(!IsAledResearchGeometryPositionSourceUsable(Record.m_ActorPositionSource))
 		{
 			Reason = "ACTOR_RAW_UNAVAILABLE";
-			LogSkipped();
+			;
 			return;
 		}
 		if(!IsAledResearchGeometryPositionSourceUsable(Record.m_TargetPositionSource))
 		{
 			Reason = "TARGET_PRE_UNFREEZE_POSITION_UNAVAILABLE";
-			LogSkipped();
+			;
 			return;
 		}
 		if(Record.m_ActorTargetTickGap != 0 || Record.m_TargetRestoreTickGap < 0)
 		{
 			Reason = "TEMPORAL_ALIGNMENT_TOO_WEAK";
-			LogSkipped();
+			;
 			return;
 		}
 		if(!IsAledResearchPositionFinite(static_cast<float>(Record.m_ActorX), static_cast<float>(Record.m_ActorY)) ||
 			!IsAledResearchPositionFinite(static_cast<float>(Record.m_TargetX), static_cast<float>(Record.m_TargetY)))
 		{
 			Reason = "NONFINITE_POSITION";
-			LogSkipped();
+			;
 			return;
 		}
 
@@ -2885,7 +2404,7 @@ namespace AmfImpact
 		if(pGameClient == nullptr || pGameClient->Collision() == nullptr)
 		{
 			Reason = "COLLISION_UNINITIALIZED";
-			LogSkipped();
+			;
 			return;
 		}
 		const CCollision *pCollision = pGameClient->Collision();
@@ -2895,14 +2414,14 @@ namespace AmfImpact
 		if(Width <= 0 || Height <= 0 || TileCount <= 0 || TileCount > std::numeric_limits<int>::max())
 		{
 			Reason = "INVALID_MAP_DIMENSIONS";
-			LogSkipped();
+			;
 			return;
 		}
 		const CTile *pGameLayer = pCollision->GameLayer();
 		if(pGameLayer == nullptr)
 		{
 			Reason = "MAP_UNAVAILABLE";
-			LogSkipped();
+			;
 			return;
 		}
 		const auto TileInBounds = [Width, Height](int X, int Y) {
@@ -2911,13 +2430,13 @@ namespace AmfImpact
 		if(!TileInBounds(Record.m_ActorTileX, Record.m_ActorTileY))
 		{
 			Reason = "ACTOR_TILE_OUT_OF_BOUNDS";
-			LogSkipped();
+			;
 			return;
 		}
 		if(!TileInBounds(Record.m_TargetTileX, Record.m_TargetTileY))
 		{
 			Reason = "TARGET_TILE_OUT_OF_BOUNDS";
-			LogSkipped();
+			;
 			return;
 		}
 
@@ -2931,7 +2450,7 @@ namespace AmfImpact
 			WindowHeight > MAX_ALED_GEOMETRY_V2_LOCAL_READS || WindowWidth * WindowHeight > MAX_ALED_GEOMETRY_V2_LOCAL_READS)
 		{
 			Reason = "SEGMENT_TOO_LARGE";
-			LogSkipped();
+			;
 			return;
 		}
 
@@ -2953,14 +2472,14 @@ namespace AmfImpact
 				if(++TileReads > MAX_ALED_GEOMETRY_V2_LOCAL_READS)
 				{
 					Reason = "SEGMENT_TOO_LARGE";
-					LogSkipped();
+					;
 					return;
 				}
 				const int64_t MapIndex64 = static_cast<int64_t>(Y) * Width + X;
 				if(MapIndex64 < 0 || MapIndex64 >= TileCount)
 				{
 					Reason = "INVALID_TILE_INDEX";
-					LogSkipped();
+					;
 					return;
 				}
 				const int MapIndex = static_cast<int>(MapIndex64);
@@ -2992,7 +2511,7 @@ namespace AmfImpact
 		if(SwitchStateUnknown)
 		{
 			Reason = "UNSUPPORTED_FREEZE_LAYER";
-			LogSkipped();
+			;
 			return;
 		}
 		if(!AnalyzeAledResearchGeometryV2Grid(Width, Height, Record.m_ActorTileX, Record.m_ActorTileY,
@@ -3000,7 +2519,7 @@ namespace AmfImpact
 			MAX_ALED_GEOMETRY_V2_LOCAL_READS, Result))
 		{
 			Reason = "INVALID_TILE_INDEX";
-			LogSkipped();
+			;
 			return;
 		}
 		Result.m_TileReads = TileReads;
@@ -3035,25 +2554,14 @@ namespace AmfImpact
 		Record.m_V2SwitchFreezeCount = SwitchFreezeCount;
 		Record.m_V2Reason = Reason;
 
-		ImpactDebugLog("ALED_GEOMETRY_V2 problem_episode_id=%llu recovery_episode_id=%llu actor=%d target=%d sample_tick=%lld actor_tile=%d,%d target_tile=%d,%d legacy_axis=%s v2_topology=%s v2_status=%s reason=%s tile_reads=%d segment_tiles=%d freeze_between=%d opposite_sides=%d actor_on_freeze=%d target_on_freeze=%d corner_freeze_pair=%d",
-			static_cast<unsigned long long>(Record.m_ProblemEpisodeId), static_cast<unsigned long long>(Record.m_RecoveryEpisodeId),
-			Record.m_ActorId, Record.m_TargetId, static_cast<long long>(Record.m_TargetSampleTick), Record.m_ActorTileX, Record.m_ActorTileY,
-			Record.m_TargetTileX, Record.m_TargetTileY, AledGeometryProbeAxisName(Record.m_BarrierAxis), AledGeometryV2TopologyName(Result.m_Topology),
-			AledGeometryV2StatusName(Result.m_Status), Reason.c_str(), Result.m_TileReads, Result.m_TilesScanned, Result.m_FreezeBetween,
-			Result.m_OppositeSides, Result.m_ActorOnFreeze, Result.m_TargetOnFreeze, Result.m_CornerFreezePair);
+		;
 		if(Result.m_CornerFreezePair != 0)
 		{
-			ImpactDebugLog("ALED_GEOMETRY_V2_CORNER from_tile=%d,%d to_tile=%d,%d side_a_tile=%d,%d side_b_tile=%d,%d side_a_freeze=1 side_b_freeze=1 corner_pair_valid=1 orientation=%s",
-				Result.m_CornerFromX, Result.m_CornerFromY, Result.m_CornerToX, Result.m_CornerToY,
-				Result.m_CornerSideAX, Result.m_CornerSideAY, Result.m_CornerSideBX, Result.m_CornerSideBY,
-				AledGeometryV2DiagonalOrientationName(Result.m_DiagonalOrientation));
+			;
 		}
 		const char *pConfidence = Result.m_Status == EAledGeometryV2Status::VALID ? "VALID" :
 			Result.m_Status == EAledGeometryV2Status::AMBIGUOUS ? "AMBIGUOUS" : "UNKNOWN";
-		ImpactDebugLog("ALED_GEOMETRY_V2_RESULT problem_episode_id=%llu recovery_episode_id=%llu legacy=%s v2=%s confidence=%s reason=%s game_freeze_count=%d front_freeze_count=%d switch_freeze_count=%d",
-			static_cast<unsigned long long>(Record.m_ProblemEpisodeId), static_cast<unsigned long long>(Record.m_RecoveryEpisodeId),
-			AledGeometryProbeAxisName(Record.m_BarrierAxis), AledGeometryV2TopologyName(Result.m_Topology), pConfidence, Reason.c_str(),
-			GameFreezeCount, FrontFreezeCount, SwitchFreezeCount);
+		;
 	}
 
 	void CImpactSystem::LogAledResearch(const SImpactPhase2Debug &Debug, const std::vector<SImpactGameplayFrame> &vFrames)
@@ -3119,13 +2627,7 @@ namespace AmfImpact
 		if(m_aLastAledStateLogKey[TargetId] != StateKey)
 		{
 			m_aLastAledStateLogKey[TargetId] = StateKey;
-			ImpactDebugLog("ALED_RESEARCH_STATE problem_episode_id=%llu recovery_episode_id=%llu snapshot_sequence=%llu server_tick=%lld actor_id=%d target_id=%d target_raw_position=%d,%d target_raw_velocity=%d,%d target_object_tick=%lld target_frozen=%d target_deep_frozen=%d target_live_frozen=%d target_alive=%d target_present=%d raw_tick_gap=%lld authoritative_physical_state_stale=%d hook_state=%d hooked_player=%d hook_first_tick=%lld hook_last_tick=%lld hook_release_tick=%lld rehook_count=%d position_source=%s",
-				static_cast<unsigned long long>(Debug.m_EpisodeId), static_cast<unsigned long long>(Debug.m_RelatedRecoveryEpisodeId), static_cast<unsigned long long>(TargetCurrent.m_SnapshotSequence),
-				static_cast<long long>(Debug.m_ServerTick), Debug.m_PotentialSaver.m_ClientId, TargetId, TargetX, TargetY, TargetVelX, TargetVelY,
-				static_cast<long long>(TargetObjectTick), TargetFrozen ? 1 : 0, TargetDeepFrozen ? 1 : 0, TargetLiveFrozen ? 1 : 0,
-				TargetAlive ? 1 : 0, TargetPresent ? 1 : 0, static_cast<long long>(RawTickGap), pTargetFrame != nullptr && pTargetFrame->m_AuthoritativePhysicalStateStale ? 1 : 0,
-				pActorFrame != nullptr ? pActorFrame->m_HookState : Debug.m_HookState, pActorFrame != nullptr ? pActorFrame->m_HookedPlayer : Debug.m_HookedPlayer,
-				static_cast<long long>(Debug.m_HookFirstTick), static_cast<long long>(Debug.m_HookLastTick), static_cast<long long>(HookReleaseTick), RehookCount, pPositionSource);
+			;
 		}
 
 		if(Debug.m_DebugLabel == "SAVE_RESTORE")
@@ -3176,10 +2678,7 @@ namespace AmfImpact
 				if(m_aLastAledActionLogKey[ActorId] != ActionKey)
 				{
 					m_aLastAledActionLogKey[ActorId] = ActionKey;
-					ImpactDebugLog("ALED_RESEARCH_ACTION problem_episode_id=%llu recovery_episode_id=%llu actor_id=%d candidate_target_id=%d hammer_target_attribution=PROTOCOL_UNAVAILABLE attack_tick=%lld weapon=%d hammer_event_x=-1 hammer_event_y=-1 hammer_event_source=UNAVAILABLE snapshot_sequence=%llu server_tick=%lld actor_object_tick=%lld target_object_tick=%lld",
-						static_cast<unsigned long long>(Debug.m_EpisodeId), static_cast<unsigned long long>(Debug.m_RelatedRecoveryEpisodeId), ActorId, TargetId,
-						static_cast<long long>(ActionFrame.m_AttackTick), ActionFrame.m_Weapon, static_cast<unsigned long long>(ActorCurrent.m_SnapshotSequence),
-						static_cast<long long>(Debug.m_ServerTick), static_cast<long long>(ActorCurrent.m_ObjectTick), static_cast<long long>(TargetObjectTick));
+					;
 				}
 			}
 		}
@@ -3199,11 +2698,7 @@ namespace AmfImpact
 				m_aLastAledRestoreLogKey[TargetId] = RestoreKey;
 				const int PreX = TargetPrevious.m_Valid ? TargetPrevious.m_Character.m_X : 0;
 				const int PreY = TargetPrevious.m_Valid ? TargetPrevious.m_Character.m_Y : 0;
-				ImpactDebugLog("ALED_RESEARCH_RESTORE problem_episode_id=%llu recovery_episode_id=%llu actor_id=%d target_id=%d restoration_tick=%lld confirmation_start_tick=%lld required_ticks=%lld target_pre_position=%d,%d target_restore_position=%d,%d target_post_position=%d,%d refreeze_seen=%d target_alive=%d target_unfrozen=%d associated_attack_tick=%lld associated_hammer_event_position=-1,-1",
-					static_cast<unsigned long long>(Debug.m_EpisodeId), static_cast<unsigned long long>(Debug.m_RelatedRecoveryEpisodeId), Debug.m_PotentialSaver.m_ClientId, TargetId,
-					static_cast<long long>(Debug.m_RestorationTick), static_cast<long long>(Debug.m_ConfirmationStartTick), Debug.m_RequiredTicks >= 0 ? static_cast<long long>(Debug.m_RequiredTicks) : 35LL,
-					PreX, PreY, TargetX, TargetY, TargetX, TargetY, Debug.m_DebugLabel == "SAVE_REJECTED_REFREEZE" ? 1 : 0, TargetAlive ? 1 : 0, Debug.m_FrozenNow ? 0 : 1,
-					static_cast<long long>(AssociatedAttackTick));
+				;
 			}
 		}
 
@@ -3221,97 +2716,136 @@ namespace AmfImpact
 
 	void CImpactSystem::OnInit()
 	{
-		m_LocalProcessingToggleInitialized = true;
-		m_LocalRunEnableGate.Reset();
-		ResetDisabledStartObservations();
-		if(!g_Config.m_AmfImpactStatisticsAccessMigration)
 		{
-			// Preserve either previous visible-statistics preference as access to
-			// the Statistics page. The new setting is the only active value after
-			// this one-time migration.
-			if(g_Config.m_AmfImpactShowOthersLegacy != 0 || g_Config.m_AmfImpactEnabledLegacy != 0)
-				g_Config.m_AmfImpactStatisticsAccess = 1;
-			g_Config.m_AmfImpactShowOthersLegacy = 0;
-			g_Config.m_AmfImpactEnabledLegacy = 0;
-			g_Config.m_AmfImpactStatisticsAccessMigration = 1;
-		}
-		m_LastLocalProcessingEnabled = g_Config.m_AmfImpactStatisticsAccess != 0;
-		m_Phase2.Reset();
-		m_vGameplayMessages.clear();
-		m_vRecentNetworkMessages.clear();
-		m_NextGameplayMessageId = 1;
-		m_aLastFrameDebugState.fill(-1);
-		m_aLastDebugFrameTeam.fill(-1);
-		m_aLastDebugFreezeState.fill(-1);
-		m_aLastDebugHookKnown.fill(-1);
-		m_aLastDebugHookState.fill(-1);
-		m_aLastDebugHookedPlayer.fill(-1);
-		m_LastDebugFrameCount = -1;
-		ResetMapInfoRequestState();
-		LoadKogMapMetadataCache();
-		m_aLastDebugUiFallGeneration.fill(0);
-		m_aLastDebugUiFalls.fill(-1);
-		m_ShadowSimulationCount = 0;
-		m_ShadowSimulationTotalTicks = 0;
-		ResetDiagnosticLogDeduplication();
-		ResetStartTracking();
-		m_vHistory.clear();
-		m_vPendingSaveRuns.clear();
-		m_LocalResetSnapshot = {};
-		m_HistoryLoadSucceeded = CPersistence::LoadHistory(Storage(), &m_vHistory);
-		if(!m_HistoryLoadSucceeded)
-			log_warn("amf-impact", "failed to load run history; history writes disabled to preserve existing data");
-
-		uint64_t MaxRunId = 0;
-		for(const SRunSnapshot &SnapshotData : m_vHistory)
-			MaxRunId = std::max(MaxRunId, SnapshotData.m_RunId);
-		m_NextRunId = MaxRunId + 1;
-
-		SRunSnapshot RestoredSnapshot;
-		uint64_t RestoredNextRunId = 0;
-		uint64_t RestoredNextEventId = 0;
-		if(m_LastLocalProcessingEnabled && CPersistence::LoadActive(Storage(), &RestoredSnapshot, &RestoredNextRunId, &RestoredNextEventId))
-		{
-			m_NextRunId = std::max(m_NextRunId, RestoredNextRunId);
-			m_NextEventId = std::max<uint64_t>(1, RestoredNextEventId);
-			if(RestoredSnapshot.m_State == EAnalysisState::FINALIZED)
+			m_LocalProcessingToggleInitialized = true;
+			m_LocalRunEnableGate.Reset();
+			ResetDisabledStartObservations();
+			if(!g_Config.m_AmfImpactStatisticsAccessMigration)
 			{
-				// Older clients could leave a finalized snapshot in the active
-				// checkpoint. Migrate it to the current policy: a finished or
-				// already-long-enough run is saved automatically, while a legacy
-				// short snapshot gets one local decision window.
-				if(ShouldAutoSaveFinalizedRun(RestoredSnapshot.m_Result, RestoredSnapshot.m_ActiveAnalysisTicks, RestoredSnapshot.m_Context.m_TickSpeed))
+				// Preserve either previous visible-statistics preference as access to
+				// the Statistics page. The new setting is the only active value after
+				// this one-time migration.
+				if(g_Config.m_AmfImpactShowOthersLegacy != 0 || g_Config.m_AmfImpactEnabledLegacy != 0)
+					g_Config.m_AmfImpactStatisticsAccess = 1;
+				g_Config.m_AmfImpactShowOthersLegacy = 0;
+				g_Config.m_AmfImpactEnabledLegacy = 0;
+				g_Config.m_AmfImpactStatisticsAccessMigration = 1;
+			}
+			m_LastLocalProcessingEnabled = g_Config.m_AmfImpactStatisticsAccess != 0;
+		}
+		{
+			m_Phase2.Reset();
+			m_vGameplayMessages.clear();
+			m_vRecentNetworkMessages.clear();
+			m_NextGameplayMessageId = 1;
+			m_aLastDebugFreezeState.fill(-1);
+			m_aLastDebugHookKnown.fill(-1);
+			m_aLastDebugHookState.fill(-1);
+			m_aLastDebugHookedPlayer.fill(-1);
+			ResetMapInfoRequestState();
+		}
+		{
+			LoadKogMapMetadataCache();
+		}
+		{
+			m_aLastDebugUiFallGeneration.fill(0);
+			m_aLastDebugUiFalls.fill(-1);
+			ResetAledResearchState();
+			ResetStartTracking();
+			m_vHistoryIndex.clear();
+			m_vPersistentHistoryIndex.clear();
+			m_HistoryDetailCache = {};
+			m_HistoryDetailCacheRunId = 0;
+			m_HistoryDetailCacheValid = false;
+			m_HistoryIndexReady = false;
+			m_vPendingSaveRuns.clear();
+			m_vPendingHistoryRuns.clear();
+			m_vPendingHistoryDeletes.clear();
+			m_vQueuedHistoryRunIds.clear();
+			m_vQueuedHistoryDeleteIds.clear();
+			m_HistoryPersistenceRetryAt = 0;
+			m_pActivePersistenceQueue.reset();
+			m_pHistoryPersistenceQueue.reset();
+			m_LocalResetSnapshot = {};
+			m_NextRunId = 1;
+		}
+		{
+			m_HistoryIndexReady = CPersistence::LoadOrBuildHistoryIndex(Storage(), &m_vPersistentHistoryIndex);
+			if(m_HistoryIndexReady)
+				for(const SRunHistoryIndexEntry &Entry : m_vPersistentHistoryIndex)
+					m_NextRunId = std::max(m_NextRunId, Entry.m_Summary.m_RunId + 1);
+			CPersistence::LoadPendingHistoryRuns(Storage(), &m_vPendingHistoryRuns);
+			CPersistence::LoadPendingHistoryDeletes(Storage(), &m_vPendingHistoryDeletes);
+			for(const SRunSnapshot &SnapshotData : m_vPendingHistoryRuns)
+				m_NextRunId = std::max(m_NextRunId, SnapshotData.m_RunId + 1);
+			for(uint64_t RunId : m_vPendingHistoryDeletes)
+				if(RunId < std::numeric_limits<uint64_t>::max())
+					m_NextRunId = std::max(m_NextRunId, RunId + 1);
+			RebuildVisibleHistoryIndex();
+		}
+		{
+			SRunSnapshot RestoredSnapshot;
+			uint64_t RestoredNextRunId = 0;
+			uint64_t RestoredNextEventId = 0;
+			if(m_LastLocalProcessingEnabled && CPersistence::LoadActive(Storage(), &RestoredSnapshot, &RestoredNextRunId, &RestoredNextEventId))
+			{
+				m_NextRunId = std::max(m_NextRunId, RestoredNextRunId);
+				m_NextEventId = std::max<uint64_t>(1, RestoredNextEventId);
+				const bool HasPendingDelete = std::find(m_vPendingHistoryDeletes.begin(), m_vPendingHistoryDeletes.end(), RestoredSnapshot.m_RunId) != m_vPendingHistoryDeletes.end();
+				const bool HasDurableFinalizedOutbox = std::any_of(m_vPendingHistoryRuns.begin(), m_vPendingHistoryRuns.end(), [&RestoredSnapshot](const SRunSnapshot &Pending) {
+					return Pending.m_RunId == RestoredSnapshot.m_RunId;
+				});
+				if(HasPendingDelete || HasDurableFinalizedOutbox)
 				{
-					if(AppendHistoryRun(RestoredSnapshot))
-						CPersistence::RemoveActive(Storage());
+					// A durable outbox record or tombstone is newer than a stale active
+					// checkpoint with the same ID. Do not resurrect or duplicate it.
+					CPersistence::RemoveActive(Storage());
+				}
+				else if(RestoredSnapshot.m_State == EAnalysisState::FINALIZED)
+				{
+					// Older clients could leave a finalized snapshot in the active
+					// checkpoint. Migrate it to the current policy: a finished or
+					// already-long-enough run is saved automatically, while a legacy
+					// short snapshot gets one local decision window.
+					if(ShouldAutoSaveFinalizedRun(RestoredSnapshot.m_Result, RestoredSnapshot.m_ActiveAnalysisTicks, RestoredSnapshot.m_Context.m_TickSpeed))
+					{
+						if(AppendHistoryRun(RestoredSnapshot))
+							CPersistence::RemoveActive(Storage());
+					}
+					else
+					{
+						QueuePendingSaveRun(RestoredSnapshot);
+					}
+				}
+				else if(m_CurrentRun.RestoreSnapshot(RestoredSnapshot))
+				{
+					m_HasCurrentRun = true;
+					RestoreParticipantCosmeticsFromSnapshot(RestoredSnapshot);
+					m_Phase2.SetRunContext(m_CurrentRun.RunId(), m_CurrentRun.Context().m_TeamId);
+					m_Phase2.SetPendingEpisodes(m_CurrentRun.PendingEpisodes());
 				}
 				else
 				{
-					QueuePendingSaveRun(RestoredSnapshot);
+					log_warn("amf-impact", "ignored invalid active run checkpoint");
+					CPersistence::RemoveActive(Storage());
 				}
 			}
-			else if(m_CurrentRun.RestoreSnapshot(RestoredSnapshot))
+			else if(!m_LastLocalProcessingEnabled)
 			{
-				m_HasCurrentRun = true;
-				RestoreParticipantCosmeticsFromSnapshot(RestoredSnapshot);
-				m_Phase2.SetRunContext(m_CurrentRun.RunId(), m_CurrentRun.Context().m_TeamId);
-				m_Phase2.SetPendingEpisodes(m_CurrentRun.PendingEpisodes());
-			}
-			else
-			{
-				log_warn("amf-impact", "ignored invalid active run checkpoint");
+				// A disabled local feature must not reopen a previously checkpointed
+				// partial run on a later enable/restart. Finalized history is untouched.
 				CPersistence::RemoveActive(Storage());
 			}
 		}
-		else if(!m_LastLocalProcessingEnabled)
 		{
-			// A disabled local feature must not reopen a previously checkpointed
-			// partial run on a later enable/restart. Finalized history is untouched.
-			CPersistence::RemoveActive(Storage());
+			m_bImpactPersistenceShuttingDown = false;
+			if(Engine() && Storage())
+			{
+				m_pActivePersistenceQueue = std::make_shared<CActivePersistenceQueue>(Engine(), Storage());
+				m_pHistoryPersistenceQueue = std::make_shared<CHistoryPersistenceQueue>(Engine(), Storage());
+				QueuePendingHistoryOperations();
+			}
 		}
-		m_bImpactPersistenceShuttingDown = false;
-		if(Engine() && Storage())
-			m_pActivePersistenceQueue = std::make_shared<CActivePersistenceQueue>(Engine(), Storage());
 	}
 
 	void CImpactSystem::OnShutdown()
@@ -3323,9 +2857,6 @@ namespace AmfImpact
 		if(LocalProcessingEnabled && m_HasCurrentRun && !m_CurrentRun.IsFinalized() &&
 			(m_CurrentRun.State() != EAnalysisState::WAITING || !m_CurrentRun.Participants().empty()))
 			SaveActiveCheckpoint(true);
-		if(LocalProcessingEnabled && g_Config.m_Debug)
-			ImpactDebugLog("SHADOW_SUMMARY simulations=%llu total_ticks=%llu", static_cast<unsigned long long>(m_ShadowSimulationCount), static_cast<unsigned long long>(m_ShadowSimulationTotalTicks));
-		CloseImpactDebugLog();
 	}
 
 	void CImpactSystem::OnReset()
@@ -3344,19 +2875,14 @@ namespace AmfImpact
 		m_aSlotDisconnectConfirmed.fill(false);
 		m_aPendingResetGenerationAdvance.fill(false);
 		m_aResetSawCharacterAbsence.fill(false);
-		m_aLastFrameDebugState.fill(-1);
-		m_aLastDebugFrameTeam.fill(-1);
 		m_aLastDebugFreezeState.fill(-1);
 		m_aLastDebugHookKnown.fill(-1);
 		m_aLastDebugHookState.fill(-1);
 		m_aLastDebugHookedPlayer.fill(-1);
-		m_LastDebugFrameCount = -1;
 		ResetMapInfoRequestState();
 		m_aLastDebugUiFallGeneration.fill(0);
 		m_aLastDebugUiFalls.fill(-1);
-		m_ShadowSimulationCount = 0;
-		m_ShadowSimulationTotalTicks = 0;
-		ResetDiagnosticLogDeduplication();
+		ResetAledResearchState();
 		ResetStartTracking();
 		ResetDisabledStartObservations();
 	}
@@ -3388,17 +2914,14 @@ namespace AmfImpact
 			m_aSlotDisconnectConfirmed.fill(false);
 			m_aPendingResetGenerationAdvance.fill(false);
 			m_aResetSawCharacterAbsence.fill(false);
-			m_aLastFrameDebugState.fill(-1);
-			m_aLastDebugFrameTeam.fill(-1);
 			m_aLastDebugFreezeState.fill(-1);
 			m_aLastDebugHookKnown.fill(-1);
 			m_aLastDebugHookState.fill(-1);
 			m_aLastDebugHookedPlayer.fill(-1);
-			m_LastDebugFrameCount = -1;
 			ResetMapInfoRequestState();
 			m_aLastDebugUiFallGeneration.fill(0);
 			m_aLastDebugUiFalls.fill(-1);
-			ResetDiagnosticLogDeduplication();
+			ResetAledResearchState();
 		}
 	}
 
@@ -3425,15 +2948,12 @@ namespace AmfImpact
 		m_aSlotDisconnectConfirmed.fill(false);
 		m_aPendingResetGenerationAdvance.fill(false);
 		m_aResetSawCharacterAbsence.fill(false);
-		m_aLastFrameDebugState.fill(-1);
-		m_aLastDebugFrameTeam.fill(-1);
 		m_aLastDebugFreezeState.fill(-1);
 		m_aLastDebugHookKnown.fill(-1);
 		m_aLastDebugHookState.fill(-1);
 		m_aLastDebugHookedPlayer.fill(-1);
-		m_LastDebugFrameCount = -1;
 		ResetMapInfoRequestState();
-		ResetDiagnosticLogDeduplication();
+		ResetAledResearchState();
 		if(m_HasCurrentRun)
 			HandleInterruptedRun(ERunResult::ABORTED_MAP_CHANGE);
 	}
@@ -3486,20 +3006,6 @@ namespace AmfImpact
 		}
 		const bool ServerNameChanged = HadPreviousContext && PreviousServerName != NewContext.m_ServerName;
 		const bool CategoryContextChanged = !HadPreviousContext || ServerChanged || MapChanged || ServerNameChanged;
-		if(g_Config.m_Debug && CategoryContextChanged)
-		{
-			const std::string DiagnosticKey = PreviousServerKey + "|" + NewContext.m_ServerKey + "|" + PreviousMap + "|" + NewContext.m_Map + "|" +
-				PreviousServerName + "|" + NewContext.m_ServerName + "|" + NewContext.m_CommunityId;
-			if(m_KogCategoryContextLastDiagnosticKey != DiagnosticKey)
-			{
-				m_KogCategoryContextLastDiagnosticKey = DiagnosticKey;
-				ImpactDebugLog("KOG_SERVER_CATEGORY event=CONTEXT previous_server_key=\"%s\" current_server_key=\"%s\" previous_map=\"%s\" current_map=\"%s\" previous_category=\"%s\" previous_rating=%d previous_server_name=\"%s\" current_server_name=\"%s\" current_game_type=\"%s\" current_community=\"%s\" current_address=\"%s\" client_state=%d server_info_type=%d server_changed=%s map_changed=%s server_name_changed=%s map_session_changed=%s",
-					PreviousServerKey.c_str(), NewContext.m_ServerKey.c_str(), PreviousMap.c_str(), NewContext.m_Map.c_str(), PreviousCategory.c_str(), PreviousRating,
-					PreviousServerName.c_str(), NewContext.m_ServerName.c_str(), ServerInfo.m_aGameType, NewContext.m_CommunityId.c_str(), aAddress, Client()->State(), ServerInfo.m_Type,
-					ServerChanged ? "YES" : "NO", MapChanged ? "YES" : "NO", ServerNameChanged ? "YES" : "NO", MapSessionChanged ? "YES" : "NO");
-			}
-		}
-
 		SMapDifficultyMetadata PassiveMetadata;
 		bool HasPassiveMetadata = IsKog && ParseKogMapInfoDifficulty(GameClient()->m_aMapDescription, NewContext.m_Map.c_str(), &PassiveMetadata);
 		if(!HasPassiveMetadata)
@@ -3515,33 +3021,27 @@ namespace AmfImpact
 				if(MapSessionChanged)
 				{
 					if(g_Config.m_Debug)
-						ImpactDebugLog("KOG_CATEGORY_CACHE_LOOKUP server_key=\"%s\" map=\"%s\" hit=YES cached_category=\"%s\" cached_rating=%d provenance=UNKNOWN_LEGACY_CACHE",
-							NewContext.m_ServerKey.c_str(), NewContext.m_Map.c_str(), CachedMetadata.m_Category.c_str(), CachedMetadata.m_Stars);
-					LogKogCategoryResolve(NewContext, NewContext.m_Map.c_str(), "", "RUNTIME_RESET", CachedMetadata.m_Category.c_str(), "CACHE", "HIT", "CACHE_LOOKUP");
+						;
+					;
 				}
 			}
 			else if(MapSessionChanged)
 			{
 				if(g_Config.m_Debug)
-					ImpactDebugLog("KOG_CATEGORY_CACHE_LOOKUP server_key=\"%s\" map=\"%s\" hit=NO cached_category=\"\" cached_rating=-1 provenance=NONE",
-						NewContext.m_ServerKey.c_str(), NewContext.m_Map.c_str());
-				LogKogCategoryResolve(NewContext, NewContext.m_Map.c_str(), "", "RUNTIME_RESET", "", "CACHE", "MISS", "CACHE_LOOKUP");
+					;
+				;
 			}
 		}
 		SMapDifficultyMetadata ServerCategoryMetadata;
 		const bool HasServerCategory = IsKog && ParseKogServerCategory(NewContext.m_ServerName.c_str(), &ServerCategoryMetadata);
 		if((MapSessionChanged || CategoryContextChanged) && IsKog && g_Config.m_Debug)
 		{
-			ImpactDebugLog("KOG_SERVER_CATEGORY event=RESOLVE server_key=\"%s\" map=\"%s\" server=\"%s\" game_type=\"%s\" raw_category_evidence=\"%s\" normalized_category=\"%s\" status=%s reason=%s",
-				NewContext.m_ServerKey.c_str(), NewContext.m_Map.c_str(), NewContext.m_ServerName.c_str(), ServerInfo.m_aGameType, NewContext.m_ServerName.c_str(),
-				HasServerCategory ? ServerCategoryMetadata.m_Category.c_str() : "", HasServerCategory ? "ACCEPTED" : "REJECTED",
-				HasServerCategory ? "CURRENT_SERVER_CONTEXT" : "NO_CANONICAL_CATEGORY_PHRASE");
+			;
 		}
 		if(MapSessionChanged && HasPassiveMetadata)
-			LogKogCategoryResolve(NewContext, NewContext.m_Map.c_str(), "", "RUNTIME_RESET", PassiveMetadata.m_Category.c_str(), "PASSIVE_SV_MAPINFO", "ACCEPTED", "PASSIVE_CURRENT_MAPINFO");
+			;
 		if(MapSessionChanged && HasServerCategory)
-			LogKogCategoryResolve(NewContext, NewContext.m_Map.c_str(), HasCachedMetadata ? CachedMetadata.m_Category.c_str() : "", HasCachedMetadata ? "CACHE" : "NONE",
-				ServerCategoryMetadata.m_Category.c_str(), "SERVER_CATEGORY", "CANDIDATE", "CURRENT_SERVER_CONTEXT");
+			;
 
 		SMapDifficultyMetadata MapDifficulty;
 		const char *pCategorySource = "NONE";
@@ -3557,8 +3057,7 @@ namespace AmfImpact
 			HasMapDifficulty = IsMapDifficultyMetadataUsable(MapDifficulty);
 			if(MapSessionChanged && HasCachedMetadata && !CachedMetadata.m_Category.empty() && !MapDifficulty.m_Category.empty() &&
 				CachedMetadata.m_Category != MapDifficulty.m_Category && std::strcmp(pCategorySource, "CACHE") != 0)
-				LogKogCategoryResolve(NewContext, NewContext.m_Map.c_str(), CachedMetadata.m_Category.c_str(), "CACHE", MapDifficulty.m_Category.c_str(), pCategorySource,
-					"ACCEPTED", "CURRENT_CATEGORY_OVERRIDES_CACHED_CATEGORY");
+				;
 		}
 		else if(HasPassiveMetadata)
 		{
@@ -3572,15 +3071,13 @@ namespace AmfImpact
 		{
 			const SKogVoteRatingLookup Lookup = LookupKogVoteListRating(GameClient()->m_Voting, NewContext.m_Map.c_str());
 			const char *pLookupStatus = Lookup.m_Accepted ? "ACCEPTED" : (Lookup.m_ExactNameMatches > 0 ? "REJECTED" : "NOT_FOUND");
-			LogKogVoteRatingLookup(NewContext.m_Map.c_str(), Lookup.m_OptionsTotal, Lookup.m_ExactNameMatches, pLookupStatus,
-				Lookup.m_Reason.c_str(), Lookup.m_RawOption.c_str(), Lookup.m_Accepted ? Lookup.m_Rating : -1);
+			;
 			if(Lookup.m_Accepted)
 			{
 				MapDifficulty.m_Stars = Lookup.m_Rating;
 				pRatingSource = "KOG_VOTE_LIST";
 				if(g_Config.m_Debug)
-					ImpactDebugLog("KOG_VOTE_METADATA_MATCH map=\"%s\" raw_option=\"%s\" rating=%d status=ACCEPTED",
-						NewContext.m_Map.c_str(), Lookup.m_RawOption.c_str(), Lookup.m_Rating);
+					;
 			}
 		}
 		if(HasMapDifficulty)
@@ -3610,32 +3107,21 @@ namespace AmfImpact
 			const bool CurrentCategoryIsAuthoritative = std::strcmp(pCategorySource, "PASSIVE_SV_MAPINFO") == 0 || std::strcmp(pCategorySource, "SERVER_CATEGORY") == 0;
 			const bool RunMetadataChanged = CurrentCategoryIsAuthoritative ? m_CurrentRun.UpdateAuthoritativeMapDifficultyMetadata(ResolvedMetadata) : m_CurrentRun.UpdateMapDifficultyMetadata(ResolvedMetadata);
 			if(RunMetadataChanged && g_Config.m_Debug)
-				ImpactDebugLog("KOG_CATEGORY_ACTIVE_RUN map=\"%s\" category_before=\"%s\" category_after=\"%s\" rating_before=%d rating_after=%d category_source=%s rating_source=%s",
-					NewContext.m_Map.c_str(), PreviousRunCategory.c_str(), m_CurrentRun.Context().m_MapDifficulty.c_str(), PreviousRunRating, m_CurrentRun.Context().m_MapStars,
-					pCategorySource, pRatingSource);
+				;
 		}
 		if(g_Config.m_Debug && (MapSessionChanged || CategoryContextChanged))
 		{
 			const char *pStatus = !m_HasCurrentRun ? "REJECTED" : !ActiveRunIdentityMatches ? "REJECTED" : !HasResolvedMetadata ? "REJECTED" : "ACCEPTED";
 			const char *pReason = !m_HasCurrentRun ? "NO_ACTIVE_RUN" : !ActiveRunIdentityMatches ? "RUN_IDENTITY_MISMATCH" : !HasResolvedMetadata ? "NO_RESOLVED_METADATA" : "RUNTIME_PROPAGATED_OR_UNCHANGED";
-			ImpactDebugLog("KOG_DIFFICULTY_ACTIVE_RUN event=REFRESH run_id=%llu server_key=\"%s\" run_server_key=\"%s\" map=\"%s\" run_map=\"%s\" previous_difficulty=\"%s\" candidate_difficulty=\"%s\" new_difficulty=\"%s\" rating=%d source=%s status=%s reason=%s",
-				static_cast<unsigned long long>(m_HasCurrentRun ? m_CurrentRun.RunId() : 0), NewContext.m_ServerKey.c_str(), m_HasCurrentRun ? m_CurrentRun.Context().m_ServerKey.c_str() : "",
-				NewContext.m_Map.c_str(), m_HasCurrentRun ? m_CurrentRun.Context().m_Map.c_str() : "", PreviousRunCategory.c_str(),
-				MapDifficulty.m_Category.c_str(), m_HasCurrentRun && ActiveRunIdentityMatches ? m_CurrentRun.Context().m_MapDifficulty.c_str() : "", NewContext.m_MapStars,
-				pCategorySource, pStatus, pReason);
+			;
 		}
 		if(g_Config.m_Debug && (MapSessionChanged || !m_ServerContextKnown || m_ServerContext.m_Map != NewContext.m_Map ||
 			m_ServerContext.m_MapDifficulty != NewContext.m_MapDifficulty || m_ServerContext.m_MapStars != NewContext.m_MapStars))
-			ImpactDebugLog("KOG_CATEGORY_RUNTIME server_key=\"%s\" previous_server_key=\"%s\" previous_map=\"%s\" map=\"%s\" previous_category=\"%s\" category=\"%s\" previous_rating=%d rating=%d category_source=%s rating_source=%s server_changed=%s map_changed=%s map_session_changed=%s",
-				NewContext.m_ServerKey.c_str(), PreviousServerKey.c_str(), PreviousMap.c_str(), NewContext.m_Map.c_str(), PreviousCategory.c_str(), NewContext.m_MapDifficulty.c_str(), PreviousRating, NewContext.m_MapStars,
-				NewContext.m_MapDifficulty.empty() && std::strcmp(pCategorySource, "NONE") == 0 ? "NONE" : pCategorySource,
-				pRatingSource, ServerChanged ? "YES" : "NO", MapChanged ? "YES" : "NO", MapSessionChanged ? "YES" : "NO");
+			;
 		if(g_Config.m_Debug && (MapSessionChanged || !m_ServerContextKnown || m_ServerContext.m_Map != NewContext.m_Map ||
 			m_ServerContext.m_MapDifficulty != NewContext.m_MapDifficulty || m_ServerContext.m_MapStars != NewContext.m_MapStars))
-			ImpactDebugLog("KOG_DIFFICULTY_RUNTIME event=RESOLVE server_key=\"%s\" map=\"%s\" previous_difficulty=\"%s\" candidate_difficulty=\"%s\" new_difficulty=\"%s\" rating=%d source=%s status=%s reason=%s",
-				NewContext.m_ServerKey.c_str(), NewContext.m_Map.c_str(), PreviousCategory.c_str(), MapDifficulty.m_Category.c_str(), NewContext.m_MapDifficulty.c_str(), NewContext.m_MapStars,
-				pCategorySource, NewContext.m_MapDifficulty.empty() ? "REJECTED" : "ACCEPTED", NewContext.m_MapDifficulty.empty() ? "NO_CATEGORY" : "RESOLVED");
-		LogMapMetadataResolution(pMetadataSource, NewContext, 0, HasMapDifficulty ? nullptr : (IsKog ? "WAITING_FOR_MAPINFO" : "PASSIVE_METADATA_UNAVAILABLE"));
+			;
+		;
 		MaybeRequestKogMapInfo(NewContext, Client()->GameTick(0));
 		const bool Changed = ServerChanged || MapChanged;
 		if(pChanged)
@@ -3719,11 +3205,7 @@ namespace AmfImpact
 				const bool RosterMember = m_HasCurrentRun && m_CurrentRun.HasParticipant(Participant);
 				const bool Started = m_HasCurrentRun && m_CurrentRun.HasStartedParticipant(Participant);
 				const bool Engaged = m_HasCurrentRun && m_CurrentRun.IsParticipantEngaged(Participant);
-				ImpactDebugLog("PARTICIPANT_DISCOVERY server_tick=%lld client_id=%d generation=%u team_id=%d player_info_known=%d team_member=%d roster_member=%d started=%d engaged=%d eligible=%d current_character_known=%d previous_character_known=%d present=%d",
-					static_cast<long long>(CurrentTick()), ClientId, m_aSlotGeneration[ClientId], TeamId,
-					GameClient()->m_Snap.m_apPlayerInfos[ClientId] != nullptr ? 1 : 0, TeamMember ? 1 : 0,
-					RosterMember ? 1 : 0, Started ? 1 : 0, Engaged ? 1 : 0, RosterMember ? 1 : 0, RawCurrent.m_FromRawCurrentSnapshot ? 1 : 0,
-					RawPrevious.m_FromRawPreviousSnapshot ? 1 : 0, Observed ? 1 : 0);
+				;
 			}
 		}
 	}
@@ -3773,8 +3255,7 @@ namespace AmfImpact
 			m_RunCompletionToast = {};
 			m_LastLocalProcessingEnabled = false;
 			ResetDisabledStartObservations();
-			ImpactDebugLog("LOCAL_PROCESSING_DISABLED run_locked=%d team_id=%d",
-				m_LocalRunEnableGate.m_RunLocked ? 1 : 0, m_LocalRunEnableGate.m_TeamId);
+			;
 			return false;
 		}
 
@@ -3787,7 +3268,7 @@ namespace AmfImpact
 		{
 			g_Config.m_AmfImpactStatisticsAccess = 0;
 			GameClient()->m_Menus.ShowAmfRunStatisticsEnableWarning();
-			ImpactDebugLog("LOCAL_PROCESSING_ENABLE_REJECTED team_id=%d reason='active run must be reset first'", m_LocalRunEnableGate.m_TeamId);
+			;
 			return false;
 		}
 
@@ -3886,8 +3367,7 @@ namespace AmfImpact
 			if(AuthoritativeStart || (TeamContextConfirmed && (StartSignal || DeferredStart)))
 			{
 				m_LocalRunEnableGate.LockForStartedRun(SelectedTeamId);
-				ImpactDebugLog("LOCAL_PROCESSING_RUN_LOCKED server_tick=%lld team_id=%d client_id=%d source=%s",
-					static_cast<long long>(CurrentTick()), SelectedTeamId, ClientId, AuthoritativeStart ? "sixup_race_start" : (DeferredStart ? "deferred_start" : "raw_start_crossing"));
+				;
 				return;
 			}
 			if(StartSignal && !TeamContextConfirmed)
@@ -3949,9 +3429,7 @@ namespace AmfImpact
 				m_aStartOnTile[ClientId] = false;
 				m_aStartLastCharacterTick[ClientId] = RawCurrent.m_FromRawCurrentSnapshot ? Character.m_Cur.m_Tick : -1;
 				m_aStartDebugGeneration[ClientId] = Generation;
-				ImpactDebugLog("START_AUTHORITATIVE_RECOVERY server_tick=%lld client_id=%d generation=%u team_id=%d race_start_tick=%lld player_info=1 current_character=%d previous_character=%d source='sixup PlayerInfoRace'",
-					static_cast<long long>(StartBatch.m_ServerTick), ClientId, Generation, TeamId, static_cast<long long>(RaceStartTick),
-					RawCurrent.m_FromRawCurrentSnapshot ? 1 : 0, RawPrevious.m_FromRawPreviousSnapshot ? 1 : 0);
+				;
 				SImpactEvent Event;
 				Event.m_EventId = m_NextEventId++;
 				Event.m_Type = EImpactEventType::START_CROSSING;
@@ -4029,11 +3507,7 @@ namespace AmfImpact
 				if(!ShouldLogStartObservation)
 					return;
 				const vec2 LoggedPrevPos = PreviousCharacterKnown ? PrevPos : vec2(-1.0f, -1.0f);
-				ImpactDebugLog("START_OBSERVATION server_tick=%lld client_id=%d generation=%u team_id=%d previous_position_known=%d previous_position=%d,%d current_position=%d,%d current_on_start=%d previous_on_start=%d segment_crosses_start=%d deferred_start=%d already_started=%d result=%s",
-					static_cast<long long>(StartBatch.m_ServerTick), ClientId, Generation, TeamId, PreviousCharacterKnown ? 1 : 0,
-					static_cast<int>(LoggedPrevPos.x), static_cast<int>(LoggedPrevPos.y), static_cast<int>(Pos.x), static_cast<int>(Pos.y),
-					OnStartTile ? 1 : 0, PreviousOnStartTile ? 1 : 0, CrossedStart ? 1 : 0, DeferredStartObservation ? 1 : 0,
-					AlreadyStarted ? 1 : 0, pResult);
+				;
 				m_aStartDebugGeneration[ClientId] = Generation;
 			};
 			if(m_aStartTrackingGeneration[ClientId] != Generation)
@@ -4058,8 +3532,7 @@ namespace AmfImpact
 					LogStartObservation("accepted_deferred");
 					if(g_Config.m_Debug)
 						log_debug("amf-impact", "deferred start candidate accepted client=%d generation=%u team=%d team_member=1 start_tile=0 started=0 eligible=1 reason='first start observation preceded valid team context'", ClientId, Generation, TeamId);
-					ImpactDebugLog("START_CROSSING server_tick=%lld client_id=%d generation=%u team_id=%d started=1 eligible=1 start_tile=%d crossing=deferred first_observation=1 reason='first start observation preceded valid team context'",
-						static_cast<long long>(DeferredStartTick), ClientId, Generation, TeamId, OnStartTile ? 1 : 0);
+					;
 					m_aStartTrackingGeneration[ClientId] = Generation;
 					m_aStartTrackingTeam[ClientId] = TeamId;
 					m_aStartOnTile[ClientId] = OnStartTile;
@@ -4092,8 +3565,7 @@ namespace AmfImpact
 					if(StartSignal && g_Config.m_Debug)
 						log_debug("amf-impact", "start observation deferred client=%d generation=%u team=%d reason='team context not yet valid'", ClientId, Generation, TeamId);
 					if(StartSignal)
-						ImpactDebugLog("START_DEFERRED server_tick=%lld client_id=%d generation=%u team_id=%d started=0 eligible=0 start_tile=%d reason='team context not yet valid'",
-							static_cast<long long>(StartBatch.m_ServerTick), ClientId, Generation, TeamId, OnStartTile ? 1 : 0);
+						;
 					if(StartSignal)
 					{
 						m_aDeferredStartGeneration[ClientId] = Generation;
@@ -4118,8 +3590,7 @@ namespace AmfImpact
 					LogStartObservation("accepted");
 					if(g_Config.m_Debug)
 						log_debug("amf-impact", "start candidate accepted client=%d generation=%u team=%d team_member=1 start_tile=%d started=0 eligible=1 first_current=%d crossed=%d", ClientId, Generation, TeamId, OnStartTile ? 1 : 0, RawPrevious.m_FromRawPreviousSnapshot ? 0 : 1, CrossedStart ? 1 : 0);
-					ImpactDebugLog("START_CROSSING server_tick=%lld client_id=%d generation=%u team_id=%d started=1 eligible=1 start_tile=%d crossing=%d first_current=%d reason='authoritative start observation'",
-						static_cast<long long>(StartBatch.m_ServerTick), ClientId, Generation, TeamId, OnStartTile ? 1 : 0, CrossedStart ? 1 : 0, RawPrevious.m_FromRawPreviousSnapshot ? 0 : 1);
+					;
 					SImpactEvent Event;
 					Event.m_EventId = m_NextEventId++;
 					Event.m_Type = EImpactEventType::START_CROSSING;
@@ -4140,9 +3611,7 @@ namespace AmfImpact
 				else if(StartSignal)
 				{
 					LogStartObservation(AlreadyStarted ? "already_started" : "rejected_team");
-					ImpactDebugLog("START_REJECTED server_tick=%lld client_id=%d generation=%u team_id=%d started=%d eligible=0 start_tile=%d reason='%s'",
-						static_cast<long long>(StartBatch.m_ServerTick), ClientId, Generation, TeamId, AlreadyStarted ? 1 : 0, OnStartTile ? 1 : 0,
-						AlreadyStarted ? "already started" : "invalid or different team");
+					;
 				}
 				else
 					LogStartObservation("not_start");
@@ -4158,8 +3627,7 @@ namespace AmfImpact
 				LogStartObservation("deferred");
 				if(g_Config.m_Debug)
 					log_debug("amf-impact", "start observation deferred client=%d generation=%u team=%d reason='team context not yet valid after movement baseline'", ClientId, Generation, TeamId);
-				ImpactDebugLog("START_DEFERRED server_tick=%lld client_id=%d generation=%u team_id=%d started=0 eligible=0 start_tile=%d reason='team context not yet valid after movement baseline'",
-					static_cast<long long>(StartBatch.m_ServerTick), ClientId, Generation, TeamId, OnStartTile ? 1 : 0);
+				;
 				m_aDeferredStartGeneration[ClientId] = Generation;
 				m_aDeferredStartTeam[ClientId] = TeamId;
 				m_aDeferredStartObservation[ClientId] = true;
@@ -4182,8 +3650,7 @@ namespace AmfImpact
 				LogStartObservation("accepted_deferred");
 				if(g_Config.m_Debug)
 					log_debug("amf-impact", "deferred start candidate accepted client=%d generation=%u team=%d team_member=1 start_tile=%d started=0 eligible=1 reason='first start observation preceded valid team context'", ClientId, Generation, TeamId, OnStartTile ? 1 : 0);
-				ImpactDebugLog("START_CROSSING server_tick=%lld client_id=%d generation=%u team_id=%d started=1 eligible=1 start_tile=%d crossing=deferred first_observation=0 reason='first start observation preceded valid team context'",
-					static_cast<long long>(DeferredStartTick), ClientId, Generation, TeamId, OnStartTile ? 1 : 0);
+				;
 				m_aStartTrackingTeam[ClientId] = TeamId;
 				m_aStartOnTile[ClientId] = OnStartTile;
 				m_aStartLastCharacterTick[ClientId] = Character.m_Cur.m_Tick;
@@ -4215,9 +3682,7 @@ namespace AmfImpact
 				LogStartObservation("accepted");
 				if(g_Config.m_Debug)
 					log_debug("amf-impact", "start candidate accepted client=%d generation=%u team=%d team_member=1 start_tile=%d started=0 eligible=1 crossed=%d current_character=%d previous_character=%d", ClientId, Generation, TeamId, OnStartTile ? 1 : 0, CrossedStart ? 1 : 0, RawCurrent.m_FromRawCurrentSnapshot ? 1 : 0, RawPrevious.m_FromRawPreviousSnapshot ? 1 : 0);
-				ImpactDebugLog("START_CROSSING server_tick=%lld client_id=%d generation=%u team_id=%d started=1 eligible=1 start_tile=%d crossing=%d current_character=%d previous_character=%d reason='start transition'",
-					static_cast<long long>(StartBatch.m_ServerTick), ClientId, Generation, TeamId, OnStartTile ? 1 : 0, CrossedStart ? 1 : 0,
-					RawCurrent.m_FromRawCurrentSnapshot ? 1 : 0, RawPrevious.m_FromRawPreviousSnapshot ? 1 : 0);
+				;
 				SImpactEvent Event;
 				Event.m_EventId = m_NextEventId++;
 				Event.m_Type = EImpactEventType::START_CROSSING;
@@ -4238,9 +3703,7 @@ namespace AmfImpact
 			else if(StartSignal)
 			{
 				LogStartObservation(AlreadyStarted ? "already_started" : "rejected_team");
-				ImpactDebugLog("START_REJECTED server_tick=%lld client_id=%d generation=%u team_id=%d started=%d eligible=0 start_tile=%d reason='%s'",
-					static_cast<long long>(StartBatch.m_ServerTick), ClientId, Generation, TeamId, AlreadyStarted ? 1 : 0, OnStartTile ? 1 : 0,
-					AlreadyStarted ? "already started" : !IsValidImpactTeam(TeamId) ? "invalid team" : "different run team");
+				;
 			}
 			else
 				LogStartObservation("not_start");
@@ -4291,9 +3754,7 @@ namespace AmfImpact
 				m_CurrentRun.UpdateParticipantName(Participant.m_Id, pName);
 			if(Present != Participant.m_Present)
 			{
-				ImpactDebugLog("PARTICIPANT_PRESENCE server_tick=%lld client_id=%d generation=%u team_id=%d present=%d started=1 eligible=%d reason='confirmed team membership/presence transition'",
-					static_cast<long long>(PresenceBatch.m_ServerTick), Participant.m_Id.m_ClientId, Participant.m_Id.m_SlotGeneration,
-					m_CurrentRun.Context().m_TeamId, Present ? 1 : 0, Present ? 1 : 0);
+				;
 				SImpactEvent Event;
 				Event.m_EventId = m_NextEventId++;
 				Event.m_Type = EImpactEventType::PARTICIPANT_PRESENCE;
@@ -4366,6 +3827,7 @@ namespace AmfImpact
 	{
 		if(!m_HasCurrentRun || !m_CurrentRun.HasParticipant(Participant) || m_CurrentRun.IsParticipantFinalized(Participant))
 			return;
+		CImpactKillProfileScope Profile("participant-finalize", m_CurrentRun.RunId());
 		CaptureParticipantCosmetics(Participant);
 		SImpactEvent Event;
 		Event.m_Type = EImpactEventType::PARTICIPANT_FINALIZED;
@@ -4432,15 +3894,17 @@ namespace AmfImpact
 	{
 		if(m_HasCurrentRun || !m_ServerContextKnown || !IsValidImpactTeam(TeamId))
 			return;
+		// Never block server entry on history parsing. A valid compact index is
+		// required before allocating a persistent RunId.
+		if(!m_HistoryIndexReady)
+			return;
 		m_ServerContext.m_TeamId = TeamId;
 		m_CurrentRun.Initialize(m_NextRunId++, m_ServerContext);
 		m_Phase2.Reset();
 		m_Phase2.SetRunContext(m_CurrentRun.RunId(), TeamId);
 		m_HasCurrentRun = true;
 		if(g_Config.m_Debug)
-			ImpactDebugLog("KOG_DIFFICULTY_ACTIVE_RUN event=CREATE run_id=%llu server_key=\"%s\" map=\"%s\" previous_difficulty=\"\" candidate_difficulty=\"%s\" new_difficulty=\"%s\" rating=%d source=SERVER_CONTEXT status=ACCEPTED reason=RUN_INITIALIZED",
-				static_cast<unsigned long long>(m_CurrentRun.RunId()), m_CurrentRun.Context().m_ServerKey.c_str(), m_CurrentRun.Context().m_Map.c_str(),
-				m_ServerContext.m_MapDifficulty.c_str(), m_CurrentRun.Context().m_MapDifficulty.c_str(), m_CurrentRun.Context().m_MapStars);
+			;
 	}
 
 	void CImpactSystem::ReconcileCurrentTeamRoster(int64_t Tick, const STickEventBatch *pStartBatch)
@@ -4523,16 +3987,13 @@ namespace AmfImpact
 		return IsLocalRunViewFinalized(m_CurrentRun, LocalClientId) ? nullptr : &m_CurrentRun;
 	}
 
-	const SRunSnapshot *CImpactSystem::LocalResetSnapshot() const
+	const SRunSnapshot *CImpactSystem::LocalResetSnapshot()
 	{
 		if(m_LocalResetSnapshot.m_RunId == 0)
 			return nullptr;
 		if(const SRunSnapshot *pPending = PendingSaveRun(m_LocalResetSnapshot.m_RunId))
 			return pPending;
-		for(const SRunSnapshot &SnapshotData : m_vHistory)
-			if(SnapshotData.m_RunId == m_LocalResetSnapshot.m_RunId)
-				return &SnapshotData;
-		return nullptr;
+	return HistoryRun(m_LocalResetSnapshot.m_RunId);
 	}
 
 	int CImpactSystem::TeamMemberCount() const
@@ -4565,7 +4026,7 @@ namespace AmfImpact
 			return;
 		m_aLastDebugUiFallGeneration[ClientId] = Participant.m_SlotGeneration;
 		m_aLastDebugUiFalls[ClientId] = Falls;
-		ImpactDebugLog("UI_FALL_VALUE server_tick=%lld client_id=%d generation=%u falls=%d", static_cast<long long>(CurrentTick()), ClientId, Participant.m_SlotGeneration, Falls);
+		;
 	}
 
 	bool CImpactSystem::CanCollect() const
@@ -4632,24 +4093,207 @@ namespace AmfImpact
 		return static_cast<int>((Remaining + Frequency - 1) / Frequency);
 	}
 
-	bool CImpactSystem::HistoryContainsRun(uint64_t RunId) const
+	bool CImpactSystem::HistoryContainsRun(uint64_t RunId)
 	{
-		return RunId != 0 && std::any_of(m_vHistory.begin(), m_vHistory.end(), [RunId](const SRunSnapshot &SnapshotData) {
+		if(RunId == 0)
+			return false;
+		if(std::find(m_vPendingHistoryDeletes.begin(), m_vPendingHistoryDeletes.end(), RunId) != m_vPendingHistoryDeletes.end())
+			return false;
+		const bool InHistory = std::any_of(m_vPersistentHistoryIndex.begin(), m_vPersistentHistoryIndex.end(), [RunId](const SRunHistoryIndexEntry &Entry) {
+			return Entry.m_Summary.m_RunId == RunId;
+		});
+		return InHistory || std::any_of(m_vPendingHistoryRuns.begin(), m_vPendingHistoryRuns.end(), [RunId](const SRunSnapshot &SnapshotData) {
 			return SnapshotData.m_RunId == RunId;
 		});
 	}
 
+	void CImpactSystem::RebuildVisibleHistoryIndex()
+	{
+		m_vHistoryIndex = m_vPersistentHistoryIndex;
+		for(const SRunSnapshot &SnapshotData : m_vPendingHistoryRuns)
+		{
+			if(std::find(m_vPendingHistoryDeletes.begin(), m_vPendingHistoryDeletes.end(), SnapshotData.m_RunId) != m_vPendingHistoryDeletes.end())
+				continue;
+			const bool AlreadyStored = std::any_of(m_vPersistentHistoryIndex.begin(), m_vPersistentHistoryIndex.end(), [&SnapshotData](const SRunHistoryIndexEntry &Entry) {
+				return Entry.m_Summary.m_RunId == SnapshotData.m_RunId;
+			});
+			if(AlreadyStored)
+				continue;
+			SRunHistoryIndexEntry Entry;
+			SRunSnapshot &Summary = Entry.m_Summary;
+			Summary.m_RunId = SnapshotData.m_RunId;
+			Summary.m_RunUid = SnapshotData.m_RunUid;
+			Summary.m_Context.m_ServerName = SnapshotData.m_Context.m_ServerName;
+			Summary.m_Context.m_Map = SnapshotData.m_Context.m_Map;
+			Summary.m_Context.m_MapDifficulty = SnapshotData.m_Context.m_MapDifficulty;
+			Summary.m_Context.m_MapStars = SnapshotData.m_Context.m_MapStars;
+			Summary.m_Context.m_TickSpeed = SnapshotData.m_Context.m_TickSpeed;
+			Summary.m_State = SnapshotData.m_State;
+			Summary.m_Result = SnapshotData.m_Result;
+			Summary.m_RunStartedTick = SnapshotData.m_RunStartedTick;
+			Summary.m_ActiveAnalysisTicks = SnapshotData.m_ActiveAnalysisTicks;
+			Summary.m_EndTick = SnapshotData.m_EndTick;
+			Summary.m_AuthoritativeFinishTimeMillis = SnapshotData.m_AuthoritativeFinishTimeMillis;
+			Summary.m_SavedAt = SnapshotData.m_SavedAt;
+			Entry.m_ParticipantCount = SnapshotData.m_vParticipants.size();
+			Entry.m_PendingPersistence = true;
+			m_vHistoryIndex.push_back(std::move(Entry));
+		}
+		if(!m_vPendingHistoryDeletes.empty())
+			m_vHistoryIndex.erase(std::remove_if(m_vHistoryIndex.begin(), m_vHistoryIndex.end(), [this](const SRunHistoryIndexEntry &Entry) {
+				return std::find(m_vPendingHistoryDeletes.begin(), m_vPendingHistoryDeletes.end(), Entry.m_Summary.m_RunId) != m_vPendingHistoryDeletes.end();
+			}), m_vHistoryIndex.end());
+	}
+
+	void CImpactSystem::RemovePendingHistoryRun(uint64_t RunId)
+	{
+		m_vPendingHistoryRuns.erase(std::remove_if(m_vPendingHistoryRuns.begin(), m_vPendingHistoryRuns.end(), [RunId](const SRunSnapshot &SnapshotData) {
+			return SnapshotData.m_RunId == RunId;
+		}), m_vPendingHistoryRuns.end());
+	}
+
+	bool CImpactSystem::QueueHistoryRun(const SRunSnapshot &SnapshotData, bool AlreadyPersistedToOutbox)
+	{
+		if(SnapshotData.m_RunId == 0 || Storage() == nullptr)
+			return false;
+		if(std::any_of(m_vPersistentHistoryIndex.begin(), m_vPersistentHistoryIndex.end(), [&SnapshotData](const SRunHistoryIndexEntry &Entry) {
+			return Entry.m_Summary.m_RunId == SnapshotData.m_RunId;
+		}))
+		{
+			CPersistence::RemovePendingHistoryRun(Storage(), SnapshotData.m_RunId);
+			RemovePendingHistoryRun(SnapshotData.m_RunId);
+			RebuildVisibleHistoryIndex();
+			return true;
+		}
+		if(std::find(m_vPendingHistoryDeletes.begin(), m_vPendingHistoryDeletes.end(), SnapshotData.m_RunId) != m_vPendingHistoryDeletes.end())
+			return false;
+		const auto Existing = std::find_if(m_vPendingHistoryRuns.begin(), m_vPendingHistoryRuns.end(), [&SnapshotData](const SRunSnapshot &Pending) {
+			return Pending.m_RunId == SnapshotData.m_RunId;
+		});
+		if(Existing == m_vPendingHistoryRuns.end())
+		{
+			const auto Started = std::getenv("AMF_KILL_PROFILE") != nullptr ? time_get_nanoseconds() : std::chrono::nanoseconds{};
+			if(!AlreadyPersistedToOutbox && !CPersistence::SavePendingHistoryRun(Storage(), SnapshotData))
+				return false;
+			if(Started.count() != 0)
+				log_info("amf-impact-profile", "scope=history-outbox-stage run_id=%llu duration_ms=%.3f",
+					static_cast<unsigned long long>(SnapshotData.m_RunId),
+					std::chrono::duration<double, std::milli>(time_get_nanoseconds() - Started).count());
+			m_vPendingHistoryRuns.push_back(SnapshotData);
+		}
+		if(!m_pHistoryPersistenceQueue || m_bImpactPersistenceShuttingDown)
+			return AppendHistoryRun(SnapshotData);
+		if(std::find(m_vQueuedHistoryRunIds.begin(), m_vQueuedHistoryRunIds.end(), SnapshotData.m_RunId) == m_vQueuedHistoryRunIds.end())
+		{
+			m_vQueuedHistoryRunIds.push_back(SnapshotData.m_RunId);
+			m_pHistoryPersistenceQueue->Append(SnapshotData);
+		}
+		RebuildVisibleHistoryIndex();
+		return true;
+	}
+
+	void CImpactSystem::QueuePendingHistoryOperations()
+	{
+		if(!m_pHistoryPersistenceQueue || m_bImpactPersistenceShuttingDown)
+			return;
+		for(auto It = m_vPendingHistoryRuns.begin(); It != m_vPendingHistoryRuns.end();)
+		{
+			const uint64_t RunId = It->m_RunId;
+			const bool DeletePending = std::find(m_vPendingHistoryDeletes.begin(), m_vPendingHistoryDeletes.end(), RunId) != m_vPendingHistoryDeletes.end();
+			const bool AlreadyStored = std::any_of(m_vPersistentHistoryIndex.begin(), m_vPersistentHistoryIndex.end(), [RunId](const SRunHistoryIndexEntry &Entry) {
+				return Entry.m_Summary.m_RunId == RunId;
+			});
+			if(!ShouldQueuePendingHistoryAppend(DeletePending, AlreadyStored))
+			{
+				CPersistence::RemovePendingHistoryRun(Storage(), RunId);
+				It = m_vPendingHistoryRuns.erase(It);
+				continue;
+			}
+			if(std::find(m_vQueuedHistoryRunIds.begin(), m_vQueuedHistoryRunIds.end(), RunId) == m_vQueuedHistoryRunIds.end())
+			{
+				m_vQueuedHistoryRunIds.push_back(RunId);
+				m_pHistoryPersistenceQueue->Append(*It);
+			}
+			++It;
+		}
+		for(uint64_t RunId : m_vPendingHistoryDeletes)
+			if(std::find(m_vQueuedHistoryDeleteIds.begin(), m_vQueuedHistoryDeleteIds.end(), RunId) == m_vQueuedHistoryDeleteIds.end())
+			{
+				m_vQueuedHistoryDeleteIds.push_back(RunId);
+				m_pHistoryPersistenceQueue->Delete(RunId);
+			}
+		RebuildVisibleHistoryIndex();
+	}
+
+	void CImpactSystem::PumpHistoryPersistence()
+	{
+		if(!m_pHistoryPersistenceQueue)
+			return;
+		CHistoryPersistenceQueue::SCompletion Completion;
+		while(m_pHistoryPersistenceQueue->TryTakeCompletion(&Completion))
+		{
+			auto &vQueuedIds = Completion.m_Type == CHistoryPersistenceQueue::EOperation::APPEND ? m_vQueuedHistoryRunIds : m_vQueuedHistoryDeleteIds;
+			vQueuedIds.erase(std::remove(vQueuedIds.begin(), vQueuedIds.end(), Completion.m_RunId), vQueuedIds.end());
+			if(!Completion.m_Succeeded)
+			{
+				m_HistoryPersistenceRetryAt = time_get() + 5 * std::max<int64_t>(1, time_freq());
+				continue;
+			}
+			m_vPersistentHistoryIndex = std::move(Completion.m_vEntries);
+			if(Completion.m_Type == CHistoryPersistenceQueue::EOperation::APPEND)
+			{
+				const auto Pending = std::find_if(m_vPendingHistoryRuns.begin(), m_vPendingHistoryRuns.end(), [&Completion](const SRunSnapshot &SnapshotData) {
+					return SnapshotData.m_RunId == Completion.m_RunId;
+				});
+				if(Pending != m_vPendingHistoryRuns.end())
+				{
+					if(m_RunCompletionToast.m_RunId == Completion.m_RunId && m_RunCompletionToast.m_Active)
+						m_RunCompletionToast.m_PendingSave = false;
+					RemovePendingHistoryRun(Completion.m_RunId);
+				}
+			}
+			else
+			{
+				m_vPendingHistoryDeletes.erase(std::remove(m_vPendingHistoryDeletes.begin(), m_vPendingHistoryDeletes.end(), Completion.m_RunId), m_vPendingHistoryDeletes.end());
+				RemovePendingHistoryRun(Completion.m_RunId);
+			}
+			m_HistoryDetailCacheValid = false;
+			RebuildVisibleHistoryIndex();
+		}
+	}
+
+	void CImpactSystem::RetryPendingHistoryOperations()
+	{
+		if(m_HistoryPersistenceRetryAt == 0 || time_get() < m_HistoryPersistenceRetryAt)
+			return;
+		m_HistoryPersistenceRetryAt = 0;
+		QueuePendingHistoryOperations();
+	}
+
 	bool CImpactSystem::AppendHistoryRun(const SRunSnapshot &SnapshotData)
 	{
-		if(!m_HistoryLoadSucceeded || SnapshotData.m_RunId == 0)
+		if(!m_HistoryIndexReady || Storage() == nullptr || SnapshotData.m_RunId == 0)
 			return false;
-		if(HistoryContainsRun(SnapshotData.m_RunId))
+		if(std::any_of(m_vPersistentHistoryIndex.begin(), m_vPersistentHistoryIndex.end(), [&SnapshotData](const SRunHistoryIndexEntry &Entry) {
+			return Entry.m_Summary.m_RunId == SnapshotData.m_RunId;
+		}))
+		{
+			CPersistence::RemovePendingHistoryRun(Storage(), SnapshotData.m_RunId);
+			RemovePendingHistoryRun(SnapshotData.m_RunId);
+			RebuildVisibleHistoryIndex();
 			return true;
-		m_vHistory.push_back(SnapshotData);
-		LogDifficultyResult("HISTORY_APPEND", SnapshotData, "FINALIZED_SNAPSHOT", "ACCEPTED", "HISTORY_ENTRY_CREATED");
-		if(CPersistence::SaveHistory(Storage(), m_vHistory, m_HistoryLoadSucceeded))
+		}
+		if(std::find(m_vPendingHistoryDeletes.begin(), m_vPendingHistoryDeletes.end(), SnapshotData.m_RunId) != m_vPendingHistoryDeletes.end())
+			return false;
+		;
+		if(CPersistence::AppendHistoryRunAtomic(Storage(), SnapshotData, &m_vPersistentHistoryIndex))
+		{
+			CPersistence::RemovePendingHistoryRun(Storage(), SnapshotData.m_RunId);
+			RemovePendingHistoryRun(SnapshotData.m_RunId);
+			RebuildVisibleHistoryIndex();
+			m_HistoryDetailCacheValid = false;
 			return true;
-		m_vHistory.pop_back();
+		}
 		log_warn("amf-impact", "failed to persist finalized run %llu", static_cast<unsigned long long>(SnapshotData.m_RunId));
 		return false;
 	}
@@ -4666,11 +4310,8 @@ namespace AmfImpact
 		Pending.m_Snapshot = SnapshotData;
 		Pending.m_Deadline = time_get() + static_cast<int64_t>(SHORT_RUN_DECISION_SECONDS) * Frequency;
 		m_vPendingSaveRuns.push_back(std::move(Pending));
-		LogDifficultyResult("PENDING_SAVE_COPY", m_vPendingSaveRuns.back().m_Snapshot, "FINALIZED_SNAPSHOT", "ACCEPTED", "PENDING_ENTRY_CREATED");
-		ImpactDebugLog("RUN_SAVE_PENDING run_id=%llu result=%s active_ticks=%lld deadline=%lld queue_size=%zu",
-			static_cast<unsigned long long>(SnapshotData.m_RunId), RunResultName(SnapshotData.m_Result),
-			static_cast<long long>(SnapshotData.m_ActiveAnalysisTicks), static_cast<long long>(m_vPendingSaveRuns.back().m_Deadline),
-			m_vPendingSaveRuns.size());
+		;
+		;
 	}
 
 	void CImpactSystem::ExpirePendingSaveRuns()
@@ -4684,8 +4325,7 @@ namespace AmfImpact
 				++It;
 				continue;
 			}
-			ImpactDebugLog("RUN_SAVE_DISCARDED run_id=%llu reason='decision timeout' queue_size=%zu",
-				static_cast<unsigned long long>(It->m_Snapshot.m_RunId), m_vPendingSaveRuns.size() - 1);
+			;
 			ExpiredAny = true;
 			It = m_vPendingSaveRuns.erase(It);
 		}
@@ -4698,7 +4338,8 @@ namespace AmfImpact
 
 	void CImpactSystem::FinalizeRunSnapshot(const SRunSnapshot &SnapshotData, bool RemoveActiveFile)
 	{
-		LogDifficultyResult("FINALIZE_INPUT", SnapshotData, "ACTIVE_RUN", "ACCEPTED", "FINALIZED_SNAPSHOT");
+		CImpactKillProfileScope Profile("finalize-run-snapshot", SnapshotData.m_RunId);
+		;
 		// This only controls the presentation notice; the save decision below remains authoritative.
 		const bool ShowCompletionToast = IsStatisticsUiAccessible(g_Config.m_AmfImpactStatisticsAccess) &&
 			(SnapshotData.m_Result == ERunResult::FINISHED || IsResetRelatedToastResult(SnapshotData.m_Result));
@@ -4712,9 +4353,11 @@ namespace AmfImpact
 		};
 		if(ShouldAutoSaveFinalizedRun(SnapshotData.m_Result, SnapshotData.m_ActiveAnalysisTicks, SnapshotData.m_Context.m_TickSpeed))
 		{
-			// A failed atomic write leaves the finalized checkpoint in place so a
-			// later client start can retry it under the same stable RunId.
-			if(AppendHistoryRun(SnapshotData))
+			const bool DeferMutation = ShouldDeferFinalizedHistoryMutation(m_pHistoryPersistenceQueue != nullptr, m_bImpactPersistenceShuttingDown);
+			const bool Stored = DeferMutation ? QueueHistoryRun(SnapshotData) : AppendHistoryRun(SnapshotData);
+			// A durable outbox record makes the asynchronous append recoverable if
+			// the client exits before the worker reaches the large atomic rewrite.
+			if(Stored)
 			{
 				if(RemoveActiveFile)
 					RemoveActiveCheckpoint();
@@ -4730,6 +4373,13 @@ namespace AmfImpact
 					m_RunCompletionToast.m_StartTime = time_get();
 					PlayResetToastSound();
 				}
+			}
+			else if(DeferMutation)
+			{
+				// Preserve the existing durable failure path if staging the outbox or
+				// scheduling the worker is unavailable.
+				if(AppendHistoryRun(SnapshotData) && RemoveActiveFile)
+					RemoveActiveCheckpoint();
 			}
 			return;
 		}
@@ -4795,7 +4445,7 @@ namespace AmfImpact
 			return;
 		SRunSnapshot SnapshotData = m_CurrentRun.Snapshot(CurrentTick(), time_timestamp());
 		CopyParticipantCosmeticsToSnapshot(&SnapshotData);
-		LogDifficultyResult("ACTIVE_CHECKPOINT", SnapshotData, "ACTIVE_RUN", "ACCEPTED", "CHECKPOINT_COPY");
+		;
 		if(!m_bImpactPersistenceShuttingDown && m_pActivePersistenceQueue)
 		{
 			m_pActivePersistenceQueue->Save(std::move(SnapshotData), m_NextRunId, m_NextEventId);
@@ -4813,14 +4463,6 @@ namespace AmfImpact
 			CPersistence::RemoveActive(Storage());
 	}
 
-	void CImpactSystem::SaveHistory()
-	{
-		if(!m_HistoryLoadSucceeded)
-			return;
-		if(!CPersistence::SaveHistory(Storage(), m_vHistory, m_HistoryLoadSucceeded))
-			log_warn("amf-impact", "failed to save run history");
-	}
-
 	void CImpactSystem::RemoveCurrentRun()
 	{
 		m_CurrentRun.Clear();
@@ -4833,7 +4475,7 @@ namespace AmfImpact
 		m_aSlotDisconnectConfirmed.fill(false);
 		m_aPendingResetGenerationAdvance.fill(false);
 		m_aResetSawCharacterAbsence.fill(false);
-		ResetDiagnosticLogDeduplication();
+		ResetAledResearchState();
 		// Personal-start observations belong to the run context as well as to the
 		// slot generation. A new run may reuse the same client ids and team id, so
 		// retaining this table would make the next run report already_started.
@@ -4852,6 +4494,8 @@ namespace AmfImpact
 
 	void CImpactSystem::OnUpdate()
 	{
+		PumpHistoryPersistence();
+		RetryPendingHistoryOperations();
 		if(!SynchronizeLocalProcessingToggle())
 			return;
 		ExpirePendingSaveRuns();
@@ -4871,15 +4515,6 @@ namespace AmfImpact
 				m_RunCompletionToast = {};
 		}
 		PumpMapInfoRequest();
-		if(g_Config.m_Debug && !m_ImpactDebugEnabled)
-			ImpactDebugLog("IMPACT_DEBUG_STATE timestamp=%lld reason='debug config enabled'", static_cast<long long>(time_timestamp()));
-		else if(!g_Config.m_Debug && m_ImpactDebugEnabled)
-		{
-			char aDisabled[128];
-			str_format(aDisabled, sizeof(aDisabled), "IMPACT_DEBUG_DISABLED timestamp=%lld", static_cast<long long>(time_timestamp()));
-			WriteImpactDebugLine(aDisabled);
-			m_ImpactDebugEnabled = false;
-		}
 		if(!m_EngineActive)
 			return;
 		SaveActiveCheckpoint(false);
@@ -4887,6 +4522,11 @@ namespace AmfImpact
 
 	void CImpactSystem::UpdatePhase2()
 	{
+		const bool HasTerminalMessage = std::any_of(m_vGameplayMessages.begin(), m_vGameplayMessages.end(), [](const SImpactGameplayMessage &Message) {
+			return Message.m_Type == EImpactGameplayMessageType::KILL || Message.m_Type == EImpactGameplayMessageType::TEAM_RESET ||
+				Message.m_Type == EImpactGameplayMessageType::TEAM_WIPE;
+		});
+		CImpactKillProfileScope Profile("phase2-terminal-message", m_HasCurrentRun ? m_CurrentRun.RunId() : 0, HasTerminalMessage);
 		if(!m_HasCurrentRun)
 		{
 			if(g_Config.m_Debug)
@@ -4899,10 +4539,8 @@ namespace AmfImpact
 					const bool ValidVictim = VictimId >= 0 && VictimId < MAX_CLIENTS;
 					const uint32_t Generation = ValidVictim ? m_aSlotGeneration[VictimId] : 0;
 					const int TeamId = ValidVictim ? GameClient()->m_Teams.Team(VictimId) : 0;
-					ImpactDebugLog("DEATH_REJECTED server_tick=%lld victim=%d generation=%u team_id=%d started=0 eligible=0 episode_id=0 reason='no current Impact run'",
-						static_cast<long long>(Message.m_ServerTick), VictimId, Generation, TeamId);
-					ImpactDebugLog("FALL_NOT_EMITTED server_tick=%lld target=%d generation=%u team_id=%d started=0 eligible=0 reason='no current Impact run'",
-						static_cast<long long>(Message.m_ServerTick), VictimId, Generation, TeamId);
+					;
+					;
 				}
 			}
 			m_vGameplayMessages.clear();
@@ -5023,7 +4661,7 @@ namespace AmfImpact
 			RunShadowAutonomousDiagnostics(vFrames);
 		if(g_Config.m_Debug)
 		{
-			LogLiveFrameTransitions(vFrames);
+			;
 		}
 		SImpactPhase2Output Output;
 		bool Phase2OutputAlreadyProcessed = false;
@@ -5040,9 +4678,7 @@ namespace AmfImpact
 				Output = std::move(ProbeOutput);
 				Phase2Active = true;
 				Phase2OutputAlreadyProcessed = true;
-				ImpactDebugLog("IMPACT_ENGAGEMENT_PROMOTION server_tick=%lld run_id=%llu active_roster=%d engaged_active=%d source=phase2_probe same_batch=1",
-					static_cast<long long>(Tick), static_cast<unsigned long long>(m_CurrentRun.RunId()),
-					m_CurrentRun.ActiveParticipantCount(), m_CurrentRun.ActiveEngagedParticipantCount());
+				;
 			}
 		}
 		if(!Phase2Active)
@@ -5051,23 +4687,12 @@ namespace AmfImpact
 			{
 				const EAnalysisState RunState = m_CurrentRun.State();
 				const int ActiveParticipants = m_CurrentRun.ActiveParticipantCount();
-				ImpactDebugLog("IMPACT_ANALYSIS_GATE server_tick=%lld run_id=%llu team_id=%d state=%s roster_participants=%d active_roster=%d engaged_active=%d finalized_participants=%d present_participants=%d required_active_roster=2 phase2_allowed=0 reason='%s'",
-					static_cast<long long>(Tick), static_cast<unsigned long long>(m_CurrentRun.RunId()), m_CurrentRun.Context().m_TeamId,
-					AnalysisStateName(RunState), m_CurrentRun.RosterMemberCount(), ActiveParticipants, m_CurrentRun.ActiveEngagedParticipantCount(),
-					m_CurrentRun.FinalizedParticipantCount(), m_CurrentRun.EligibleParticipantCount(),
-					ActiveParticipants < 2 ? "ACTIVE_ROSTER_BELOW_2" : "RUN_STATE_NOT_PROCESSABLE");
+				;
 				for(const SImpactGameplayFrame &Frame : vFrames)
 				{
 					if(!Frame.m_Frozen && !Frame.m_HarmfulOutcomeCandidate)
 						continue;
-					ImpactDebugLog("FALL_NOT_EMITTED server_tick=%lld target=%d generation=%u team_id=%d run_id=%llu episode_state='NOT_UPDATED_BY_PROCESSING_GATE' active_roster=%d frozen=%d autonomous_evaluated=%d autonomous_known=%d autonomous_possible=%d harmful_candidate_known=%d harmful_candidate=%d physical_outcome=%s reason='PHASE2_PROCESSING_GATE'",
-						static_cast<long long>(Frame.m_ServerTick), Frame.m_Participant.m_ClientId,
-						Frame.m_Participant.m_SlotGeneration, Frame.m_TeamId,
-						static_cast<unsigned long long>(m_CurrentRun.RunId()), ActiveParticipants,
-						Frame.m_Frozen ? 1 : 0, Frame.m_AutonomousRecoveryEvaluated ? 1 : 0,
-						Frame.m_AutonomousRecoveryKnown ? 1 : 0, Frame.m_AutonomousRecoveryPossible ? 1 : 0,
-						Frame.m_HarmfulOutcomeCandidateKnown ? 1 : 0, Frame.m_HarmfulOutcomeCandidate ? 1 : 0,
-						PhysicalOutcomeName(Frame.m_PhysicalOutcome));
+					;
 				}
 				for(const SImpactGameplayMessage &Message : vMessages)
 				{
@@ -5082,10 +4707,8 @@ namespace AmfImpact
 					if(RosterMember)
 						m_CurrentRun.ParticipantPresent(Victim, &Eligible);
 					const int TeamId = ValidVictim ? GameClient()->m_Teams.Team(VictimId) : m_CurrentRun.Context().m_TeamId;
-					ImpactDebugLog("DEATH_REJECTED server_tick=%lld victim=%d generation=%u team_id=%d roster_member=%d eligible=%d episode_id=0 reason='Phase2 processing gate closed'",
-						static_cast<long long>(Message.m_ServerTick), VictimId, Victim.m_SlotGeneration, TeamId, RosterMember ? 1 : 0, Eligible ? 1 : 0);
-					ImpactDebugLog("FALL_NOT_EMITTED server_tick=%lld target=%d generation=%u team_id=%d roster_member=%d eligible=%d reason='PHASE2_PROCESSING_GATE'",
-						static_cast<long long>(Message.m_ServerTick), VictimId, Victim.m_SlotGeneration, TeamId, RosterMember ? 1 : 0, Eligible ? 1 : 0);
+					;
+					;
 				}
 			}
 			for(const auto &Reset : vParticipantResets)
@@ -5162,7 +4785,7 @@ namespace AmfImpact
 			for(const SImpactPhase2Debug &Debug : Output.m_vDebug)
 			{
 				LogAledResearch(Debug, vFrames);
-				LogPhase2Debug(Debug);
+				;
 				log_debug("amf-impact", "phase2 %s source_tick=%lld event_tick=%lld episode=%llu event_id=%llu type=%s target=%d potential_saver=%d team=%d start=%lld frozen_known=%d frozen_before=%d frozen_now=%d freeze_start=%lld freeze_end=%lld pos_known=%d velocity_known=%d support_known=%d safe_known=%d safe_position=%d autonomous_known=%d autonomous_possible=%d displacement=%d pos=%d,%d vel=%d,%d recovery_need=%s unfreeze_cause=%s hook=%d hook_first=%lld hook_last=%lld hook_continuity=%d hammer_target_known=%d hammer=%d restoration=%lld deadline=%lld state=%s ownership=%s unknown_interruption=%d reason='%s'",
 					ImpactPhase2DebugStageName(Debug.m_Stage), static_cast<long long>(Debug.m_ServerTick), static_cast<long long>(Debug.m_EmissionTick), static_cast<unsigned long long>(Debug.m_EpisodeId), static_cast<unsigned long long>(Debug.m_EventId), Phase2DebugEventTypeName(Debug),
 					Debug.m_Target.m_ClientId, Debug.m_PotentialSaver.m_ClientId, Debug.m_TeamId, static_cast<long long>(Debug.m_StartTick), Debug.m_FreezeKnown ? 1 : 0,
@@ -5194,12 +4817,7 @@ namespace AmfImpact
 							static_cast<long long>(Event.m_StartTick), static_cast<long long>(Event.m_ResolveTick),
 							ImpactEpisodeStateName(Event.m_EpisodeState), OwnershipStatusName(Event.m_OwnershipStatus),
 							CausalConfidenceName(Event.m_CausalConfidence), Event.m_CausalReason.c_str());
-						ImpactDebugLog("CANONICAL_EVENT server_tick=%lld event_id=%llu type=%s actor=%d actor_generation=%u target=%d target_generation=%u team_id=%d start_tick=%lld resolve_tick=%lld state=%s ownership=%s confidence=%s raw_saves=%d raw_falls=%d cause='%s'",
-							static_cast<long long>(Event.m_ResolveTick), static_cast<unsigned long long>(Event.m_EventId), ImpactEventTypeName(Event.m_Type),
-							Event.m_Actor.m_ClientId, Event.m_Actor.m_SlotGeneration, Event.m_Target.m_ClientId, Event.m_Target.m_SlotGeneration,
-							Event.m_TeamId, static_cast<long long>(Event.m_StartTick), static_cast<long long>(Event.m_ResolveTick),
-							ImpactEpisodeStateName(Event.m_EpisodeState), OwnershipStatusName(Event.m_OwnershipStatus), CausalConfidenceName(Event.m_CausalConfidence),
-							Event.m_RawDelta.m_Saves, Event.m_RawDelta.m_Falls, Event.m_CausalReason.c_str());
+						;
 						if(Event.m_RawDelta.m_Clutches > 0)
 						{
 							int ClutchesAfter = -1;
@@ -5209,9 +4827,7 @@ namespace AmfImpact
 								ClutchesAfter = Participant.m_RawStats.m_Clutches;
 								break;
 							}
-							ImpactDebugLog("CLUTCH_CONFIRMED event_id=%llu actor=%d target=%d confirm_tick=%lld clutch_count_before=%d clutch_count_after=%d reason='confirmed canonical Save for sole-unfrozen episode'",
-								static_cast<unsigned long long>(Event.m_EventId), Event.m_Actor.m_ClientId, Event.m_Target.m_ClientId,
-								static_cast<long long>(Event.m_ResolveTick), ClutchesAfter >= 0 ? ClutchesAfter - Event.m_RawDelta.m_Clutches : -1, ClutchesAfter);
+							;
 						}
 					}
 				}
@@ -5334,8 +4950,7 @@ namespace AmfImpact
 		if(pType == nullptr)
 			return;
 		const int64_t Tick = Conn >= 0 ? Client()->GameTick(Conn) : -1;
-		ImpactDebugLog("NETMSG_RAW server_tick=%lld connection=%d msg_id=%d decoded=%d relevant_type=%s",
-			static_cast<long long>(Tick), Conn, Msg, Decoded ? 1 : 0, pType);
+		;
 	}
 
 	void CImpactSystem::OnMessageFromConnection(int Msg, void *pRawMsg, int Conn)
@@ -5350,7 +4965,7 @@ namespace AmfImpact
 				if(m_LocalRunEnableGate.ObserveExplicitTeamReset(pTeamKill->m_Team, pTeamKill->m_First >= 0))
 				{
 					ResetDisabledStartObservations(true);
-					ImpactDebugLog("LOCAL_PROCESSING_RUN_UNLOCKED team_id=%d source='explicit team reset'", pTeamKill->m_Team);
+					;
 				}
 			}
 			return;
@@ -5382,8 +4997,7 @@ namespace AmfImpact
 				Message.m_CausalConfirmed = true;
 				Message.m_CausalConfidence = ECausalConfidence::CONFIRMED;
 			}
-			ImpactDebugLog("DEATH_RAW_INPUT server_tick=%lld connection=%d victim=-1 killer=-1 weapon=-1 special=TEAM_WIPE victim_team_if_known=%d victim_generation_if_known=0",
-				static_cast<long long>(Message.m_ServerTick), Conn, Message.m_TeamId);
+			;
 		}
 		else if(Msg == NETMSGTYPE_SV_RACEFINISH)
 		{
@@ -5401,9 +5015,7 @@ namespace AmfImpact
 			const bool ValidVictim = VictimId >= 0 && VictimId < MAX_CLIENTS;
 			if(ValidVictim)
 				Message.m_TeamId = GameClient()->m_Teams.Team(VictimId);
-			ImpactDebugLog("DEATH_RAW_INPUT server_tick=%lld connection=%d victim=%d killer=%d weapon=%d special=-1 victim_team_if_known=%d victim_generation_if_known=%u",
-				static_cast<long long>(Message.m_ServerTick), Conn, VictimId, Message.m_Killer, Message.m_Weapon,
-				ValidVictim ? GameClient()->m_Teams.Team(VictimId) : 0, ValidVictim ? m_aSlotGeneration[VictimId] : 0);
+			;
 			const bool IsDummy = ValidVictim && VictimId == GameClient()->m_aLocalIds[1] && VictimId != GameClient()->m_aLocalIds[0];
 			const SParticipantId Victim{VictimId, ValidVictim ? m_aSlotGeneration[VictimId] : 0, IsDummy};
 			const bool ParticipantFound = m_HasCurrentRun && Victim.IsValid() && m_CurrentRun.HasParticipant(Victim);
@@ -5412,9 +5024,7 @@ namespace AmfImpact
 				m_CurrentRun.ParticipantPresent(Victim, &Eligible);
 			const bool LastCharacterContext = ValidVictim && m_Phase2.DebugHasLastCharacterContext(VictimId);
 			const int TeamId = ValidVictim ? GameClient()->m_Teams.Team(VictimId) : (m_HasCurrentRun ? m_CurrentRun.Context().m_TeamId : 0);
-			ImpactDebugLog("DEATH_INPUT server_tick=%lld victim=%d victim_generation=%u killer=%d weapon=%d special=-1 team_id=%d started=%d eligible=%d participant_found=%d last_character_context=%d",
-				static_cast<long long>(Message.m_ServerTick), VictimId, Victim.m_SlotGeneration, Message.m_Killer, Message.m_Weapon, TeamId,
-				ParticipantFound ? 1 : 0, Eligible ? 1 : 0, ParticipantFound ? 1 : 0, LastCharacterContext ? 1 : 0);
+			;
 		}
 
 		// Main and dummy connections can receive the same server-confirmed
@@ -5489,10 +5099,8 @@ namespace AmfImpact
 						Context.m_CommunityId = ServerInfo.m_aCommunityId;
 						Context.m_MapDifficulty = Metadata.m_Category;
 						Context.m_MapStars = Metadata.m_Stars;
-						LogMapMetadataResolution("MAPINFO_CHAT", Context, Attempt);
-						ImpactDebugLog("IMPACT_MAPINFO_RESPONSE server_tick=%lld map=\"%s\" server=\"%s\" community=\"%s\" raw=\"%s\" parsed_category=\"%s\" parsed_rating=%d status=RESOLVED source=MAPINFO_CHAT attempt=%d",
-							static_cast<long long>(ServerTick), ServerInfo.m_aMap, ServerInfo.m_aName, ServerInfo.m_aCommunityId, aRaw,
-							Metadata.m_Category.c_str(), Metadata.m_Stars, Attempt);
+						;
+						;
 						m_MapInfoCapturePending = false;
 						m_MapInfoRequestAutomatic = false;
 						m_MapInfoCaptureDeadlineTick = -1;
@@ -5501,8 +5109,7 @@ namespace AmfImpact
 					}
 					else if(!m_MapInfoRequestAutomatic)
 					{
-						ImpactDebugLog("IMPACT_MAPINFO_RESPONSE server_tick=%lld map=\"%s\" server=\"%s\" community=\"%s\" raw=\"%s\" parsed_category=UNKNOWN parsed_rating=-1 status=RAW_CAPTURED",
-							static_cast<long long>(ServerTick), ServerInfo.m_aMap, ServerInfo.m_aName, ServerInfo.m_aCommunityId, aRaw);
+						;
 						m_MapInfoCapturePending = false;
 						m_MapInfoRequestAutomatic = false;
 						m_MapInfoCaptureDeadlineTick = -1;
@@ -5512,16 +5119,15 @@ namespace AmfImpact
 		}
 		if(Msg == NETMSGTYPE_SV_VOTECLEAROPTIONS)
 		{
-			m_KogVoteRatingLastDiagnosticKey.clear();
 			if(g_Config.m_Debug)
-				ImpactDebugLog("KOG_VOTE_LIST event=CLEAR option_count=%d", GameClient()->m_Voting.NumOptions());
+				;
 		}
 		else if(g_Config.m_Debug && Msg == NETMSGTYPE_SV_VOTEOPTIONGROUPEND)
-			ImpactDebugLog("KOG_VOTE_LIST event=GROUP_END option_count=%d", GameClient()->m_Voting.NumOptions());
+			;
 		else if(g_Config.m_Debug && Msg == NETMSGTYPE_SV_VOTEOPTIONADD)
-			ImpactDebugLog("KOG_VOTE_LIST event=ADD option_count=%d", GameClient()->m_Voting.NumOptions());
+			;
 		else if(g_Config.m_Debug && Msg == NETMSGTYPE_SV_VOTEOPTIONLISTADD && !GameClient()->m_Voting.IsReceivingOptions())
-			ImpactDebugLog("KOG_VOTE_LIST event=LIST_ADD option_count=%d", GameClient()->m_Voting.NumOptions());
+			;
 		if((Msg == NETMSGTYPE_SV_VOTEOPTIONLISTADD || Msg == NETMSGTYPE_SV_VOTEOPTIONADD || Msg == NETMSGTYPE_SV_VOTEOPTIONGROUPEND) &&
 			!GameClient()->m_Voting.IsReceivingOptions())
 			ApplyKogVoteListRating();
@@ -5640,9 +5246,7 @@ namespace AmfImpact
 					LedgerAccepted = true;
 					break;
 				}
-			ImpactDebugLog("FALL_RAW_EVENT server_tick=%lld target=%d generation=%u old_falls=%d new_falls=%d ledger_accepted=%d event_id=%llu",
-				static_cast<long long>(Event.m_ResolveTick), RawTarget.m_ClientId, RawTarget.m_SlotGeneration, vFallsBefore[EventIndex], NewFalls,
-				LedgerAccepted ? 1 : 0, static_cast<unsigned long long>(Event.m_EventId));
+			;
 		}
 		if(m_CurrentRun.IsFinalized())
 			HandleFinalizedRun();
@@ -5722,7 +5326,7 @@ namespace AmfImpact
 		if(It == m_vPendingSaveRuns.end())
 			return false;
 		const SRunSnapshot SnapshotData = It->m_Snapshot;
-		if(!AppendHistoryRun(SnapshotData))
+		if(!QueueHistoryRun(SnapshotData))
 			return false;
 		m_vPendingSaveRuns.erase(It);
 		if(!m_HasCurrentRun)
@@ -5754,13 +5358,41 @@ namespace AmfImpact
 
 	bool CImpactSystem::DeleteHistoryRun(uint64_t RunId)
 	{
-		if(!m_HistoryLoadSucceeded)
+		if(!m_HistoryIndexReady || Storage() == nullptr)
 			return false;
-		if(EraseRunSnapshotsById(m_vHistory, RunId, [](const SRunSnapshot &SnapshotData) {
-			return SnapshotData.m_RunId;
-		}) == 0)
+		const bool InPersistentHistory = std::any_of(m_vPersistentHistoryIndex.begin(), m_vPersistentHistoryIndex.end(), [RunId](const SRunHistoryIndexEntry &Entry) {
+			return Entry.m_Summary.m_RunId == RunId;
+		});
+		const bool InPendingHistory = std::any_of(m_vPendingHistoryRuns.begin(), m_vPendingHistoryRuns.end(), [RunId](const SRunSnapshot &SnapshotData) {
+			return SnapshotData.m_RunId == RunId;
+		});
+		if(!InPersistentHistory && !InPendingHistory)
+			return std::find(m_vPendingHistoryDeletes.begin(), m_vPendingHistoryDeletes.end(), RunId) != m_vPendingHistoryDeletes.end();
+		if(m_pHistoryPersistenceQueue && !m_bImpactPersistenceShuttingDown)
+		{
+			if(std::find(m_vPendingHistoryDeletes.begin(), m_vPendingHistoryDeletes.end(), RunId) == m_vPendingHistoryDeletes.end())
+			{
+				if(!CPersistence::SavePendingHistoryDelete(Storage(), RunId))
+					return false;
+				m_vPendingHistoryDeletes.push_back(RunId);
+			}
+			if(std::find(m_vQueuedHistoryDeleteIds.begin(), m_vQueuedHistoryDeleteIds.end(), RunId) == m_vQueuedHistoryDeleteIds.end())
+			{
+				m_vQueuedHistoryDeleteIds.push_back(RunId);
+				m_pHistoryPersistenceQueue->Delete(RunId);
+			}
+			RebuildVisibleHistoryIndex();
+			return true;
+		}
+		if(InPersistentHistory && !CPersistence::DeleteHistoryRunAtomic(Storage(), RunId, &m_vPersistentHistoryIndex))
 			return false;
-		SaveHistory();
+		if(!InPersistentHistory)
+			CPersistence::RemovePendingHistoryRun(Storage(), RunId);
+		CPersistence::RemovePendingHistoryDelete(Storage(), RunId);
+		RemovePendingHistoryRun(RunId);
+		m_vPendingHistoryDeletes.erase(std::remove(m_vPendingHistoryDeletes.begin(), m_vPendingHistoryDeletes.end(), RunId), m_vPendingHistoryDeletes.end());
+		RebuildVisibleHistoryIndex();
+		m_HistoryDetailCacheValid = false;
 		return true;
 	}
 }

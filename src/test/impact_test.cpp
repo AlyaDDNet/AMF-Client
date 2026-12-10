@@ -5,9 +5,11 @@
  */
 #include "test.h"
 
+#include <base/hash.h>
 #include <base/io.h>
 #include <engine/storage.h>
 #include <engine/shared/uuid_manager.h>
+#include <engine/map.h>
 
 #include <game/client/gameclient.h>
 #include <game/client/components/tclient/impact/impact_impact.h>
@@ -18,15 +20,25 @@
 #include <game/client/components/tclient/impact/impact_scoring_features.h>
 #include <game/client/components/tclient/impact/impact_stability.h>
 #include <game/client/components/tclient/impact/impact_replay.h>
+#include <game/client/components/tclient/impact/impact_collision.h>
 #include <game/client/components/tclient/impact/impact_view.h>
 #include <game/gamecore.h>
+#include <game/collision.h>
+#include <game/layers.h>
 #include <game/client/components/tclient/impact/impact_system.h>
 #include <game/client/components/tclient/impact/impact_checkpoint_policy.h>
 #include <game/client/components/tclient/impact/impact_context_policy.h>
+#include <game/client/components/tclient/impact/impact_history_load.h>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <iterator>
 #include <array>
 #include <cctype>
 #include <cmath>
@@ -37,10 +49,398 @@
 #include <limits>
 #include <iostream>
 #include <string>
+#include <thread>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 using namespace AmfImpact;
+
+TEST(ImpactHistoryLoad, ResultIsPublishedToMainThreadExactlyOnce)
+{
+	CHistoryLoadState State;
+	std::vector<SRunSnapshot> Loaded;
+	bool Succeeded = false;
+	EXPECT_FALSE(State.TryTake(&Loaded, &Succeeded));
+
+	std::thread Worker([&State] {
+		SRunSnapshot Snapshot;
+		Snapshot.m_RunId = 12345;
+		State.Publish(true, {Snapshot});
+	});
+	Worker.join();
+
+	ASSERT_TRUE(State.TryTake(&Loaded, &Succeeded));
+	EXPECT_TRUE(Succeeded);
+	ASSERT_EQ(Loaded.size(), 1U);
+	EXPECT_EQ(Loaded.front().m_RunId, 12345U);
+	EXPECT_FALSE(State.TryTake(&Loaded, &Succeeded));
+}
+
+TEST(ImpactHistoryLoad, FailedReadIsPublishedWithoutReplacingHistory)
+{
+	CHistoryLoadState State;
+	std::vector<SRunSnapshot> Loaded;
+	bool Succeeded = true;
+	State.Publish(false, {});
+	State.Wait();
+	ASSERT_TRUE(State.TryTake(&Loaded, &Succeeded));
+	EXPECT_FALSE(Succeeded);
+	EXPECT_TRUE(Loaded.empty());
+}
+
+TEST(ImpactHistoryIndex, ScansListFieldsAndSkipsHeavySnapshotArrays)
+{
+	const std::string Json = R"({"schema_version":1,"runs":[{"run_id":"51","run_uid":"","server_name":"Server","map":"Map","map_difficulty":"Novice","map_stars":2,"tick_speed":50,"state":"FINALIZED","result":"WIPED","run_started_tick":"100","active_analysis_ticks":"400","saved_at":"1700000000","participants":[{},{}],"events":[{"large":[{"detail":"ignored for the list"}]}],"scoring_evidence":[{"value":1}],"forensic":{"events":[{"value":2}]}}]})";
+	std::vector<SRunHistoryIndexEntry> vEntries;
+	ASSERT_TRUE(CPersistence::BuildHistoryIndexFromJson(Json.c_str(), Json.size(), &vEntries));
+	ASSERT_EQ(vEntries.size(), 1U);
+	const SRunHistoryIndexEntry &Entry = vEntries.front();
+	EXPECT_EQ(Entry.m_Summary.m_RunId, 51U);
+	EXPECT_EQ(Entry.m_Summary.m_Context.m_Map, "Map");
+	EXPECT_EQ(Entry.m_Summary.m_Result, ERunResult::WIPED);
+	EXPECT_EQ(Entry.m_Summary.m_ActiveAnalysisTicks, 400);
+	EXPECT_EQ(Entry.m_ParticipantCount, 2U);
+	ASSERT_LE(Entry.m_Offset + Entry.m_Length, Json.size());
+	EXPECT_EQ(Json[Entry.m_Offset], '{');
+	EXPECT_EQ(Json[Entry.m_Offset + Entry.m_Length - 1], '}');
+}
+
+TEST(ImpactHistoryIndex, RebuildIsIdempotentAndDetailsLoadFromIndexedRange)
+{
+	CTestInfo Info;
+	static std::atomic<uint64_t> s_TestStorageRunId{0};
+	const uint64_t StorageRunId = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count()) ^
+		s_TestStorageRunId.fetch_add(1, std::memory_order_relaxed);
+	const std::string StoragePrefix = std::string(Info.m_aFilenamePrefix) + "-" + std::to_string(StorageRunId);
+	ASSERT_LT(StoragePrefix.size(), sizeof(Info.m_aFilenamePrefix));
+	std::copy(StoragePrefix.begin(), StoragePrefix.end(), Info.m_aFilenamePrefix);
+	Info.m_aFilenamePrefix[StoragePrefix.size()] = '\0';
+	Info.Filename(Info.m_aFilename, sizeof(Info.m_aFilename), ".tmp");
+	Info.m_DeleteTestStorageFilesOnSuccess = true;
+	auto pStorage = Info.CreateTestStorage();
+	ASSERT_NE(pStorage, nullptr);
+
+	SRunSnapshot First;
+	First.m_RunId = 601;
+	First.m_RunUid = "";
+	First.m_Context.m_ServerName = "Test server";
+	First.m_Context.m_Map = "Index map";
+	First.m_Context.m_MapDifficulty = "Novice";
+	First.m_Context.m_MapStars = 1;
+	First.m_Context.m_TickSpeed = 50;
+	First.m_State = EAnalysisState::FINALIZED;
+	First.m_Result = ERunResult::WIPED;
+	First.m_RunStartedTick = 100;
+	First.m_ActiveAnalysisTicks = 250;
+	First.m_EndTick = 350;
+	First.m_SavedAt = 1700000000;
+	ASSERT_TRUE(CPersistence::SaveHistory(pStorage.get(), {First}));
+
+	EXPECT_TRUE(pStorage->RemoveFile("amf_impact/history-index.json", IStorage::TYPE_SAVE));
+	std::vector<SRunHistoryIndexEntry> vEntries;
+	bool Rebuilt = false;
+	ASSERT_TRUE(CPersistence::LoadOrBuildHistoryIndex(pStorage.get(), &vEntries, &Rebuilt));
+	EXPECT_TRUE(Rebuilt);
+	ASSERT_EQ(vEntries.size(), 1U);
+	EXPECT_EQ(vEntries.front().m_Summary.m_RunId, First.m_RunId);
+	EXPECT_EQ(vEntries.front().m_Summary.m_Context.m_Map, First.m_Context.m_Map);
+
+	SRunSnapshot Loaded;
+	ASSERT_TRUE(CPersistence::LoadHistoryRun(pStorage.get(), vEntries.front(), &Loaded));
+	EXPECT_EQ(Loaded.m_RunId, First.m_RunId);
+	EXPECT_EQ(Loaded.m_Context.m_Map, First.m_Context.m_Map);
+	EXPECT_EQ(Loaded.m_Result, First.m_Result);
+
+	Rebuilt = true;
+	ASSERT_TRUE(CPersistence::LoadOrBuildHistoryIndex(pStorage.get(), &vEntries, &Rebuilt));
+	EXPECT_FALSE(Rebuilt);
+
+	IOHANDLE CorruptIndex = pStorage->OpenFile("amf_impact/history-index.json", IOFLAG_WRITE, IStorage::TYPE_SAVE);
+	ASSERT_NE(CorruptIndex, nullptr);
+	const char aInvalidIndex[] = "{invalid index";
+	ASSERT_EQ(io_write(CorruptIndex, aInvalidIndex, sizeof(aInvalidIndex) - 1), sizeof(aInvalidIndex) - 1);
+	ASSERT_EQ(io_close(CorruptIndex), 0);
+	Rebuilt = false;
+	ASSERT_TRUE(CPersistence::LoadOrBuildHistoryIndex(pStorage.get(), &vEntries, &Rebuilt));
+	EXPECT_TRUE(Rebuilt);
+	ASSERT_EQ(vEntries.size(), 1U);
+
+	SRunSnapshot Second = First;
+	Second.m_RunId = 602;
+	Second.m_Context.m_Map = "Second map";
+	Second.m_SavedAt++;
+	ASSERT_TRUE(CPersistence::AppendHistoryRunAtomic(pStorage.get(), Second, &vEntries));
+	ASSERT_TRUE(CPersistence::LoadOrBuildHistoryIndex(pStorage.get(), &vEntries, &Rebuilt));
+	EXPECT_FALSE(Rebuilt);
+	ASSERT_EQ(vEntries.size(), 2U);
+	EXPECT_EQ(vEntries.back().m_Summary.m_RunId, Second.m_RunId);
+	// Replaying the same finalized snapshot after an interrupted caller must be
+	// idempotent: the stable run ID may appear only once in history.
+	ASSERT_TRUE(CPersistence::AppendHistoryRunAtomic(pStorage.get(), Second, &vEntries));
+	ASSERT_EQ(vEntries.size(), 2U);
+	EXPECT_EQ(std::count_if(vEntries.begin(), vEntries.end(), [&Second](const SRunHistoryIndexEntry &Entry) {
+		return Entry.m_Summary.m_RunId == Second.m_RunId;
+	}), 1);
+	SRunSnapshot LoadedSecond;
+	ASSERT_TRUE(CPersistence::LoadHistoryRun(pStorage.get(), vEntries.back(), &LoadedSecond));
+	EXPECT_EQ(LoadedSecond.m_Context.m_Map, Second.m_Context.m_Map);
+
+	ASSERT_TRUE(CPersistence::DeleteHistoryRunAtomic(pStorage.get(), First.m_RunId, &vEntries));
+	ASSERT_EQ(vEntries.size(), 1U);
+	EXPECT_EQ(vEntries.front().m_Summary.m_RunId, Second.m_RunId);
+	std::vector<SRunSnapshot> vFullHistory;
+	ASSERT_TRUE(CPersistence::LoadHistory(pStorage.get(), &vFullHistory));
+	ASSERT_EQ(vFullHistory.size(), 1U);
+	EXPECT_EQ(vFullHistory.front().m_RunId, Second.m_RunId);
+	EXPECT_EQ(vFullHistory.front().m_Context.m_Map, Second.m_Context.m_Map);
+
+	ASSERT_TRUE(pStorage->RemoveFile("amf_impact/history.json", IStorage::TYPE_SAVE));
+	Rebuilt = false;
+	ASSERT_TRUE(CPersistence::LoadOrBuildHistoryIndex(pStorage.get(), &vEntries, &Rebuilt));
+	EXPECT_TRUE(Rebuilt);
+	ASSERT_EQ(vEntries.size(), 2U);
+	EXPECT_TRUE(vEntries.front().m_SourceIsBackup);
+	SRunSnapshot Recovered;
+	ASSERT_TRUE(CPersistence::LoadHistoryRun(pStorage.get(), vEntries.front(), &Recovered));
+	EXPECT_EQ(Recovered.m_RunId, First.m_RunId);
+	SHA256_DIGEST GoodBackupHash;
+	ASSERT_TRUE(pStorage->CalculateHashes("amf_impact/history.json.bak", IStorage::TYPE_SAVE, &GoodBackupHash, nullptr));
+	const char aPreviousQuarantine[] = "previous corrupt history";
+	IOHANDLE PreviousQuarantine = pStorage->OpenFile("amf_impact/history.json.corrupt", IOFLAG_WRITE, IStorage::TYPE_SAVE);
+	ASSERT_NE(PreviousQuarantine, nullptr);
+	ASSERT_EQ(io_write(PreviousQuarantine, aPreviousQuarantine, sizeof(aPreviousQuarantine) - 1), sizeof(aPreviousQuarantine) - 1);
+	ASSERT_EQ(io_close(PreviousQuarantine), 0);
+	SHA256_DIGEST PreviousQuarantineHash;
+	ASSERT_TRUE(pStorage->CalculateHashes("amf_impact/history.json.corrupt", IStorage::TYPE_SAVE, &PreviousQuarantineHash, nullptr));
+	IOHANDLE CorruptMain = pStorage->OpenFile("amf_impact/history.json", IOFLAG_WRITE, IStorage::TYPE_SAVE);
+	ASSERT_NE(CorruptMain, nullptr);
+	const char aBrokenMain[] = "{broken main";
+	ASSERT_EQ(io_write(CorruptMain, aBrokenMain, sizeof(aBrokenMain) - 1), sizeof(aBrokenMain) - 1);
+	ASSERT_EQ(io_close(CorruptMain), 0);
+	SHA256_DIGEST CorruptMainHash;
+	ASSERT_TRUE(pStorage->CalculateHashes("amf_impact/history.json", IStorage::TYPE_SAVE, &CorruptMainHash, nullptr));
+	SRunSnapshot RecoveredAppend = Second;
+	RecoveredAppend.m_RunId = 603;
+	RecoveredAppend.m_Context.m_Map = "Recovered backup map";
+	ASSERT_TRUE(CPersistence::AppendHistoryRunAtomic(pStorage.get(), RecoveredAppend, &vEntries));
+	ASSERT_EQ(vEntries.size(), 3U);
+	EXPECT_FALSE(vEntries.back().m_SourceIsBackup);
+	EXPECT_TRUE(pStorage->FileExists("amf_impact/history.json.corrupt", IStorage::TYPE_SAVE));
+	EXPECT_TRUE(pStorage->FileExists("amf_impact/history.json.corrupt.1", IStorage::TYPE_SAVE));
+	SHA256_DIGEST PreservedQuarantineHash;
+	ASSERT_TRUE(pStorage->CalculateHashes("amf_impact/history.json.corrupt", IStorage::TYPE_SAVE, &PreservedQuarantineHash, nullptr));
+	EXPECT_EQ(PreservedQuarantineHash, PreviousQuarantineHash);
+	SHA256_DIGEST QuarantinedMainHash;
+	ASSERT_TRUE(pStorage->CalculateHashes("amf_impact/history.json.corrupt.1", IStorage::TYPE_SAVE, &QuarantinedMainHash, nullptr));
+	EXPECT_EQ(QuarantinedMainHash, CorruptMainHash);
+	SHA256_DIGEST PreservedBackupHash;
+	ASSERT_TRUE(pStorage->CalculateHashes("amf_impact/history.json.bak", IStorage::TYPE_SAVE, &PreservedBackupHash, nullptr));
+	EXPECT_EQ(PreservedBackupHash, GoodBackupHash);
+	ASSERT_TRUE(CPersistence::LoadHistory(pStorage.get(), &vFullHistory));
+	ASSERT_EQ(vFullHistory.size(), 3U);
+	EXPECT_EQ(vFullHistory.back().m_RunId, RecoveredAppend.m_RunId);
+}
+
+TEST(ImpactHistoryOutbox, FinalizedSnapshotSurvivesInterruptedAppendAndRecoversExactlyOnce)
+{
+	CTestInfo Info;
+	auto pStorage = Info.CreateTestStorage();
+	ASSERT_NE(pStorage, nullptr);
+
+	SRunSnapshot Existing;
+	Existing.m_RunId = 780;
+	Existing.m_Context.m_Map = "Existing";
+	Existing.m_State = EAnalysisState::FINALIZED;
+	Existing.m_Result = ERunResult::TEAM_RESET;
+	Existing.m_Context.m_TickSpeed = 50;
+	ASSERT_TRUE(CPersistence::SaveHistory(pStorage.get(), {Existing}));
+
+	SRunSnapshot Reset = Existing;
+	Reset.m_RunId = 781;
+	Reset.m_Context.m_Map = "Five minute reset";
+	Reset.m_ActiveAnalysisTicks = 5LL * 60 * 50;
+	Reset.m_SavedAt++;
+	ASSERT_TRUE(CPersistence::SavePendingHistoryRun(pStorage.get(), Reset));
+
+	std::vector<SRunSnapshot> vOutbox;
+	ASSERT_TRUE(CPersistence::LoadPendingHistoryRuns(pStorage.get(), &vOutbox));
+	ASSERT_EQ(vOutbox.size(), 1U);
+	EXPECT_EQ(vOutbox.front().m_RunId, Reset.m_RunId);
+	EXPECT_EQ(vOutbox.front().m_Context.m_Map, Reset.m_Context.m_Map);
+
+	std::vector<SRunHistoryIndexEntry> vEntries;
+	ASSERT_TRUE(CPersistence::AppendHistoryRunAtomic(pStorage.get(), Reset, &vEntries));
+	// Simulate a process interruption after the atomic history/index commit but
+	// before the worker removes its durable outbox record.
+	ASSERT_TRUE(CPersistence::LoadPendingHistoryRuns(pStorage.get(), &vOutbox));
+	ASSERT_EQ(vOutbox.size(), 1U);
+	ASSERT_TRUE(CPersistence::AppendHistoryRunAtomic(pStorage.get(), vOutbox.front(), &vEntries));
+	EXPECT_EQ(std::count_if(vEntries.begin(), vEntries.end(), [&Reset](const SRunHistoryIndexEntry &Entry) {
+		return Entry.m_Summary.m_RunId == Reset.m_RunId;
+	}), 1);
+
+	ASSERT_TRUE(CPersistence::RemovePendingHistoryRun(pStorage.get(), Reset.m_RunId));
+	ASSERT_TRUE(CPersistence::LoadPendingHistoryRuns(pStorage.get(), &vOutbox));
+	EXPECT_TRUE(vOutbox.empty());
+	ASSERT_TRUE(CPersistence::LoadOrBuildHistoryIndex(pStorage.get(), &vEntries));
+	ASSERT_EQ(vEntries.size(), 2U);
+	SRunSnapshot Loaded;
+	ASSERT_TRUE(CPersistence::LoadHistoryRun(pStorage.get(), vEntries.back(), &Loaded));
+	EXPECT_EQ(Loaded.m_RunId, Reset.m_RunId);
+}
+
+TEST(ImpactHistoryOutbox, DeleteTombstoneSurvivesRestartAndRemovesPendingAppend)
+{
+	CTestInfo Info;
+	auto pStorage = Info.CreateTestStorage();
+	ASSERT_NE(pStorage, nullptr);
+
+	SRunSnapshot Reset;
+	Reset.m_RunId = 782;
+	Reset.m_Context.m_Map = "Superseded reset";
+	Reset.m_State = EAnalysisState::FINALIZED;
+	Reset.m_Result = ERunResult::TEAM_RESET;
+	Reset.m_Context.m_TickSpeed = 50;
+	ASSERT_TRUE(CPersistence::SavePendingHistoryRun(pStorage.get(), Reset));
+	ASSERT_TRUE(CPersistence::SavePendingHistoryDelete(pStorage.get(), Reset.m_RunId));
+
+	std::vector<SRunSnapshot> vPending;
+	std::vector<uint64_t> vDeletes;
+	ASSERT_TRUE(CPersistence::LoadPendingHistoryRuns(pStorage.get(), &vPending));
+	ASSERT_TRUE(CPersistence::LoadPendingHistoryDeletes(pStorage.get(), &vDeletes));
+	ASSERT_EQ(vPending.size(), 1U);
+	ASSERT_EQ(vDeletes, std::vector<uint64_t>{Reset.m_RunId});
+
+	std::vector<SRunHistoryIndexEntry> vEntries;
+	ASSERT_TRUE(CPersistence::LoadOrBuildHistoryIndex(pStorage.get(), &vEntries));
+	EXPECT_TRUE(vEntries.empty());
+	EXPECT_FALSE(ShouldQueuePendingHistoryAppend(true, false));
+	EXPECT_FALSE(ShouldQueuePendingHistoryAppend(false, true));
+	EXPECT_TRUE(ShouldQueuePendingHistoryAppend(false, false));
+	ASSERT_TRUE(CPersistence::RemovePendingHistoryRun(pStorage.get(), Reset.m_RunId));
+	ASSERT_TRUE(CPersistence::RemovePendingHistoryDelete(pStorage.get(), Reset.m_RunId));
+	ASSERT_TRUE(CPersistence::LoadPendingHistoryRuns(pStorage.get(), &vPending));
+	ASSERT_TRUE(CPersistence::LoadPendingHistoryDeletes(pStorage.get(), &vDeletes));
+	EXPECT_TRUE(vPending.empty());
+	EXPECT_TRUE(vDeletes.empty());
+}
+
+TEST(ImpactHistoryIndex, MalformedInputDoesNotPublishPartialEntries)
+{
+	const std::string Json = R"({"runs":[{"run_id":"1","events":[{}]})";
+	std::vector<SRunHistoryIndexEntry> vEntries(1);
+	vEntries.front().m_Summary.m_RunId = 99;
+	EXPECT_FALSE(CPersistence::BuildHistoryIndexFromJson(Json.c_str(), Json.size(), &vEntries));
+	ASSERT_EQ(vEntries.size(), 1U);
+	EXPECT_EQ(vEntries.front().m_Summary.m_RunId, 99U);
+}
+
+TEST(ImpactHistoryIndex, OptionalLargeHistoryFixtureProfile)
+{
+	const char *pFixture = std::getenv("AMF_IMPACT_HISTORY_FIXTURE");
+	if(pFixture == nullptr || pFixture[0] == '\0')
+		GTEST_SKIP() << "Set AMF_IMPACT_HISTORY_FIXTURE to an isolated history.json copy to profile large histories";
+	std::ifstream File(pFixture, std::ios::binary);
+	ASSERT_TRUE(File.good());
+	const auto ReadStarted = std::chrono::steady_clock::now();
+	std::vector<char> vJson((std::istreambuf_iterator<char>(File)), std::istreambuf_iterator<char>());
+	const double ReadMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ReadStarted).count();
+	ASSERT_FALSE(vJson.empty());
+	std::vector<SRunHistoryIndexEntry> vEntries;
+	const auto ScanStarted = std::chrono::steady_clock::now();
+	ASSERT_TRUE(CPersistence::BuildHistoryIndexFromJson(vJson.data(), vJson.size(), &vEntries));
+	const double ScanMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ScanStarted).count();
+	CTestInfo Info;
+	auto pStorage = Info.CreateTestStorage();
+	ASSERT_NE(pStorage, nullptr);
+	ASSERT_TRUE(pStorage->CreateFolder("amf_impact", IStorage::TYPE_SAVE));
+	IOHANDLE HistoryFile = pStorage->OpenFile("amf_impact/history.json", IOFLAG_WRITE, IStorage::TYPE_SAVE);
+	ASSERT_NE(HistoryFile, nullptr);
+	ASSERT_EQ(io_write(HistoryFile, vJson.data(), static_cast<unsigned>(vJson.size())), vJson.size());
+	ASSERT_EQ(io_close(HistoryFile), 0);
+	const SHA256_DIGEST SourceHash = sha256(vJson.data(), vJson.size());
+	std::vector<SRunHistoryIndexEntry> vStoredEntries;
+	bool Rebuilt = false;
+	const auto ColdIndexStarted = std::chrono::steady_clock::now();
+	ASSERT_TRUE(CPersistence::LoadOrBuildHistoryIndex(pStorage.get(), &vStoredEntries, &Rebuilt));
+	const double ColdIndexMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ColdIndexStarted).count();
+	ASSERT_TRUE(Rebuilt);
+	ASSERT_EQ(vStoredEntries.size(), vEntries.size());
+	std::unordered_set<uint64_t> RunIds;
+	uint64_t PreviousRangeEnd = 0;
+	uint64_t LargestRunBytes = 0;
+	double MaxDetailLoadMs = 0.0;
+	SRunSnapshot LargestSnapshot;
+	for(const SRunHistoryIndexEntry &Entry : vStoredEntries)
+	{
+		ASSERT_TRUE(RunIds.insert(Entry.m_Summary.m_RunId).second);
+		ASSERT_LE(Entry.m_Offset, vJson.size());
+		ASSERT_LE(Entry.m_Length, vJson.size() - Entry.m_Offset);
+		ASSERT_GE(Entry.m_Offset, PreviousRangeEnd);
+		PreviousRangeEnd = Entry.m_Offset + Entry.m_Length;
+		SRunSnapshot Detail;
+		const auto DetailStarted = std::chrono::steady_clock::now();
+		ASSERT_TRUE(CPersistence::LoadHistoryRun(pStorage.get(), Entry, &Detail));
+		MaxDetailLoadMs = std::max(MaxDetailLoadMs, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - DetailStarted).count());
+		if(Entry.m_Length > LargestRunBytes)
+		{
+			LargestRunBytes = Entry.m_Length;
+			LargestSnapshot = Detail;
+		}
+		EXPECT_EQ(Detail.m_RunId, Entry.m_Summary.m_RunId);
+		EXPECT_EQ(Detail.m_vParticipants.size(), Entry.m_ParticipantCount);
+	}
+	SHA256_DIGEST StoredHash;
+	ASSERT_TRUE(pStorage->CalculateHashes("amf_impact/history.json", IStorage::TYPE_SAVE, &StoredHash, nullptr));
+	EXPECT_EQ(StoredHash, SourceHash);
+
+	SRunSnapshot AddedRun;
+	for(const SRunHistoryIndexEntry &Entry : vStoredEntries)
+		AddedRun.m_RunId = std::max(AddedRun.m_RunId, Entry.m_Summary.m_RunId);
+	ASSERT_NE(AddedRun.m_RunId, std::numeric_limits<uint64_t>::max());
+	++AddedRun.m_RunId;
+	AddedRun.m_Context.m_ServerName = "Index fixture";
+	AddedRun.m_Context.m_Map = "Index fixture map";
+	AddedRun.m_Context.m_MapDifficulty = "Novice";
+	AddedRun.m_Context.m_MapStars = 1;
+	AddedRun.m_Context.m_TickSpeed = 50;
+	AddedRun.m_State = EAnalysisState::FINALIZED;
+	AddedRun.m_Result = ERunResult::WIPED;
+	AddedRun.m_RunStartedTick = 100;
+	AddedRun.m_ActiveAnalysisTicks = 250;
+	AddedRun.m_EndTick = 350;
+	AddedRun.m_SavedAt = 1700000100;
+	const auto AppendStarted = std::chrono::steady_clock::now();
+	ASSERT_TRUE(CPersistence::AppendHistoryRunAtomic(pStorage.get(), AddedRun, &vStoredEntries));
+	const double AppendMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - AppendStarted).count();
+	ASSERT_EQ(vStoredEntries.size(), vEntries.size() + 1);
+	ASSERT_TRUE(pStorage->CalculateHashes("amf_impact/history.json.bak", IStorage::TYPE_SAVE, &StoredHash, nullptr));
+	EXPECT_EQ(StoredHash, SourceHash);
+	SRunSnapshot AddedDetail;
+	ASSERT_TRUE(CPersistence::LoadHistoryRun(pStorage.get(), vStoredEntries.back(), &AddedDetail));
+	EXPECT_EQ(AddedDetail.m_RunId, AddedRun.m_RunId);
+	const auto DeleteStarted = std::chrono::steady_clock::now();
+	ASSERT_TRUE(CPersistence::DeleteHistoryRunAtomic(pStorage.get(), AddedRun.m_RunId, &vStoredEntries));
+	const double DeleteMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - DeleteStarted).count();
+	ASSERT_EQ(vStoredEntries.size(), vEntries.size());
+	ASSERT_TRUE(pStorage->CalculateHashes("amf_impact/history.json", IStorage::TYPE_SAVE, &StoredHash, nullptr));
+	EXPECT_EQ(StoredHash, SourceHash);
+	Rebuilt = true;
+	const auto CacheStarted = std::chrono::steady_clock::now();
+	ASSERT_TRUE(CPersistence::LoadOrBuildHistoryIndex(pStorage.get(), &vStoredEntries, &Rebuilt));
+	const double CacheMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - CacheStarted).count();
+	EXPECT_FALSE(Rebuilt);
+	const auto OutboxStarted = std::chrono::steady_clock::now();
+	ASSERT_TRUE(CPersistence::SavePendingHistoryRun(pStorage.get(), LargestSnapshot));
+	const double OutboxMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - OutboxStarted).count();
+	ASSERT_TRUE(CPersistence::RemovePendingHistoryRun(pStorage.get(), LargestSnapshot.m_RunId));
+	std::cout << "history-index-profile bytes=" << vJson.size() << " entries=" << vEntries.size()
+		  << " read_ms=" << ReadMs << " scan_ms=" << ScanMs << " cold_index_ms=" << ColdIndexMs
+		  << " cache_ms=" << CacheMs << " largest_run_bytes=" << LargestRunBytes
+		  << " max_detail_load_ms=" << MaxDetailLoadMs << " append_ms=" << AppendMs << " delete_ms=" << DeleteMs
+		  << " outbox_ms=" << OutboxMs << std::endl;
+}
 
 TEST(ImpactPersistencePolicy, FreshDisabledStatisticsNeverScheduleActiveCheckpoints)
 {
@@ -50,6 +450,62 @@ TEST(ImpactPersistencePolicy, FreshDisabledStatisticsNeverScheduleActiveCheckpoi
 	EXPECT_FALSE(ShouldSaveActiveCheckpoint(true, true, true, false, true, true));
 	EXPECT_TRUE(ShouldSaveActiveCheckpoint(true, true, false, false, false, true));
 	EXPECT_TRUE(ShouldSaveActiveCheckpoint(true, true, false, false, true, false));
+}
+
+TEST(ImpactActiveCheckpoint, SaveRestoreAndBackupRecovery)
+{
+	CTestInfo Info;
+	auto pStorage = Info.CreateTestStorage();
+	ASSERT_NE(pStorage, nullptr);
+
+	SRunSnapshot First;
+	First.m_RunId = 39;
+	First.m_State = EAnalysisState::ACTIVE;
+	First.m_Context.m_ServerName = "Checkpoint test server";
+	First.m_Context.m_Map = "Checkpoint test map";
+	First.m_Context.m_TickSpeed = 50;
+	ASSERT_TRUE(CPersistence::SaveActive(pStorage.get(), First, 40, 7));
+
+	SRunSnapshot Restored;
+	uint64_t NextRunId = 0;
+	uint64_t NextEventId = 0;
+	ASSERT_TRUE(CPersistence::LoadActive(pStorage.get(), &Restored, &NextRunId, &NextEventId));
+	EXPECT_EQ(Restored.m_RunId, First.m_RunId);
+	EXPECT_EQ(Restored.m_Context.m_Map, First.m_Context.m_Map);
+	EXPECT_EQ(NextRunId, 40U);
+	EXPECT_EQ(NextEventId, 7U);
+
+	SRunSnapshot Second = First;
+	Second.m_Context.m_Map = "Next checkpoint";
+	ASSERT_TRUE(CPersistence::SaveActive(pStorage.get(), Second, 41, 8));
+	ASSERT_TRUE(CPersistence::LoadActive(pStorage.get(), &Restored, &NextRunId, &NextEventId));
+	EXPECT_EQ(Restored.m_Context.m_Map, Second.m_Context.m_Map);
+	EXPECT_EQ(NextRunId, 41U);
+	EXPECT_EQ(NextEventId, 8U);
+
+	ASSERT_TRUE(pStorage->RemoveFile("amf_impact/active.json", IStorage::TYPE_SAVE));
+	ASSERT_TRUE(CPersistence::LoadActive(pStorage.get(), &Restored, &NextRunId, &NextEventId));
+	EXPECT_EQ(Restored.m_Context.m_Map, First.m_Context.m_Map);
+	EXPECT_EQ(NextRunId, 40U);
+	EXPECT_EQ(NextEventId, 7U);
+}
+
+TEST(ImpactActiveCheckpoint, FailedOpenReportsFailureStage)
+{
+	CTestInfo Info;
+	auto pStorage = Info.CreateTestStorage();
+	ASSERT_NE(pStorage, nullptr);
+
+	IOHANDLE PathBlocker = pStorage->OpenFile("amf_impact", IOFLAG_WRITE, IStorage::TYPE_SAVE);
+	ASSERT_NE(PathBlocker, nullptr);
+	ASSERT_EQ(io_close(PathBlocker), 0);
+
+	SRunSnapshot Snapshot;
+	Snapshot.m_RunId = 39;
+	const char *pFailureStage = nullptr;
+	EXPECT_FALSE(CPersistence::SaveActive(pStorage.get(), Snapshot, 40, 1, &pFailureStage));
+	ASSERT_NE(pFailureStage, nullptr);
+	EXPECT_STREQ(pFailureStage, "open_temp");
 }
 
 TEST(ImpactPersistencePolicy, EmptyPendingQueueDoesNotDeleteActiveFileEveryUpdate)
@@ -75,6 +531,36 @@ TEST(ImpactPersistencePolicy, AsyncCheckpointOperationsStayOrderedAndBounded)
 	EXPECT_EQ(Operation, 4);
 	EXPECT_FALSE(Queue.TakeNext(&Operation)); // drain relinquishes ownership
 	EXPECT_TRUE(Queue.Enqueue(5)); // a later operation schedules a new job
+}
+
+TEST(ImpactPersistencePolicy, HistoryMutationsUseFifoInsteadOfCoalescing)
+{
+	CFifoAsyncOperationQueue<int> Queue;
+	EXPECT_TRUE(Queue.Enqueue(10));
+	EXPECT_FALSE(Queue.Enqueue(11));
+	EXPECT_FALSE(Queue.Enqueue(12));
+	int Operation = 0;
+	ASSERT_TRUE(Queue.TakeNext(&Operation));
+	EXPECT_EQ(Operation, 10);
+	ASSERT_TRUE(Queue.TakeNext(&Operation));
+	EXPECT_EQ(Operation, 11);
+	ASSERT_TRUE(Queue.TakeNext(&Operation));
+	EXPECT_EQ(Operation, 12);
+	EXPECT_FALSE(Queue.TakeNext(&Operation));
+	EXPECT_TRUE(Queue.Enqueue(13));
+}
+
+TEST(ImpactPersistencePolicy, RuntimeFinalizedHistoryWritesAreDeferredButShutdownFallbackRemainsSynchronous)
+{
+	EXPECT_TRUE(ShouldDeferFinalizedHistoryMutation(true, false));
+	EXPECT_FALSE(ShouldDeferFinalizedHistoryMutation(false, false));
+	EXPECT_FALSE(ShouldDeferFinalizedHistoryMutation(true, true));
+	constexpr int TickSpeed = 50;
+	EXPECT_TRUE(CImpactSystem::ShouldAutoSaveFinalizedRun(ERunResult::TEAM_RESET, 5LL * 60 * TickSpeed, TickSpeed));
+	EXPECT_FALSE(CImpactSystem::ShouldAutoSaveFinalizedRun(ERunResult::TEAM_RESET, 5LL * 60 * TickSpeed - 1, TickSpeed));
+	EXPECT_FALSE(ShouldQueuePendingHistoryAppend(true, false));
+	EXPECT_FALSE(ShouldQueuePendingHistoryAppend(false, true));
+	EXPECT_TRUE(ShouldQueuePendingHistoryAppend(false, false));
 }
 
 TEST(ImpactNetworkLifecycle, DemoPlaybackHasNoLiveServerAddress)
@@ -974,7 +1460,7 @@ TEST(ImpactLifecycle, TemporaryInactiveButTeeStillExistsDoesNotFreeze)
 {
 	CReplay Replay(3013, TestContext());
 	StartThreeParticipantsWithStats(Replay);
-	EXPECT_TRUE(CImpactSystem::IsParticipantSlotObserved(false, true, false));
+	EXPECT_TRUE(CImpactSystem::IsParticipantSlotObserved(false, true, false, false));
 	EXPECT_FALSE(CImpactSystem::IsImpactSpectatorObservation(false, false, true, true));
 	EXPECT_FALSE(CImpactSystem::IsParticipantDisconnectConfirmed(0, 0, 50));
 	EXPECT_FALSE(Replay.Run().IsParticipantFinalized(TestId(1)));
@@ -7031,10 +7517,11 @@ TEST(ImpactLiveAdapter, ParticipantSlotObservationSurvivesSparseMetadata)
 	// PlayerInfo, current Character and previous Character are independent
 	// snapshot observations. Any one of them keeps the same slot observable;
 	// only the absence of all three means that the slot is not observed.
-	EXPECT_TRUE(CImpactSystem::IsParticipantSlotObserved(true, false, false));
-	EXPECT_TRUE(CImpactSystem::IsParticipantSlotObserved(false, true, false));
-	EXPECT_TRUE(CImpactSystem::IsParticipantSlotObserved(false, false, true));
-	EXPECT_FALSE(CImpactSystem::IsParticipantSlotObserved(false, false, false));
+	EXPECT_TRUE(CImpactSystem::IsParticipantSlotObserved(true, false, false, false));
+	EXPECT_TRUE(CImpactSystem::IsParticipantSlotObserved(false, true, false, false));
+	EXPECT_TRUE(CImpactSystem::IsParticipantSlotObserved(false, false, true, false));
+	EXPECT_TRUE(CImpactSystem::IsParticipantSlotObserved(false, false, false, true));
+	EXPECT_FALSE(CImpactSystem::IsParticipantSlotObserved(false, false, false, false));
 }
 
 TEST(ImpactLiveAdapter, OrdinaryRemoteStartOrderingKeepsDeferredPersonalStart)
@@ -7258,9 +7745,9 @@ TEST(ImpactLiveAdapter, AuthoritativeFreezeRefreshSurvivesCharacterGap)
 	CReplay Replay(1474, TestContext());
 	StartPair(Replay);
 
-	SImpactGameplayInput Saver = ImpactInput(1, 90);
-	SImpactGameplayInput Target = ImpactInput(2, 90);
-	ASSERT_FALSE(SubmitLiveEquivalentInputs(Replay, {Saver, Target}));
+	SImpactGameplayFrame Saver = ImpactFrame(1, 90);
+	SImpactGameplayFrame Target = ImpactFrame(2, 90);
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
 
 	// The target enters an ordinary frozen problem. The native evaluator has
 	// inspected the state but has no positive autonomous result.
@@ -7274,16 +7761,18 @@ TEST(ImpactLiveAdapter, AuthoritativeFreezeRefreshSurvivesCharacterGap)
 	Target.m_SafeCollisionPosition = false;
 	Target.m_AutonomousRecoveryKnown = false;
 	Target.m_AutonomousRecoveryPossible = false;
-	ASSERT_FALSE(SubmitLiveEquivalentInputs(Replay, {Saver, Target}));
+	Target.m_AutonomousRecoveryEvaluated = true;
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
 
 	// The character object then becomes temporarily unavailable. This is not a
 	// new episode and must not erase the last raw freeze lifecycle observation.
 	Saver.m_ServerTick = 110;
-	ASSERT_FALSE(SubmitLiveEquivalentInputs(Replay, {Saver, MissingCharacterInput(2, 110)}));
+	SImpactGameplayFrame Missing = NormalizeGameplayFrame(MissingCharacterInput(2, 110));
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Missing}));
 
 	// The target returns with the same identity and a newer authoritative
-	// freeze start. Position/trajectory was not synthesized across the gap;
-	// only the existing canonical freeze-refresh proof is carried forward.
+	// freeze start. Match 2.0.1: the observed lifecycle refresh confirms Fall now;
+	// it does not wait for an additional fresh-position sample.
 	Saver.m_ServerTick = Target.m_ServerTick = 120;
 	Target.m_FreezeStart = 110;
 	Target.m_FreezeEnd = 210;
@@ -7293,15 +7782,33 @@ TEST(ImpactLiveAdapter, AuthoritativeFreezeRefreshSurvivesCharacterGap)
 	Target.m_SafeCollisionPosition = false;
 	Target.m_AutonomousRecoveryKnown = false;
 	Target.m_AutonomousRecoveryPossible = false;
-	ASSERT_TRUE(SubmitLiveEquivalentInputs(Replay, {Saver, Target}));
+	Target.m_AutonomousRecoveryEvaluated = true;
+	Target.m_AuthoritativePhysicalStateStale = true;
+	ASSERT_TRUE(Replay.SubmitGameplay({Saver, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Falls, 1);
+	const auto FallEvent = std::find_if(Replay.Run().Events().begin(), Replay.Run().Events().end(), [](const SImpactEvent &Event) {
+		return Event.m_Type == EImpactEventType::FALL_CONFIRMED;
+	});
+	ASSERT_NE(FallEvent, Replay.Run().Events().end());
+	EXPECT_EQ(FallEvent->m_ResolveTick, 120);
+
+	// Later physical samples and refreshes cannot duplicate the already emitted
+	// Fall.
+	Saver.m_ServerTick = Target.m_ServerTick = 130;
+	Target.m_AuthoritativePhysicalStateStale = false;
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+	Saver.m_ServerTick = Target.m_ServerTick = 140;
+	Target.m_FreezeStart = 120;
+	Target.m_FreezeEnd = 220;
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
 	EXPECT_EQ(Replay.Run().RawStats().m_Falls, 1);
 
 	// A later helper observation cannot be the thing that creates this Fall or
 	// create a duplicate. Save attribution remains on its existing path.
-	Saver.m_ServerTick = Target.m_ServerTick = 130;
+	Saver.m_ServerTick = Target.m_ServerTick = 150;
 	SetHooked(Saver, 2);
 	Target.m_X = 32;
-	ASSERT_FALSE(SubmitLiveEquivalentInputs(Replay, {Saver, Target}));
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
 	EXPECT_EQ(Replay.Run().RawStats().m_Falls, 1);
 }
 
@@ -7321,26 +7828,276 @@ TEST(ImpactLiveAdapter, AuthoritativeFreezeRefreshUsesRepeatedRawObjectTick)
 	Target.m_Supported = false;
 	Target.m_SupportKnown = true;
 	Target.m_SafeCollisionPositionKnown = false;
-	Target.m_AutonomousRecoveryEvaluated = true;
+	Target.m_AutonomousRecoveryEvaluated = false;
 	Target.m_AutonomousRecoveryKnown = false;
 	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
 
 	// The current character object remains the same raw object while the
-	// authoritative snapshot advances and refreshes the freeze lifecycle. This
-	// fact is enough to preserve the existing refresh proof, but no old position
-	// or velocity is used as a new trajectory observation.
+	// authoritative snapshot advances and refreshes the freeze lifecycle. The
+	// 2.0.1 lifecycle rule confirms Fall on this refresh despite stale position.
 	Saver.m_ServerTick = Target.m_ServerTick = 120;
 	Target.m_FreezeStart = 120;
 	Target.m_FreezeEnd = 220;
 	Target.m_AuthoritativePhysicalStateStale = true;
 	ASSERT_TRUE(Replay.SubmitGameplay({Saver, Target}));
 	EXPECT_EQ(Replay.Run().RawStats().m_Falls, 1);
+	const auto FallEvent = std::find_if(Replay.Run().Events().begin(), Replay.Run().Events().end(), [](const SImpactEvent &Event) {
+		return Event.m_Type == EImpactEventType::FALL_CONFIRMED;
+	});
+	ASSERT_NE(FallEvent, Replay.Run().Events().end());
+	EXPECT_EQ(FallEvent->m_ResolveTick, 120);
 
 	Target.m_ServerTick = 130;
+	Target.m_AuthoritativePhysicalStateStale = false;
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Falls, 1);
+
+	// The repeated raw object remains unresolved, but a later refresh does not
+	// create a duplicate.
+	Target.m_ServerTick = 140;
+	Target.m_FreezeStart = 130;
+	Target.m_FreezeEnd = 230;
+	Target.m_AuthoritativePhysicalStateStale = false;
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Falls, 1);
+
+	Target.m_ServerTick = 150;
+	Target.m_FreezeStart = 140;
+	Target.m_FreezeEnd = 240;
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Falls, 1);
+}
+
+TEST(ImpactLiveAdapter, SpeedupTransitAcrossRefreshedFreezeTilesDoesNotCreateFall)
+{
+	CReplay Replay(14751, TestContext());
+	StartPair(Replay);
+
+	SImpactGameplayFrame Saver = ImpactFrame(1, 90);
+	SImpactGameplayFrame Target = ImpactFrame(2, 90, false, true, true, 1, false, EImpactRecoveryNeed::UNKNOWN);
+	Target.m_X = -32;
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+
+	Saver.m_ServerTick = Target.m_ServerTick = 100;
+	Target.m_Frozen = true;
+	Target.m_FreezeStart = 100;
+	Target.m_FreezeEnd = 150;
+	Target.m_X = 0;
+	Target.m_VelX = 8;
+	Target.m_Supported = false;
+	Target.m_SafeCollisionPositionKnown = true;
+	Target.m_SafeCollisionPosition = false;
+	Target.m_OrdinaryFreezeTileKnown = true;
+	Target.m_OrdinaryFreezeTile = true;
+	Target.m_AutonomousRecoveryEvaluated = true;
+	Target.m_AutonomousRecoveryKnown = false;
+	Target.m_SpeedupTrajectoryPending = true;
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+
+	// The first freeze refresh arrives with a repeated/stale character object.
+	// A timer update alone is not proof that the speedup transit is trapped.
+	Saver.m_ServerTick = Target.m_ServerTick = 110;
+	Target.m_FreezeStart = 110;
+	Target.m_FreezeEnd = 210;
+	Target.m_AuthoritativePhysicalStateStale = true;
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Falls, 0);
+
+	// Two more native movement samples cross subsequent speedup/freeze tiles and
+	// refresh the timer while the target is still moving.
+	Saver.m_ServerTick = Target.m_ServerTick = 120;
+	Target.m_AuthoritativePhysicalStateStale = false;
+	Target.m_X = 64;
+	Target.m_VelX = 8;
+	Target.m_FreezeStart = 120;
+	Target.m_FreezeEnd = 260;
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+	Saver.m_ServerTick = Target.m_ServerTick = 130;
+	Target.m_X = 128;
+	Target.m_FreezeStart = 130;
+	Target.m_FreezeEnd = 310;
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Falls, 0);
+
+	// The native trajectory then reaches a supported safe platform and reports
+	// natural unfreeze. Earlier legitimate tile refreshes cannot veto SELF_SAFE.
+	Saver.m_ServerTick = Target.m_ServerTick = 140;
+	Target.m_X = 192;
+	Target.m_VelX = 0;
+	Target.m_FreezeEnd = 310;
+	Target.m_Supported = true;
+	Target.m_SafeCollisionPosition = true;
+	Target.m_OrdinaryFreezeTile = false;
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+	Saver.m_ServerTick = Target.m_ServerTick = 150;
+	Target.m_Frozen = false;
+	Target.m_FreezeStart = -1;
+	Target.m_FreezeEnd = 0;
+	Target.m_AutonomousRecoveryKnown = true;
+	Target.m_AutonomousRecoveryPossible = true;
+	Target.m_SpeedupTrajectoryPending = false;
+	Target.m_RecoveryNeed = EImpactRecoveryNeed::SELF_SAFE;
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Falls, 0);
+}
+
+TEST(ImpactLiveAdapter, SpeedupIntoStationaryFreezeTrapConfirmsOneFall)
+{
+	CReplay Replay(14752, TestContext());
+	StartPair(Replay);
+
+	SImpactGameplayFrame Saver = ImpactFrame(1, 90);
+	SImpactGameplayFrame Target = ImpactFrame(2, 90, false, true, true, 1, false, EImpactRecoveryNeed::UNKNOWN);
+	Target.m_X = -32;
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+
+	Saver.m_ServerTick = Target.m_ServerTick = 100;
+	Target.m_Frozen = true;
+	Target.m_FreezeStart = 100;
+	Target.m_FreezeEnd = 200;
+	Target.m_X = 0;
+	Target.m_VelX = 8;
+	Target.m_SupportKnown = true;
+	Target.m_Supported = false;
+	Target.m_SafeCollisionPositionKnown = true;
+	Target.m_SafeCollisionPosition = false;
+	Target.m_OrdinaryFreezeTileKnown = true;
+	Target.m_OrdinaryFreezeTile = true;
+	Target.m_AutonomousRecoveryEvaluated = true;
+	Target.m_AutonomousRecoveryKnown = false;
+	Target.m_SpeedupTrajectoryPending = true;
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+
+	Saver.m_ServerTick = Target.m_ServerTick = 110;
+	Target.m_X = 32;
+	Target.m_FreezeStart = 110;
+	Target.m_FreezeEnd = 210;
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Falls, 0);
+
+	// The target reaches a blocked/stationary position while still frozen. One
+	// fresh freeze refresh at that same position is decisive physical evidence.
+	Saver.m_ServerTick = Target.m_ServerTick = 120;
+	Target.m_X = 64;
+	Target.m_VelX = 0;
+	Target.m_FreezeStart = 110;
+	Target.m_FreezeEnd = 210;
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+	Saver.m_ServerTick = Target.m_ServerTick = 130;
+	Target.m_FreezeStart = 120;
+	Target.m_FreezeEnd = 220;
+	ASSERT_TRUE(Replay.SubmitGameplay({Saver, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Falls, 1);
+
+	Saver.m_ServerTick = Target.m_ServerTick = 140;
 	Target.m_FreezeStart = 130;
 	Target.m_FreezeEnd = 230;
 	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
 	EXPECT_EQ(Replay.Run().RawStats().m_Falls, 1);
+}
+
+TEST(ImpactLiveAdapter, SpeedupIntoDeathRouteConfirmsOneFall)
+{
+	CReplay Replay(14753, TestContext());
+	StartPair(Replay);
+
+	SImpactGameplayFrame Saver = ImpactFrame(1, 90);
+	SImpactGameplayFrame Target = ImpactFrame(2, 90, false, true, true, 1, false, EImpactRecoveryNeed::UNKNOWN);
+	Target.m_X = -32;
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+
+	Saver.m_ServerTick = Target.m_ServerTick = 100;
+	Target.m_Frozen = true;
+	Target.m_FreezeStart = 100;
+	Target.m_FreezeEnd = 200;
+	Target.m_X = 0;
+	Target.m_VelX = 8;
+	Target.m_AutonomousRecoveryEvaluated = true;
+	Target.m_AutonomousRecoveryKnown = false;
+	Target.m_SpeedupTrajectoryPending = true;
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+
+	// The native shadow trajectory reaches a lethal outcome before the target
+	// recovers. The positive harmful result confirms the episode exactly once.
+	Saver.m_ServerTick = Target.m_ServerTick = 110;
+	Target.m_X = 32;
+	Target.m_AutonomousRecoveryKnown = true;
+	Target.m_AutonomousRecoveryPossible = false;
+	Target.m_SpeedupTrajectoryPending = false;
+	ASSERT_TRUE(Replay.SubmitGameplay({Saver, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Falls, 1);
+	EXPECT_EQ(CountEvents(Replay.Run(), EImpactEventType::FALL_CONFIRMED), 1);
+
+	Saver.m_ServerTick = Target.m_ServerTick = 120;
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Falls, 1);
+	EXPECT_EQ(CountEvents(Replay.Run(), EImpactEventType::FALL_CONFIRMED), 1);
+}
+
+TEST(ImpactLiveAdapter, OrdinaryFallMatches201ConfirmationTickBeforeLaterSave)
+{
+	CReplay Replay(14754, TestContext());
+	StartPair(Replay);
+
+	SImpactGameplayFrame Saver = ImpactFrame(1, 90);
+	SImpactGameplayFrame Target = ImpactFrame(2, 90);
+	Target.m_SafeCollisionPositionKnown = true;
+	Target.m_SafeCollisionPosition = false;
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+
+	// Match source-release/v2.0.1's SubsequentFrozenAuthoritativeFrame test: entry
+	// is observation-only, and the next authoritative unsafe frame confirms Fall
+	// at that exact server tick, before any teammate touches the target.
+	Saver.m_ServerTick = Target.m_ServerTick = 100;
+	Target.m_Frozen = true;
+	Target.m_FreezeStart = 100;
+	Target.m_FreezeEnd = 200;
+	Target.m_SupportKnown = true;
+	Target.m_Supported = false;
+	Target.m_SafeCollisionPositionKnown = true;
+	Target.m_SafeCollisionPosition = false;
+	Target.m_OrdinaryFreezeTileKnown = true;
+	Target.m_OrdinaryFreezeTile = true;
+	Target.m_AutonomousRecoveryKnown = false;
+	Target.m_AutonomousRecoveryPossible = false;
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Falls, 0);
+
+	Saver.m_ServerTick = Target.m_ServerTick = 101;
+	ASSERT_TRUE(Replay.SubmitGameplay({Saver, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Falls, 1);
+	EXPECT_EQ(CountEvents(Replay.Run(), EImpactEventType::FALL_CONFIRMED), 1);
+	const auto FallEvent = std::find_if(Replay.Run().Events().begin(), Replay.Run().Events().end(), [](const SImpactEvent &Event) {
+		return Event.m_Type == EImpactEventType::FALL_CONFIRMED;
+	});
+	ASSERT_NE(FallEvent, Replay.Run().Events().end());
+	EXPECT_EQ(FallEvent->m_ResolveTick, 101);
+
+	// A later hook rescue is independent: it adds the Save without creating or
+	// delaying the already-confirmed victim Fall.
+	Saver.m_ServerTick = Target.m_ServerTick = 120;
+	SetHooked(Saver, 2, true);
+	Target.m_X = 8;
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Falls, 1);
+
+	Saver.m_ServerTick = Target.m_ServerTick = 200;
+	Target.m_Frozen = false;
+	Target.m_FreezeStart = -1;
+	Target.m_FreezeEnd = 0;
+	Target.m_X = 64;
+	Target.m_Supported = true;
+	Target.m_SafeCollisionPositionKnown = true;
+	Target.m_SafeCollisionPosition = true;
+	Target.m_AutonomousRecoveryEvaluated = false;
+	Target.m_AutonomousRecoveryKnown = false;
+	Target.m_AutonomousRecoveryPossible = false;
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+	Saver.m_ServerTick = Target.m_ServerTick = 235;
+	EXPECT_TRUE(Replay.SubmitGameplay({Saver, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Falls, 1);
+	EXPECT_EQ(Replay.Run().RawStats().m_Saves, 1);
+	EXPECT_EQ(CountEvents(Replay.Run(), EImpactEventType::FALL_CONFIRMED), 1);
 }
 
 TEST(ImpactLiveAdapter, PostHelperSelfSafeCannotErasePreHelperRefreshFall)
@@ -7367,27 +8124,40 @@ TEST(ImpactLiveAdapter, PostHelperSelfSafeCannotErasePreHelperRefreshFall)
 	Target.m_AutonomousRecoveryPossible = false;
 	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
 
-	// This authoritative refresh is pre-helper harmful evidence. The repeated
-	// raw object tick models the stale physical object without treating its old
-	// position or velocity as a new physical observation.
+	// The 2.0.1 lifecycle rule confirms Fall on the fresh authoritative refresh,
+	// before any helper interaction.
 	Saver.m_ServerTick = Target.m_ServerTick = 120;
 	Target.m_FreezeStart = 120;
 	Target.m_FreezeEnd = 220;
 	Target.m_AuthoritativePhysicalStateStale = true;
 	ASSERT_TRUE(Replay.SubmitGameplay({Saver, Target}));
 	EXPECT_EQ(Replay.Run().RawStats().m_Falls, 1);
+	const auto FallEvent = std::find_if(Replay.Run().Events().begin(), Replay.Run().Events().end(), [](const SImpactEvent &Event) {
+		return Event.m_Type == EImpactEventType::FALL_CONFIRMED;
+	});
+	ASSERT_NE(FallEvent, Replay.Run().Events().end());
+	EXPECT_EQ(FallEvent->m_ResolveTick, 120);
+
+	// The helper acts only after Fall is already present.
+	Saver.m_ServerTick = Target.m_ServerTick = 130;
+	Target.m_AuthoritativePhysicalStateStale = false;
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+	Saver.m_ServerTick = Target.m_ServerTick = 140;
+	Target.m_FreezeStart = 130;
+	Target.m_FreezeEnd = 230;
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Falls, 1);
 	EXPECT_EQ(CountEvents(Replay.Run(), EImpactEventType::FALL_CONFIRMED), 1);
 
 	// The helper changes the target trajectory after the Fall is already
 	// confirmed. Its later native SELF_SAFE/NATURAL_UNFREEZE result is therefore
 	// post-action evidence and must not rewrite the original episode.
-	Saver.m_ServerTick = Target.m_ServerTick = 130;
+	Saver.m_ServerTick = Target.m_ServerTick = 145;
 	SetHooked(Saver, 2);
 	Target.m_X = 16;
-	Target.m_AuthoritativePhysicalStateStale = false;
 	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
 
-	Saver.m_ServerTick = Target.m_ServerTick = 140;
+	Saver.m_ServerTick = Target.m_ServerTick = 150;
 	Target.m_X = 24;
 	Target.m_Supported = true;
 	Target.m_SafeCollisionPositionKnown = true;
@@ -7403,12 +8173,12 @@ TEST(ImpactLiveAdapter, PostHelperSelfSafeCannotErasePreHelperRefreshFall)
 
 	// Keep the working release-before-unfreeze Save path in the scenario. The
 	// valid Save, if confirmed, is independent of the already-confirmed Fall.
-	Saver.m_ServerTick = Target.m_ServerTick = 145;
+	Saver.m_ServerTick = Target.m_ServerTick = 155;
 	ReleaseHook(Saver);
 	Target.m_X = 28;
 	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
 
-	Saver.m_ServerTick = Target.m_ServerTick = 150;
+	Saver.m_ServerTick = Target.m_ServerTick = 160;
 	Target.m_X = 32;
 	Target.m_Frozen = false;
 	Target.m_FreezeStart = -1;
@@ -7420,7 +8190,7 @@ TEST(ImpactLiveAdapter, PostHelperSelfSafeCannotErasePreHelperRefreshFall)
 	Target.m_AutonomousRecoveryPossible = false;
 	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
 
-	Saver.m_ServerTick = Target.m_ServerTick = 185;
+	Saver.m_ServerTick = Target.m_ServerTick = 195;
 	ASSERT_TRUE(Replay.SubmitGameplay({Saver, Target}));
 	EXPECT_EQ(Replay.Run().RawStats().m_Falls, 1);
 	EXPECT_EQ(Replay.Run().RawStats().m_Saves, 1);
@@ -8820,6 +9590,146 @@ TEST(ImpactLiveAdapter, CurrentEpisodeSelfSafeVetoesSave)
 	EXPECT_EQ(CountEvents(Replay.Run(), EImpactEventType::SAVE_CONFIRMED), 0);
 }
 
+TEST(ImpactLiveAdapter, NativeSelfSafeProofSurvivesTransientUnsupportedFrameBeforeHookHammer)
+{
+	CReplay Replay(921, TestContext());
+	StartPair(Replay);
+
+	SImpactGameplayFrame Helper = ImpactFrame(1, 90);
+	SImpactGameplayFrame Target = ImpactFrame(2, 90);
+	ASSERT_FALSE(Replay.SubmitGameplay({Helper, Target}));
+
+	Helper.m_ServerTick = Target.m_ServerTick = 100;
+	Target = AmbiguousFrozenFrame(2, 100, 100);
+	ASSERT_FALSE(Replay.SubmitGameplay({Helper, Target}));
+
+	// This is an explicit positive native no-helper result for this frozen
+	// participant/episode, not a platform-only or unresolved observation.
+	Helper.m_ServerTick = Target.m_ServerTick = 101;
+	Target = ImpactFrame(2, 101, true, true, true, 1, false, EImpactRecoveryNeed::UNKNOWN);
+	Target.m_FreezeStart = 100;
+	Target.m_FreezeEnd = 200;
+	Target.m_Supported = true;
+	Target.m_SafeCollisionPositionKnown = true;
+	Target.m_SafeCollisionPosition = true;
+	Target.m_OrdinaryFreezeTileKnown = true;
+	Target.m_OrdinaryFreezeTile = false;
+	Target.m_AutonomousRecoveryKnown = true;
+	Target.m_AutonomousRecoveryPossible = true;
+	Target.m_AutonomousRecoveryEvaluated = true;
+	ASSERT_FALSE(Replay.SubmitGameplay({Helper, Target}));
+	EXPECT_NE(FindDebugLabel(Replay.LastOutput(), "SELF_SAFE_PROVEN"), nullptr);
+
+	// A temporarily unsupported/unknown frame is not a contradictory no-helper
+	// result and must not erase the already-positive proof for this episode.
+	Helper.m_ServerTick = Target.m_ServerTick = 102;
+	Target = AmbiguousFrozenFrame(2, 102, 100);
+	ASSERT_FALSE(Replay.SubmitGameplay({Helper, Target}));
+	EXPECT_NE(FindDebugLabel(Replay.LastOutput(), "SELF_SAFE_INVALIDATED"), nullptr);
+
+	// The unnecessary physical interaction arrives only after the positive proof
+	// and the temporary unsupported frame. Its causal movement and restoration
+	// would otherwise satisfy the existing Save path.
+	Helper.m_ServerTick = Target.m_ServerTick = 103;
+	SetHooked(Helper, 2, true);
+	Helper.m_Weapon = WEAPON_HAMMER;
+	Helper.m_AttackTick = 103;
+	Helper.m_HammerTargetEvidenceKnown = true;
+	Helper.m_HammerTargetEvidence = true;
+	ASSERT_FALSE(Replay.SubmitGameplay({Helper, Target}));
+
+	Helper.m_ServerTick = Target.m_ServerTick = 104;
+	Target.m_X = 32;
+	ASSERT_FALSE(Replay.SubmitGameplay({Helper, Target}));
+
+	Helper.m_ServerTick = Target.m_ServerTick = 110;
+	ReleaseHook(Helper);
+	Target.m_Frozen = false;
+	Target.m_FreezeStart = -1;
+	Target.m_FreezeEnd = 0;
+	Target.m_Supported = true;
+	Target.m_SafeCollisionPosition = true;
+	ASSERT_FALSE(Replay.SubmitGameplay({Helper, Target}));
+
+	Helper.m_ServerTick = Target.m_ServerTick = 145;
+	EXPECT_FALSE(Replay.SubmitGameplay({Helper, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Saves, 0);
+	EXPECT_EQ(CountEvents(Replay.Run(), EImpactEventType::SAVE_CONFIRMED), 0);
+}
+
+TEST(ImpactLiveAdapter, LaterPositiveHarmfulResultInvalidatesSaveSelfSafeProof)
+{
+	CReplay Replay(922, TestContext());
+	StartPair(Replay);
+
+	SImpactGameplayFrame Helper = ImpactFrame(1, 90);
+	SImpactGameplayFrame Target = ImpactFrame(2, 90);
+	ASSERT_FALSE(Replay.SubmitGameplay({Helper, Target}));
+
+	Helper.m_ServerTick = Target.m_ServerTick = 100;
+	Target = AmbiguousFrozenFrame(2, 100, 100);
+	ASSERT_FALSE(Replay.SubmitGameplay({Helper, Target}));
+
+	Helper.m_ServerTick = Target.m_ServerTick = 101;
+	Target = ImpactFrame(2, 101, true, true, true, 1, false, EImpactRecoveryNeed::UNKNOWN);
+	Target.m_FreezeStart = 100;
+	Target.m_FreezeEnd = 200;
+	Target.m_Supported = true;
+	Target.m_SafeCollisionPositionKnown = true;
+	Target.m_SafeCollisionPosition = true;
+	Target.m_AutonomousRecoveryKnown = true;
+	Target.m_AutonomousRecoveryPossible = true;
+	Target.m_AutonomousRecoveryEvaluated = true;
+	ASSERT_FALSE(Replay.SubmitGameplay({Helper, Target}));
+
+	// First observe an unsupported/unknown frame. It must not erase the positive
+	// proof, but it also is not itself evidence of a changed outcome.
+	Helper.m_ServerTick = Target.m_ServerTick = 102;
+	Target = AmbiguousFrozenFrame(2, 102, 100);
+	ASSERT_FALSE(Replay.SubmitGameplay({Helper, Target}));
+
+	// A later explicit harmful no-helper result is contradictory evidence and
+	// makes the earlier trajectory proof inapplicable.
+	Helper.m_ServerTick = Target.m_ServerTick = 103;
+	Target = AmbiguousFrozenFrame(2, 103, 100);
+	Target.m_AutonomousRecoveryKnown = true;
+	Target.m_AutonomousRecoveryPossible = false;
+	Target.m_AutonomousRecoveryEvaluated = true;
+	SetPhysicalHarmfulOutcome(Target);
+	ASSERT_TRUE(Replay.SubmitGameplay({Helper, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Falls, 1);
+
+	Helper.m_ServerTick = Target.m_ServerTick = 104;
+	SetHooked(Helper, 2, true);
+	Helper.m_Weapon = WEAPON_HAMMER;
+	Helper.m_AttackTick = 104;
+	Helper.m_HammerTargetEvidenceKnown = true;
+	Helper.m_HammerTargetEvidence = true;
+	ASSERT_FALSE(Replay.SubmitGameplay({Helper, Target}));
+
+	Helper.m_ServerTick = Target.m_ServerTick = 105;
+	Target.m_X = 32;
+	Target.m_AutonomousRecoveryKnown = false;
+	Target.m_AutonomousRecoveryPossible = false;
+	Target.m_AutonomousRecoveryEvaluated = false;
+	ClearPhysicalHarmfulOutcome(Target);
+	ASSERT_FALSE(Replay.SubmitGameplay({Helper, Target}));
+
+	Helper.m_ServerTick = Target.m_ServerTick = 110;
+	ReleaseHook(Helper);
+	Target.m_Frozen = false;
+	Target.m_FreezeStart = -1;
+	Target.m_FreezeEnd = 0;
+	Target.m_Supported = true;
+	Target.m_SafeCollisionPosition = true;
+	ASSERT_FALSE(Replay.SubmitGameplay({Helper, Target}));
+
+	Helper.m_ServerTick = Target.m_ServerTick = 145;
+	EXPECT_TRUE(Replay.SubmitGameplay({Helper, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Saves, 1);
+	EXPECT_EQ(CountEvents(Replay.Run(), EImpactEventType::SAVE_CONFIRMED), 1);
+}
+
 TEST(ImpactLiveAdapter, OldInteractionFromAnotherEpisodeDoesNotAffectAttribution)
 {
 	CReplay Replay(94, TestContext());
@@ -9462,6 +10372,450 @@ TEST(ImpactLiveAdapter, PriorFrozenSafePlatformFrameVetoesFirstHookSave)
 	EXPECT_FALSE(SubmitLiveEquivalentInputs(Replay, {Saver, Target}));
 	EXPECT_EQ(Replay.Run().RawStats().m_Falls, 0);
 	EXPECT_EQ(Replay.Run().RawStats().m_Saves, 0);
+}
+
+static void SetOrdinarySafePlatformEvidence(SImpactGameplayFrame &Frame)
+{
+	Frame.m_SupportKnown = true;
+	Frame.m_Supported = true;
+	Frame.m_SafeCollisionPositionKnown = true;
+	Frame.m_SafeCollisionPosition = true;
+	Frame.m_OrdinaryFreezeTileKnown = true;
+	Frame.m_OrdinaryFreezeTile = false;
+	Frame.m_DynamicSupportKnown = true;
+	Frame.m_DynamicSupport = false;
+}
+
+static void SetMixi4FrozenSnapshot(SImpactGameplayFrame &Frame, int64_t Tick, int64_t FreezeStart, int64_t FreezeEnd,
+	int X, int Y, bool Supported, bool SafePosition, bool OrdinaryFreezeTile)
+{
+	Frame.m_ServerTick = Tick;
+	Frame.m_Frozen = true;
+	Frame.m_FreezeStart = FreezeStart;
+	Frame.m_FreezeEnd = FreezeEnd;
+	Frame.m_X = X;
+	Frame.m_Y = Y;
+	Frame.m_PositionKnown = true;
+	Frame.m_SupportKnown = true;
+	Frame.m_Supported = Supported;
+	Frame.m_SafeCollisionPositionKnown = true;
+	Frame.m_SafeCollisionPosition = SafePosition;
+	Frame.m_OrdinaryFreezeTileKnown = true;
+	Frame.m_OrdinaryFreezeTile = OrdinaryFreezeTile;
+	Frame.m_DynamicSupportKnown = true;
+	Frame.m_DynamicSupport = false;
+	Frame.m_AutonomousRecoveryEvaluated = true;
+	Frame.m_AutonomousRecoveryKnown = false;
+	Frame.m_AutonomousRecoveryPossible = false;
+	Frame.m_RecoveryNeed = EImpactRecoveryNeed::UNKNOWN;
+}
+
+TEST(ImpactLiveAdapter, Mixi4Save1UnsafeHookRescueRemainsSave)
+{
+	CReplay Replay(9410, TestContext());
+	StartPair(Replay, 21250, 21260);
+	SImpactGameplayFrame Helper = ImpactFrame(1, 21270);
+	SImpactGameplayFrame Target = ImpactFrame(2, 21270, true, true, true, 1, false, EImpactRecoveryNeed::UNKNOWN);
+	SetMixi4FrozenSnapshot(Target, 21270, 21225, 21375, 2105, 3080, false, false, false);
+	ASSERT_FALSE(Replay.SubmitGameplay({Helper, Target}));
+
+	Helper.m_ServerTick = Target.m_ServerTick = 21272;
+	SetHooked(Helper, 2);
+	Target.m_X = 2128;
+	Target.m_Y = 2914;
+	ASSERT_FALSE(Replay.SubmitGameplay({Helper, Target}));
+
+	Helper.m_ServerTick = Target.m_ServerTick = 21284;
+	Target.m_X = 2157;
+	Target.m_Y = 2839;
+	ASSERT_FALSE(Replay.SubmitGameplay({Helper, Target}));
+
+	Helper.m_ServerTick = Target.m_ServerTick = 21320;
+	ReleaseHook(Helper);
+	Target.m_Frozen = false;
+	Target.m_FreezeStart = -1;
+	Target.m_FreezeEnd = 0;
+	ASSERT_FALSE(Replay.SubmitGameplay({Helper, Target}));
+
+	Helper.m_ServerTick = Target.m_ServerTick = 21355;
+	EXPECT_TRUE(Replay.SubmitGameplay({Helper, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Saves, 1);
+	EXPECT_EQ(CountEvents(Replay.Run(), EImpactEventType::SAVE_CONFIRMED), 1);
+}
+
+TEST(ImpactLiveAdapter, Mixi4Save2NativeAutonomousSafeLandingIsNotSaveOrClutch)
+{
+	CReplay Replay(9411, TestContext());
+	StartPair(Replay, 22240, 22250);
+	SImpactGameplayFrame Helper = ImpactFrame(1, 22254);
+	SImpactGameplayFrame Target = ImpactFrame(2, 22254);
+	ASSERT_FALSE(Replay.SubmitGameplay({Helper, Target}));
+
+	Helper.m_ServerTick = Target.m_ServerTick = 22280;
+	Target = ImpactFrame(2, 22280, true, true, true, 1, false, EImpactRecoveryNeed::UNKNOWN);
+	SetMixi4FrozenSnapshot(Target, 22280, 22255, 22405, 505, 2988, false, false, false);
+	// The recorded pre-action native replay from this exact snapshot reaches
+	// ordinary support and natural expiry without any freeze-tile refresh.
+	Target.m_AutonomousRecoveryKnown = true;
+	Target.m_AutonomousRecoveryPossible = true;
+	Target.m_RecoveryNeed = EImpactRecoveryNeed::SELF_SAFE;
+	ASSERT_FALSE(Replay.SubmitGameplay({Helper, Target}));
+
+	Helper.m_ServerTick = Target.m_ServerTick = 22282;
+	SetHooked(Helper, 2);
+	Target.m_X = 462;
+	Target.m_Y = 3093;
+	Target.m_AutonomousRecoveryKnown = false;
+	Target.m_AutonomousRecoveryPossible = false;
+	Target.m_RecoveryNeed = EImpactRecoveryNeed::UNKNOWN;
+	ASSERT_FALSE(Replay.SubmitGameplay({Helper, Target}));
+
+	Helper.m_ServerTick = Target.m_ServerTick = 22356;
+	Target.m_X = 456;
+	Target.m_Y = 3121;
+	Target.m_Supported = true;
+	Target.m_SafeCollisionPosition = true;
+	ASSERT_FALSE(Replay.SubmitGameplay({Helper, Target}));
+
+	Helper.m_ServerTick = Target.m_ServerTick = 22360;
+	Helper.m_Weapon = WEAPON_HAMMER;
+	Helper.m_AttackTick = 22360;
+	Helper.m_HammerTargetEvidenceKnown = true;
+	Helper.m_HammerTargetEvidence = true;
+	Target.m_Frozen = false;
+	Target.m_FreezeStart = -1;
+	Target.m_FreezeEnd = 0;
+	ASSERT_FALSE(Replay.SubmitGameplay({Helper, Target}));
+
+	Helper.m_ServerTick = Target.m_ServerTick = 22396;
+	EXPECT_FALSE(Replay.SubmitGameplay({Helper, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Saves, 0);
+	EXPECT_EQ(Replay.Run().RawStats().m_Clutches, 0);
+	EXPECT_EQ(CountEvents(Replay.Run(), EImpactEventType::SAVE_CONFIRMED), 0);
+}
+
+struct SMixi4Save3ReplayResult
+{
+	int m_Saves = 0;
+	int m_Clutches = 0;
+	bool m_TraceWasAcceptedAsExpected = true;
+	bool m_SaveResolved = false;
+};
+
+static SMixi4Save3ReplayResult ReplayMixi4Save3(bool LegacyFreezeTileClassification)
+{
+	CReplay Replay(LegacyFreezeTileClassification ? 9413 : 9412, TestContext());
+	SMixi4Save3ReplayResult Result;
+	StartPair(Replay, 22940, 22950);
+	SImpactGameplayFrame Helper = ImpactFrame(1, 22958);
+	SImpactGameplayFrame Target = ImpactFrame(2, 22958, true, true, true, 1, false, EImpactRecoveryNeed::UNKNOWN);
+	// On this exact map tile, the old GetTile-based reader reported tile 0,
+	// making a supported freeze tile look like an ordinary safe platform.
+	SetMixi4FrozenSnapshot(Target, 22958, 22948, 23098, 625, 3153, true,
+		LegacyFreezeTileClassification, !LegacyFreezeTileClassification);
+	Result.m_TraceWasAcceptedAsExpected &= !Replay.SubmitGameplay({Helper, Target});
+
+	Helper.m_ServerTick = Target.m_ServerTick = 22960;
+	Result.m_TraceWasAcceptedAsExpected &= !Replay.SubmitGameplay({Helper, Target});
+
+	Helper.m_ServerTick = Target.m_ServerTick = 22962;
+	SetHooked(Helper, 2);
+	Target.m_X = 624;
+	Target.m_Y = 3152;
+	Result.m_TraceWasAcceptedAsExpected &= !Replay.SubmitGameplay({Helper, Target});
+
+	Helper.m_ServerTick = Target.m_ServerTick = 22964;
+	Target.m_X = 622;
+	Target.m_Y = 3147;
+	Target.m_Supported = false;
+	Result.m_TraceWasAcceptedAsExpected &= !Replay.SubmitGameplay({Helper, Target});
+
+	Helper.m_ServerTick = Target.m_ServerTick = 23066;
+	Target.m_X = 538;
+	Target.m_Y = 3121;
+	Target.m_Supported = true;
+	Target.m_SafeCollisionPosition = true;
+	Target.m_OrdinaryFreezeTile = false;
+	Result.m_TraceWasAcceptedAsExpected &= !Replay.SubmitGameplay({Helper, Target});
+
+	Helper.m_ServerTick = Target.m_ServerTick = 23098;
+	ReleaseHook(Helper);
+	Target.m_Frozen = false;
+	Target.m_FreezeStart = -1;
+	Target.m_FreezeEnd = 0;
+	Result.m_TraceWasAcceptedAsExpected &= !Replay.SubmitGameplay({Helper, Target});
+
+	Helper.m_ServerTick = Target.m_ServerTick = 23134;
+	Result.m_SaveResolved = Replay.SubmitGameplay({Helper, Target});
+	Result.m_Saves = Replay.Run().RawStats().m_Saves;
+	Result.m_Clutches = Replay.Run().RawStats().m_Clutches;
+	return Result;
+}
+
+TEST(ImpactLiveAdapter, Mixi4Save3FreezeTileHookRescueRemainsSave)
+{
+	const auto LegacyClassification = ReplayMixi4Save3(true);
+	const auto RawMapClassification = ReplayMixi4Save3(false);
+	EXPECT_TRUE(LegacyClassification.m_TraceWasAcceptedAsExpected);
+	EXPECT_TRUE(RawMapClassification.m_TraceWasAcceptedAsExpected);
+	EXPECT_TRUE(LegacyClassification.m_SaveResolved);
+	EXPECT_TRUE(RawMapClassification.m_SaveResolved);
+	EXPECT_EQ(LegacyClassification.m_Saves, RawMapClassification.m_Saves);
+	EXPECT_EQ(LegacyClassification.m_Saves, 1);
+	EXPECT_EQ(LegacyClassification.m_Clutches, RawMapClassification.m_Clutches);
+}
+
+class ImpactCollisionMapTest : public ::testing::Test
+{
+protected:
+	std::unique_ptr<IStorage> m_pStorage;
+	std::unique_ptr<IMap> m_pMap;
+	CLayers m_Layers;
+	CCollision m_Collision;
+
+	void SetUp() override
+	{
+		m_pStorage = CreateLocalStorage();
+		ASSERT_NE(m_pStorage, nullptr);
+		m_pMap = CreateMap();
+		ASSERT_NE(m_pMap, nullptr);
+		ASSERT_TRUE(m_pMap->Load(m_pStorage.get(), "data/maps/coverage.map", IStorage::TYPE_ALL));
+		m_Layers.Init(m_pMap.get(), false, false);
+		m_Collision.Init(&m_Layers);
+	}
+};
+
+TEST_F(ImpactCollisionMapTest, FreezeTileRemainsUnsafeInImpactMapClassification)
+{
+	vec2 SafeSupport(0.0f, 0.0f);
+	bool Found = false;
+	for(int Y = 1; Y < m_Collision.GetHeight() - 1 && !Found; ++Y)
+	{
+		for(int X = 1; X < m_Collision.GetWidth() - 1; ++X)
+		{
+			const vec2 Candidate(X * 32.0f + 16.0f, Y * 32.0f + 16.0f);
+			const int Index = m_Collision.GetPureMapIndex(Candidate);
+			if(m_Collision.GetTileIndex(Index) != TILE_AIR || m_Collision.TestBox(Candidate, CCharacterCore::PhysicalSizeVec2()) ||
+				!m_Collision.IsOnGround(Candidate, CCharacterCore::PhysicalSize()))
+				continue;
+			SafeSupport = Candidate;
+			Found = true;
+			break;
+		}
+	}
+	ASSERT_TRUE(Found) << "coverage map should contain an ordinary supported air cell";
+	ASSERT_TRUE(IsSafeImpactMapPosition(&m_Collision, SafeSupport));
+	const int MapIndex = m_Collision.GetPureMapIndex(SafeSupport);
+	const std::array<int, 4> aUnsafeTiles = {TILE_DEATH, TILE_FREEZE, TILE_DFREEZE, TILE_LFREEZE};
+	for(const int Tile : aUnsafeTiles)
+	{
+		m_Collision.SetCollisionAt(SafeSupport.x, SafeSupport.y, Tile);
+		EXPECT_TRUE(HasImpactMapTileAtPosition(&m_Collision, SafeSupport, Tile)) << "main-layer tile " << Tile;
+		EXPECT_FALSE(IsSafeImpactMapPosition(&m_Collision, SafeSupport)) << "main-layer tile " << Tile;
+		m_Collision.SetCollisionAt(SafeSupport.x, SafeSupport.y, TILE_AIR);
+		EXPECT_TRUE(IsSafeImpactMapPosition(&m_Collision, SafeSupport)) << "support remains safe after restoring air tile";
+	}
+
+	// The collision API intentionally hides semantic tiles in the front layer too.
+	// Verify the raw-layer helper sees the same hazards there without changing the
+	// map fixture used by any other test.
+	CMapItemLayerTilemap *pFrontLayer = m_Layers.FrontLayer();
+	ASSERT_NE(pFrontLayer, nullptr);
+	CTile *pFrontTiles = static_cast<CTile *>(m_pMap->GetData(pFrontLayer->m_Front));
+	ASSERT_NE(pFrontTiles, nullptr);
+	const CTile OriginalFrontTile = pFrontTiles[MapIndex];
+	for(const int Tile : aUnsafeTiles)
+	{
+		pFrontTiles[MapIndex].m_Index = Tile;
+		EXPECT_TRUE(HasImpactMapTileAtPosition(&m_Collision, SafeSupport, Tile)) << "front-layer tile " << Tile;
+		EXPECT_FALSE(IsSafeImpactMapPosition(&m_Collision, SafeSupport)) << "front-layer tile " << Tile;
+	}
+	pFrontTiles[MapIndex] = OriginalFrontTile;
+	EXPECT_TRUE(IsSafeImpactMapPosition(&m_Collision, SafeSupport));
+
+	// A solid collision cell remains unsafe independently of raw semantic tiles.
+	m_Collision.SetCollisionAt(SafeSupport.x, SafeSupport.y, TILE_SOLID);
+	EXPECT_FALSE(IsSafeImpactMapPosition(&m_Collision, SafeSupport));
+	m_Collision.SetCollisionAt(SafeSupport.x, SafeSupport.y, TILE_AIR);
+	EXPECT_TRUE(IsSafeImpactMapPosition(&m_Collision, SafeSupport));
+}
+
+TEST(ImpactLiveAdapter, SafeFrozenPlatformHookHammerAndHammerOnlyAreNotSaveOrClutch)
+{
+	// Exercise both the reported hook+hammer path and hammer-only assistance.
+	// Native prediction is explicitly unresolved here; the decision must come
+	// from the existing authoritative stable-platform/collision facts, not Aled.
+	for(const bool Hook : {false, true})
+	{
+		CReplay Replay(Hook ? 9401 : 9400, TestContext());
+		StartPair(Replay);
+		SImpactGameplayFrame Saver = ImpactFrame(1, 90);
+		SImpactGameplayFrame Target = ImpactFrame(2, 90, false, true, true, 1, false, EImpactRecoveryNeed::UNKNOWN);
+		SetOrdinarySafePlatformEvidence(Target);
+		ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+
+		for(const int64_t Tick : {100, 110})
+		{
+			Saver.m_ServerTick = Target.m_ServerTick = Tick;
+			Target.m_Frozen = true;
+			Target.m_FreezeStart = 100;
+			Target.m_FreezeEnd = 250;
+			Target.m_AutonomousRecoveryEvaluated = true;
+			Target.m_AutonomousRecoveryKnown = false;
+			Target.m_AutonomousRecoveryPossible = false;
+			SetOrdinarySafePlatformEvidence(Target);
+			ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+		}
+
+		Saver.m_ServerTick = Target.m_ServerTick = 120;
+		Saver.m_Weapon = WEAPON_HAMMER;
+		Saver.m_AttackTick = 120;
+		Saver.m_HammerTargetEvidenceKnown = true;
+		Saver.m_HammerTargetEvidence = true;
+		if(Hook)
+			SetHooked(Saver, 2);
+		SetOrdinarySafePlatformEvidence(Target);
+		ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+
+		// Hammer-induced physical movement and early unfreeze are real, but the
+		// target could safely wait for its finite natural freeze expiry.
+		Saver.m_ServerTick = Target.m_ServerTick = 125;
+		Target.m_X = 16;
+		ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+		Saver.m_ServerTick = Target.m_ServerTick = 130;
+		Target.m_Frozen = false;
+		Target.m_FreezeStart = -1;
+		Target.m_FreezeEnd = 0;
+		SetOrdinarySafePlatformEvidence(Target);
+		ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+		Saver.m_ServerTick = Target.m_ServerTick = 165;
+		Replay.SubmitGameplay({Saver, Target});
+
+		EXPECT_EQ(Replay.Run().RawStats().m_Saves, 0);
+		EXPECT_EQ(Replay.Run().RawStats().m_Clutches, 0);
+		EXPECT_EQ(Replay.Run().RawStats().m_Aleds, 0);
+		EXPECT_EQ(CountEvents(Replay.Run(), EImpactEventType::SAVE_CONFIRMED), 0);
+	}
+}
+
+TEST(ImpactLiveAdapter, ExplicitDangerOnSupportedPlatformDoesNotVetoRealSave)
+{
+	CReplay Replay(9402, TestContext());
+	StartPair(Replay);
+	SImpactGameplayFrame Saver = ImpactFrame(1, 90);
+	SImpactGameplayFrame Target = ImpactFrame(2, 90, false, true, true, 1, false, EImpactRecoveryNeed::UNKNOWN);
+	SetOrdinarySafePlatformEvidence(Target);
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+
+	// The Tee is currently supported by the platform but the native prediction
+	// has proved it cannot autonomously recover from the dangerous edge trajectory.
+	for(const int64_t Tick : {100, 105})
+	{
+		Saver.m_ServerTick = Target.m_ServerTick = Tick;
+		Target.m_Frozen = true;
+		Target.m_FreezeStart = 100;
+		Target.m_FreezeEnd = 250;
+		Target.m_AutonomousRecoveryEvaluated = true;
+		Target.m_AutonomousRecoveryKnown = true;
+		Target.m_AutonomousRecoveryPossible = false;
+		SetOrdinarySafePlatformEvidence(Target);
+		Replay.SubmitGameplay({Saver, Target});
+	}
+
+	Saver.m_ServerTick = Target.m_ServerTick = 110;
+	SetHooked(Saver, 2);
+	SetOrdinarySafePlatformEvidence(Target);
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+
+	Saver.m_ServerTick = Target.m_ServerTick = 115;
+	Target.m_X = 32;
+	Target.m_Supported = false;
+	Target.m_SafeCollisionPosition = false;
+	Replay.SubmitGameplay({Saver, Target});
+
+	Saver.m_ServerTick = Target.m_ServerTick = 120;
+	Target.m_Frozen = false;
+	Target.m_FreezeStart = -1;
+	Target.m_FreezeEnd = 0;
+	Target.m_AutonomousRecoveryEvaluated = false;
+	Target.m_AutonomousRecoveryKnown = false;
+	Target.m_AutonomousRecoveryPossible = false;
+	SetOrdinarySafePlatformEvidence(Target);
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+	Saver.m_ServerTick = Target.m_ServerTick = 155;
+	EXPECT_TRUE(Replay.SubmitGameplay({Saver, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Saves, 1);
+	EXPECT_EQ(CountEvents(Replay.Run(), EImpactEventType::SAVE_CONFIRMED), 1);
+}
+
+TEST(ImpactLiveAdapter, SafePlatformBaselineDoesNotVetoRescueAfterDangerAppears)
+{
+	// A safe platform before the first action is only a baseline, not a permanent
+	// verdict for the whole freeze episode. Exercise both leaving the platform and
+	// native evidence of a dangerous trajectory while support still exists.
+	for(const bool KeepSupportWithDangerEvidence : {false, true})
+	{
+		CReplay Replay(9403 + static_cast<uint64_t>(KeepSupportWithDangerEvidence), TestContext());
+		StartPair(Replay);
+		SImpactGameplayFrame Saver = ImpactFrame(1, 90);
+		SImpactGameplayFrame Target = ImpactFrame(2, 90, false, true, true, 1, false, EImpactRecoveryNeed::UNKNOWN);
+		SetOrdinarySafePlatformEvidence(Target);
+		ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+
+		for(const int64_t Tick : {100, 105})
+		{
+			Saver.m_ServerTick = Target.m_ServerTick = Tick;
+			Target.m_Frozen = true;
+			Target.m_FreezeStart = 100;
+			Target.m_FreezeEnd = 250;
+			Target.m_AutonomousRecoveryEvaluated = true;
+			Target.m_AutonomousRecoveryKnown = false;
+			Target.m_AutonomousRecoveryPossible = false;
+			SetOrdinarySafePlatformEvidence(Target);
+			Replay.SubmitGameplay({Saver, Target});
+		}
+
+		Saver.m_ServerTick = Target.m_ServerTick = 110;
+		SetHooked(Saver, 2);
+		Saver.m_Weapon = WEAPON_HAMMER;
+		Saver.m_AttackTick = 110;
+		Saver.m_HammerTargetEvidenceKnown = true;
+		Saver.m_HammerTargetEvidence = true;
+		SetOrdinarySafePlatformEvidence(Target);
+		Replay.SubmitGameplay({Saver, Target});
+
+		Saver.m_ServerTick = Target.m_ServerTick = 115;
+		Target.m_X = 32;
+		if(KeepSupportWithDangerEvidence)
+		{
+			// Collision still reports support, but native trajectory evidence now
+			// proves the target is in danger. This must invalidate the old baseline.
+			Target.m_AutonomousRecoveryEvaluated = true;
+			Target.m_AutonomousRecoveryKnown = true;
+			Target.m_AutonomousRecoveryPossible = false;
+		}
+		else
+		{
+			Target.m_Supported = false;
+			Target.m_SafeCollisionPosition = false;
+		}
+		Replay.SubmitGameplay({Saver, Target});
+
+		Saver.m_ServerTick = Target.m_ServerTick = 120;
+		ReleaseHook(Saver);
+		Target.m_Frozen = false;
+		Target.m_FreezeStart = -1;
+		Target.m_FreezeEnd = 0;
+		Target.m_AutonomousRecoveryEvaluated = false;
+		Target.m_AutonomousRecoveryKnown = false;
+		Target.m_AutonomousRecoveryPossible = false;
+		SetOrdinarySafePlatformEvidence(Target);
+		ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+		Saver.m_ServerTick = Target.m_ServerTick = 155;
+		EXPECT_TRUE(Replay.SubmitGameplay({Saver, Target}));
+		EXPECT_EQ(Replay.Run().RawStats().m_Saves, 1);
+		EXPECT_EQ(CountEvents(Replay.Run(), EImpactEventType::SAVE_CONFIRMED), 1);
+	}
 }
 
 TEST(ImpactLiveAdapter, RefreshedFreezePlatformDoesNotVetoRealHookSave)
@@ -16465,7 +17819,7 @@ TEST(ImpactPhase2, LaterDecisiveSaverGetsOwnershipAndEarlyHelperStaysHelper)
 	EXPECT_EQ(Replay.Run().Participants()[0].m_RawStats.m_Saves, 0);
 }
 
-TEST(ImpactPhase2, TwoPreSpecHookAttemptsAreInvalidatedAtSpecUnspecBoundary)
+TEST(ImpactPhase2, EarlierSafeRescueEvidenceIsPreservedAcrossSpecUnspecBoundary)
 {
 	CReplay Replay(6201, TestContext());
 	StartPair(Replay);
@@ -16528,9 +17882,16 @@ TEST(ImpactPhase2, TwoPreSpecHookAttemptsAreInvalidatedAtSpecUnspecBoundary)
 	EXPECT_FALSE(Replay.SubmitGameplay({EarlyActor, LaterActor, Target}));
 	EXPECT_EQ(CountEvents(Replay.Run(), EImpactEventType::SAVE_CONFIRMED), 0);
 	EXPECT_EQ(CountEvents(Replay.Run(), EImpactEventType::FALL_CONFIRMED), FallsBeforeSpec);
+	const auto PreservedSaveCandidate = std::find_if(Replay.Run().PendingEpisodes().begin(), Replay.Run().PendingEpisodes().end(), [](const SImpactPendingEpisode &Episode) {
+		return Episode.m_Type == EImpactEventType::SAVE_CONFIRMED && Episode.m_Target == TestId(3);
+	});
+	ASSERT_NE(PreservedSaveCandidate, Replay.Run().PendingEpisodes().end());
+	EXPECT_EQ(PreservedSaveCandidate->m_Actor, TestId(1));
+	EXPECT_EQ(PreservedSaveCandidate->m_RestoreTick, -1);
 
-	// /unspec resumes the same frozen participant with zero velocity. A fresh,
-	// independently evidenced post-boundary rescue now belongs to LaterActor.
+	// /unspec resumes the same frozen participant with zero velocity. A later
+	// hook must not steal attribution from the safe frozen rescue already proven
+	// before /spec.
 	Target.m_ServerTick = EarlyActor.m_ServerTick = LaterActor.m_ServerTick = 125;
 	Target.m_CurrentCharacterKnown = true;
 	Target.m_PreviousCharacterKnown = false;
@@ -16560,16 +17921,17 @@ TEST(ImpactPhase2, TwoPreSpecHookAttemptsAreInvalidatedAtSpecUnspecBoundary)
 	ClearPhysicalHarmfulOutcome(Target);
 	EXPECT_FALSE(Replay.SubmitGameplay({EarlyActor, LaterActor, Target}));
 	Target.m_ServerTick = EarlyActor.m_ServerTick = LaterActor.m_ServerTick = 175;
-	ASSERT_TRUE(Replay.SubmitGameplay({EarlyActor, LaterActor, Target}));
+	EXPECT_TRUE(Replay.SubmitGameplay({EarlyActor, LaterActor, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Saves, 1);
 
 	const auto SaveEvent = std::find_if(Replay.Run().Events().rbegin(), Replay.Run().Events().rend(), [](const SImpactEvent &Event) {
 		return Event.m_Type == EImpactEventType::SAVE_CONFIRMED;
 	});
 	ASSERT_NE(SaveEvent, Replay.Run().Events().rend());
-	EXPECT_EQ(SaveEvent->m_Actor, TestId(2));
+	EXPECT_EQ(SaveEvent->m_Actor, TestId(1));
 	EXPECT_EQ(SaveEvent->m_Target, TestId(3));
-	EXPECT_EQ(Replay.Run().Participants()[0].m_RawStats.m_Saves, 0);
-	EXPECT_EQ(Replay.Run().Participants()[1].m_RawStats.m_Saves, 1);
+	EXPECT_EQ(Replay.Run().Participants()[0].m_RawStats.m_Saves, 1);
+	EXPECT_EQ(Replay.Run().Participants()[1].m_RawStats.m_Saves, 0);
 	EXPECT_EQ(CountEvents(Replay.Run(), EImpactEventType::FALL_CONFIRMED), FallsBeforeSpec);
 }
 
@@ -16636,6 +17998,509 @@ TEST(ImpactPhase2, SnapshotGapWithoutSpecCharPreservesActorEvidence)
 	});
 	ASSERT_NE(SaveEvent, Replay.Run().Events().rend());
 	EXPECT_EQ(SaveEvent->m_Actor, TestId(1));
+}
+
+TEST(ImpactPhase2, ProvenSafeFrozenRescueSurvivesSpecUntilNaturalUnfreeze)
+{
+	CReplay Replay(6203, TestContext());
+	StartPair(Replay);
+	StartThirdParticipant(Replay);
+	SImpactGameplayFrame Saver = ImpactFrame(1, 100);
+	SImpactGameplayFrame Target = ImpactFrame(2, 100, true);
+	SImpactGameplayFrame Other = ImpactFrame(3, 100);
+	SetPhysicalHarmfulOutcome(Target);
+	SetHooked(Saver, Target.m_Participant.m_ClientId, true);
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target, Other}));
+
+	Saver.m_ServerTick = Target.m_ServerTick = Other.m_ServerTick = 101;
+	Target.m_AutonomousRecoveryKnown = true;
+	Target.m_AutonomousRecoveryPossible = false;
+	EXPECT_TRUE(Replay.SubmitGameplay({Saver, Target, Other}));
+	Saver.m_ServerTick = Target.m_ServerTick = Other.m_ServerTick = 110;
+	Target.m_X = 16;
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, Target, Other}));
+	Saver.m_ServerTick = Target.m_ServerTick = Other.m_ServerTick = 115;
+	Target.m_SupportKnown = true;
+	Target.m_Supported = true;
+	Target.m_SafeCollisionPositionKnown = true;
+	Target.m_SafeCollisionPosition = true;
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, Target, Other}));
+	const SImpactPhase2Debug *pInteraction = FindDebugLabel(Replay.LastOutput(), "SAVE_INTERACTION");
+	if(pInteraction != nullptr)
+	{
+		EXPECT_EQ(pInteraction->m_PotentialSaver, TestId(1));
+		EXPECT_TRUE(pInteraction->m_DecisivePhysicalEvidence);
+	}
+
+	// /spec pauses the target and resets the live hook. Preserve only the already
+	// observed frozen movement to a safe boundary; do not count this as a Save.
+	Saver.m_ServerTick = Target.m_ServerTick = Other.m_ServerTick = 120;
+	Target.m_CurrentCharacterKnown = false;
+	Target.m_PreviousCharacterKnown = false;
+	Target.m_PositionKnown = false;
+	Target.m_VelocityKnown = false;
+	Target.m_AliveKnown = false;
+	Target.m_Alive = false;
+	Target.m_FreezeKnown = false;
+	Target.m_Frozen = false;
+	Target.m_SoloKnown = false;
+	Target.m_PhysicallyPausedCharacter = true;
+	ReleaseHook(Saver);
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, Target, Other}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Saves, 0);
+	const auto PendingSave = std::find_if(Replay.Run().PendingEpisodes().begin(), Replay.Run().PendingEpisodes().end(), [](const SImpactPendingEpisode &Episode) {
+		return Episode.m_Type == EImpactEventType::SAVE_CONFIRMED && Episode.m_Target == TestId(2);
+	});
+	ASSERT_NE(PendingSave, Replay.Run().PendingEpisodes().end());
+	EXPECT_EQ(PendingSave->m_Actor, TestId(1));
+	EXPECT_EQ(PendingSave->m_RestoreTick, -1);
+
+	// /unspec resumes the same participant still frozen. Only the later
+	// authoritative unfreeze starts the normal confirmation interval.
+	Saver.m_ServerTick = Target.m_ServerTick = Other.m_ServerTick = 125;
+	Target.m_CurrentCharacterKnown = true;
+	Target.m_PositionKnown = true;
+	Target.m_VelocityKnown = true;
+	Target.m_AliveKnown = true;
+	Target.m_Alive = true;
+	Target.m_FreezeKnown = true;
+	Target.m_Frozen = true;
+	Target.m_FreezeEnd = 250;
+	Target.m_SoloKnown = true;
+	Target.m_PhysicallyPausedCharacter = false;
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, Target, Other}));
+	Saver.m_ServerTick = Target.m_ServerTick = Other.m_ServerTick = 130;
+	Target.m_Frozen = false;
+	Target.m_FreezeEnd = 0;
+	ClearPhysicalHarmfulOutcome(Target);
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, Target, Other}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Saves, 0);
+	Saver.m_ServerTick = Target.m_ServerTick = Other.m_ServerTick = 165;
+	ASSERT_TRUE(Replay.SubmitGameplay({Saver, Target, Other}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Saves, 1);
+	EXPECT_EQ(CountEvents(Replay.Run(), EImpactEventType::SAVE_CONFIRMED), 1);
+	const auto Save = std::find_if(Replay.Run().Events().begin(), Replay.Run().Events().end(), [](const SImpactEvent &Event) {
+		return Event.m_Type == EImpactEventType::SAVE_CONFIRMED;
+	});
+	ASSERT_NE(Save, Replay.Run().Events().end());
+	EXPECT_EQ(Save->m_Actor, TestId(1));
+	EXPECT_EQ(Save->m_Target, TestId(2));
+	Saver.m_ServerTick = Target.m_ServerTick = Other.m_ServerTick = 200;
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, Target, Other}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Saves, 1);
+	EXPECT_EQ(CountEvents(Replay.Run(), EImpactEventType::SAVE_CONFIRMED), 1);
+}
+
+TEST(ImpactPhase2, RescueAfterInitialSpecSurvivesSecondSpec)
+{
+	CReplay Replay(6207, TestContext());
+	StartPair(Replay);
+	SImpactGameplayFrame Saver = ImpactFrame(1, 100);
+	SImpactGameplayFrame Target = ImpactFrame(2, 100, true);
+	SetPhysicalHarmfulOutcome(Target);
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+
+	const auto PauseTarget = [](SImpactGameplayFrame &Frame) {
+		Frame.m_CurrentCharacterKnown = false;
+		Frame.m_PreviousCharacterKnown = false;
+		Frame.m_PositionKnown = false;
+		Frame.m_VelocityKnown = false;
+		Frame.m_AliveKnown = false;
+		Frame.m_Alive = false;
+		Frame.m_FreezeKnown = false;
+		Frame.m_Frozen = false;
+		Frame.m_SoloKnown = false;
+		Frame.m_PhysicallyPausedCharacter = true;
+	};
+	const auto ResumeFrozenTarget = [](SImpactGameplayFrame &Frame) {
+		Frame.m_CurrentCharacterKnown = true;
+		Frame.m_PreviousCharacterKnown = false;
+		Frame.m_PositionKnown = true;
+		Frame.m_VelocityKnown = true;
+		Frame.m_AliveKnown = true;
+		Frame.m_Alive = true;
+		Frame.m_FreezeKnown = true;
+		Frame.m_Frozen = true;
+		Frame.m_SoloKnown = true;
+		Frame.m_PhysicallyPausedCharacter = false;
+	};
+
+	// This first /spec occurs before any teammate action or safe movement.
+	Saver.m_ServerTick = Target.m_ServerTick = 105;
+	PauseTarget(Target);
+	// The live adapter uses SpecChar as the only identity evidence when all
+	// ordinary slot objects are absent; this must keep the generation stable.
+	EXPECT_TRUE(CImpactSystem::IsParticipantSlotObserved(false, false, false, true));
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+	Saver.m_ServerTick = Target.m_ServerTick = 110;
+	ResumeFrozenTarget(Target);
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+
+	// A new, target-specific rescue after /unspec must still be attributed.
+	Saver.m_ServerTick = Target.m_ServerTick = 112;
+	SetHooked(Saver, Target.m_Participant.m_ClientId, true);
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+	Saver.m_ServerTick = Target.m_ServerTick = 113;
+	Target.m_AutonomousRecoveryKnown = true;
+	Target.m_AutonomousRecoveryPossible = false;
+	Replay.SubmitGameplay({Saver, Target});
+	Saver.m_ServerTick = Target.m_ServerTick = 120;
+	Target.m_X = 16;
+	Replay.SubmitGameplay({Saver, Target});
+	Saver.m_ServerTick = Target.m_ServerTick = 125;
+	Target.m_SupportKnown = true;
+	Target.m_Supported = true;
+	Target.m_SafeCollisionPositionKnown = true;
+	Target.m_SafeCollisionPosition = true;
+	Replay.SubmitGameplay({Saver, Target});
+
+	// The second spectator transition happens after the verified safe movement.
+	Saver.m_ServerTick = Target.m_ServerTick = 130;
+	PauseTarget(Target);
+	ReleaseHook(Saver);
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Saves, 0);
+	Saver.m_ServerTick = Target.m_ServerTick = 135;
+	ResumeFrozenTarget(Target);
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+
+	Saver.m_ServerTick = Target.m_ServerTick = 140;
+	Target.m_X = 32;
+	Target.m_Frozen = false;
+	Target.m_FreezeEnd = 0;
+	ClearPhysicalHarmfulOutcome(Target);
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+	Saver.m_ServerTick = Target.m_ServerTick = 175;
+	EXPECT_TRUE(Replay.SubmitGameplay({Saver, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Saves, 1);
+	EXPECT_EQ(CountEvents(Replay.Run(), EImpactEventType::SAVE_CONFIRMED), 1);
+	const auto Save = std::find_if(Replay.Run().Events().begin(), Replay.Run().Events().end(), [](const SImpactEvent &Event) {
+		return Event.m_Type == EImpactEventType::SAVE_CONFIRMED;
+	});
+	ASSERT_NE(Save, Replay.Run().Events().end());
+	EXPECT_EQ(Save->m_Actor, TestId(1));
+	EXPECT_EQ(Save->m_Target, TestId(2));
+}
+
+TEST(ImpactPhase2, NewOrdinaryRescueAfterInitialSpecCanEarnSaveWithoutPriorCandidate)
+{
+	CReplay Replay(6208, TestContext());
+	StartPair(Replay);
+	SImpactGameplayInput Saver = ImpactInput(1, 90);
+	SImpactGameplayInput Target = ImpactInput(2, 90);
+	ASSERT_FALSE(SubmitLiveEquivalentInputs(Replay, {Saver, Target}));
+
+	Saver.m_ServerTick = Target.m_ServerTick = 100;
+	Target = LiveOrdinaryFrozenTarget(100);
+	ASSERT_FALSE(SubmitLiveEquivalentInputs(Replay, {Saver, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Saves, 0);
+
+	// Before any helper acts, /spec exposes only a paused-character observation,
+	// with no ordinary player/current-character metadata. The adapter may carry
+	// that identity as a non-gameplay placeholder, but it must not create a Save.
+	Saver.m_ServerTick = 105;
+	SImpactGameplayInput PausedTarget = MissingCharacterInput(2, 105);
+	PausedTarget.m_PhysicallyPausedCharacter = true;
+	EXPECT_FALSE(SubmitLiveEquivalentInputs(Replay, {Saver, PausedTarget}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Saves, 0);
+
+	// /unspec returns the same participant identity still frozen. A new hook
+	// rescue after the initial spectator transition must create a new candidate.
+	Saver.m_ServerTick = Target.m_ServerTick = 110;
+	SubmitLiveEquivalentInputs(Replay, {Saver, Target});
+	EXPECT_EQ(Replay.Run().RawStats().m_Saves, 0);
+
+	Saver.m_ServerTick = Target.m_ServerTick = 111;
+	SetHooked(Saver, Target.m_Participant.m_ClientId, false);
+	EXPECT_FALSE(SubmitLiveEquivalentInputs(Replay, {Saver, Target}));
+	Saver.m_ServerTick = Target.m_ServerTick = 112;
+	Target.m_X = 32;
+	EXPECT_FALSE(SubmitLiveEquivalentInputs(Replay, {Saver, Target}));
+	Saver.m_ServerTick = Target.m_ServerTick = 120;
+	ReleaseHook(Saver);
+	EXPECT_FALSE(SubmitLiveEquivalentInputs(Replay, {Saver, Target}));
+
+	Saver.m_ServerTick = Target.m_ServerTick = 130;
+	Target.m_Frozen = false;
+	Target.m_FreezeStart = -1;
+	Target.m_FreezeEnd = 0;
+	Target.m_X = 48;
+	Target.m_Supported = true;
+	Target.m_SafeCollisionPosition = true;
+	EXPECT_FALSE(SubmitLiveEquivalentInputs(Replay, {Saver, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Saves, 0);
+
+	Saver.m_ServerTick = Target.m_ServerTick = 165;
+	EXPECT_TRUE(SubmitLiveEquivalentInputs(Replay, {Saver, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Saves, 1);
+	ASSERT_EQ(CountEvents(Replay.Run(), EImpactEventType::SAVE_CONFIRMED), 1);
+	const auto Save = std::find_if(Replay.Run().Events().begin(), Replay.Run().Events().end(), [](const SImpactEvent &Event) {
+		return Event.m_Type == EImpactEventType::SAVE_CONFIRMED;
+	});
+	ASSERT_NE(Save, Replay.Run().Events().end());
+	EXPECT_EQ(Save->m_Actor, TestId(1));
+	EXPECT_EQ(Save->m_Target, TestId(2));
+}
+
+TEST(ImpactPhase2, InitialSpecWithoutAnyHelpCannotEarnSave)
+{
+	CReplay Replay(6209, TestContext());
+	StartPair(Replay);
+	SImpactGameplayInput Saver = ImpactInput(1, 90);
+	SImpactGameplayInput Target = ImpactInput(2, 90);
+	ASSERT_FALSE(SubmitLiveEquivalentInputs(Replay, {Saver, Target}));
+
+	Saver.m_ServerTick = Target.m_ServerTick = 100;
+	Target = LiveOrdinaryFrozenTarget(100);
+	ASSERT_FALSE(SubmitLiveEquivalentInputs(Replay, {Saver, Target}));
+
+	Saver.m_ServerTick = 105;
+	SImpactGameplayInput PausedTarget = MissingCharacterInput(2, 105);
+	PausedTarget.m_PhysicallyPausedCharacter = true;
+	SubmitLiveEquivalentInputs(Replay, {Saver, PausedTarget});
+	EXPECT_EQ(Replay.Run().RawStats().m_Saves, 0);
+
+	Saver.m_ServerTick = Target.m_ServerTick = 110;
+	SubmitLiveEquivalentInputs(Replay, {Saver, Target});
+	Saver.m_ServerTick = Target.m_ServerTick = 130;
+	Target.m_Frozen = false;
+	Target.m_FreezeStart = -1;
+	Target.m_FreezeEnd = 0;
+	SubmitLiveEquivalentInputs(Replay, {Saver, Target});
+	Saver.m_ServerTick = Target.m_ServerTick = 165;
+	SubmitLiveEquivalentInputs(Replay, {Saver, Target});
+
+	EXPECT_EQ(Replay.Run().RawStats().m_Saves, 0);
+	EXPECT_EQ(CountEvents(Replay.Run(), EImpactEventType::SAVE_CONFIRMED), 0);
+	EXPECT_TRUE(std::none_of(Replay.Run().PendingEpisodes().begin(), Replay.Run().PendingEpisodes().end(), [](const SImpactPendingEpisode &Episode) {
+		return Episode.m_Type == EImpactEventType::SAVE_CONFIRMED;
+	}));
+}
+
+TEST(ImpactPhase2, LaterHarmlessPlayerCannotStealSaveAfterRepeatedSpec)
+{
+	CReplay Replay(6210, TestContext());
+	StartPair(Replay);
+	StartThirdParticipant(Replay);
+	SImpactGameplayFrame Saver = ImpactFrame(1, 100);
+	SImpactGameplayFrame Other = ImpactFrame(3, 100);
+	SImpactGameplayFrame Target = ImpactFrame(2, 100, true);
+	SetPhysicalHarmfulOutcome(Target);
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Other, Target}));
+
+	const auto PauseTarget = [](SImpactGameplayFrame &Frame, int64_t Tick) {
+		Frame.m_ServerTick = Tick;
+		Frame.m_CurrentCharacterKnown = false;
+		Frame.m_PreviousCharacterKnown = false;
+		Frame.m_PositionKnown = false;
+		Frame.m_VelocityKnown = false;
+		Frame.m_AliveKnown = false;
+		Frame.m_Alive = false;
+		Frame.m_FreezeKnown = false;
+		Frame.m_Frozen = false;
+		Frame.m_SoloKnown = false;
+		Frame.m_PhysicallyPausedCharacter = true;
+	};
+	const auto ResumeTarget = [](SImpactGameplayFrame &Frame, int64_t Tick) {
+		Frame.m_ServerTick = Tick;
+		Frame.m_CurrentCharacterKnown = true;
+		Frame.m_PreviousCharacterKnown = false;
+		Frame.m_PositionKnown = true;
+		Frame.m_VelocityKnown = true;
+		Frame.m_AliveKnown = true;
+		Frame.m_Alive = true;
+		Frame.m_FreezeKnown = true;
+		Frame.m_Frozen = true;
+		Frame.m_SoloKnown = true;
+		Frame.m_PhysicallyPausedCharacter = false;
+	};
+
+	Saver.m_ServerTick = Other.m_ServerTick = Target.m_ServerTick = 105;
+	PauseTarget(Target, 105);
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, Other, Target}));
+	Saver.m_ServerTick = Other.m_ServerTick = Target.m_ServerTick = 110;
+	ResumeTarget(Target, 110);
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, Other, Target}));
+
+	Saver.m_ServerTick = Other.m_ServerTick = Target.m_ServerTick = 112;
+	SetHooked(Saver, Target.m_Participant.m_ClientId, true);
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, Other, Target}));
+	Saver.m_ServerTick = Other.m_ServerTick = Target.m_ServerTick = 113;
+	Target.m_AutonomousRecoveryKnown = true;
+	Target.m_AutonomousRecoveryPossible = false;
+	Replay.SubmitGameplay({Saver, Other, Target});
+	Saver.m_ServerTick = Other.m_ServerTick = Target.m_ServerTick = 120;
+	Target.m_X = 16;
+	Replay.SubmitGameplay({Saver, Other, Target});
+	Saver.m_ServerTick = Other.m_ServerTick = Target.m_ServerTick = 125;
+	Target.m_SupportKnown = true;
+	Target.m_Supported = true;
+	Target.m_SafeCollisionPositionKnown = true;
+	Target.m_SafeCollisionPosition = true;
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, Other, Target}));
+
+	// The second /spec and unspec must preserve the original causal actor. A
+	// later teammate can observe the Tee but cannot take ownership with a
+	// harmless hook after the safe transition was already proven.
+	Saver.m_ServerTick = Other.m_ServerTick = Target.m_ServerTick = 130;
+	PauseTarget(Target, 130);
+	ReleaseHook(Saver);
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, Other, Target}));
+	Saver.m_ServerTick = Other.m_ServerTick = Target.m_ServerTick = 135;
+	ResumeTarget(Target, 135);
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, Other, Target}));
+	Saver.m_ServerTick = Other.m_ServerTick = Target.m_ServerTick = 140;
+	SetHooked(Other, Target.m_Participant.m_ClientId, true);
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, Other, Target}));
+	Saver.m_ServerTick = Other.m_ServerTick = Target.m_ServerTick = 145;
+	ReleaseHook(Other);
+	Target.m_Frozen = false;
+	Target.m_FreezeEnd = 0;
+	ClearPhysicalHarmfulOutcome(Target);
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, Other, Target}));
+	Saver.m_ServerTick = Other.m_ServerTick = Target.m_ServerTick = 180;
+	EXPECT_TRUE(Replay.SubmitGameplay({Saver, Other, Target}));
+
+	const auto Save = std::find_if(Replay.Run().Events().rbegin(), Replay.Run().Events().rend(), [](const SImpactEvent &Event) {
+		return Event.m_Type == EImpactEventType::SAVE_CONFIRMED;
+	});
+	ASSERT_NE(Save, Replay.Run().Events().rend());
+	EXPECT_EQ(Save->m_Actor, TestId(1));
+	EXPECT_EQ(Save->m_Target, TestId(2));
+	EXPECT_EQ(Replay.Run().Participants()[0].m_RawStats.m_Saves, 1);
+	EXPECT_EQ(Replay.Run().Participants()[2].m_RawStats.m_Saves, 0);
+	EXPECT_EQ(CountEvents(Replay.Run(), EImpactEventType::SAVE_CONFIRMED), 1);
+}
+
+TEST(ImpactPhase2, SpecPendingSaveIsClearedByResetTeamChangeAndNewRun)
+{
+	CImpactPhase2 Phase;
+	const auto CreateSpecCandidate = [&Phase](uint64_t RunId, int TeamId) {
+		SImpactGameplayFrame Saver = ImpactFrame(1, 100);
+		SImpactGameplayFrame Target = ImpactFrame(2, 100, true);
+		SImpactGameplayFrame Other = ImpactFrame(3, 100);
+		Saver.m_TeamId = Target.m_TeamId = Other.m_TeamId = TeamId;
+		SetPhysicalHarmfulOutcome(Target);
+		SetHooked(Saver, Target.m_Participant.m_ClientId, true);
+		Phase.Update(RunId, TeamId, 50, {Saver, Target, Other}, {});
+
+		Saver.m_ServerTick = Target.m_ServerTick = Other.m_ServerTick = 101;
+		Target.m_AutonomousRecoveryKnown = true;
+		Target.m_AutonomousRecoveryPossible = false;
+		Phase.Update(RunId, TeamId, 50, {Saver, Target, Other}, {});
+		Saver.m_ServerTick = Target.m_ServerTick = Other.m_ServerTick = 110;
+		Target.m_X = 16;
+		Phase.Update(RunId, TeamId, 50, {Saver, Target, Other}, {});
+		Saver.m_ServerTick = Target.m_ServerTick = Other.m_ServerTick = 115;
+		Target.m_SupportKnown = true;
+		Target.m_Supported = true;
+		Target.m_SafeCollisionPositionKnown = true;
+		Target.m_SafeCollisionPosition = true;
+		Phase.Update(RunId, TeamId, 50, {Saver, Target, Other}, {});
+
+		Saver.m_ServerTick = Target.m_ServerTick = Other.m_ServerTick = 120;
+		Target.m_CurrentCharacterKnown = false;
+		Target.m_PreviousCharacterKnown = false;
+		Target.m_PositionKnown = false;
+		Target.m_VelocityKnown = false;
+		Target.m_AliveKnown = false;
+		Target.m_Alive = false;
+		Target.m_FreezeKnown = false;
+		Target.m_Frozen = false;
+		Target.m_SoloKnown = false;
+		Target.m_PhysicallyPausedCharacter = true;
+		ReleaseHook(Saver);
+		return Phase.Update(RunId, TeamId, 50, {Saver, Target, Other}, {});
+	};
+	const auto HasPendingSpecSave = [](const SImpactPhase2Output &Output) {
+		return std::any_of(Output.m_vPendingEpisodes.begin(), Output.m_vPendingEpisodes.end(), [](const SImpactPendingEpisode &Episode) {
+			return Episode.m_Type == EImpactEventType::SAVE_CONFIRMED && Episode.m_Target == TestId(2) && Episode.m_RestoreTick < 0;
+		});
+	};
+
+	const SImpactPhase2Output InitialCandidate = CreateSpecCandidate(6205, 1);
+	ASSERT_TRUE(HasPendingSpecSave(InitialCandidate));
+
+	SImpactGameplayMessage Reset;
+	Reset.m_MessageId = 1;
+	Reset.m_Type = EImpactGameplayMessageType::TEAM_RESET;
+	Reset.m_Confirmed = true;
+	Reset.m_TeamId = 1;
+	Reset.m_ServerTick = 121;
+	Reset.m_First = 0;
+	const SImpactPhase2Output ResetOutput = Phase.Update(6205, 1, 50, {}, {Reset});
+	EXPECT_TRUE(ResetOutput.m_vPendingEpisodes.empty());
+	EXPECT_EQ(CountOutputEvents(ResetOutput, EImpactEventType::SAVE_CONFIRMED), 0);
+
+	ASSERT_TRUE(HasPendingSpecSave(CreateSpecCandidate(6205, 1)));
+	const SImpactPhase2Output TeamChangeOutput = Phase.Update(6205, 2, 50, {}, {});
+	EXPECT_TRUE(TeamChangeOutput.m_vPendingEpisodes.empty());
+	EXPECT_EQ(CountOutputEvents(TeamChangeOutput, EImpactEventType::SAVE_CONFIRMED), 0);
+
+	ASSERT_TRUE(HasPendingSpecSave(CreateSpecCandidate(6205, 2)));
+	const SImpactPhase2Output NewRunOutput = Phase.Update(6206, 2, 50, {}, {});
+	EXPECT_TRUE(NewRunOutput.m_vPendingEpisodes.empty());
+	EXPECT_EQ(CountOutputEvents(NewRunOutput, EImpactEventType::SAVE_CONFIRMED), 0);
+	const SImpactPhase2Output LaterUnfreeze = Phase.Update(6206, 2, 50, {ImpactFrame(1, 160), ImpactFrame(2, 160, false)}, {});
+	EXPECT_EQ(CountOutputEvents(LaterUnfreeze, EImpactEventType::SAVE_CONFIRMED), 0);
+}
+
+TEST(ImpactPhase2, SpecDoesNotCompleteOrInventAnUnfinishedRescue)
+{
+	CReplay Replay(6204, TestContext());
+	StartPair(Replay);
+	SImpactGameplayFrame Saver = ImpactFrame(1, 100);
+	SImpactGameplayFrame Target = ImpactFrame(2, 100, true);
+	SetPhysicalHarmfulOutcome(Target);
+	SetHooked(Saver, Target.m_Participant.m_ClientId, true);
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+	Saver.m_ServerTick = Target.m_ServerTick = 101;
+	Target.m_AutonomousRecoveryKnown = true;
+	Target.m_AutonomousRecoveryPossible = false;
+	EXPECT_TRUE(Replay.SubmitGameplay({Saver, Target}));
+	Saver.m_ServerTick = Target.m_ServerTick = 110;
+	Target.m_X = 16;
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+
+	// No observed safe transition existed when the target entered spectator mode.
+	Saver.m_ServerTick = Target.m_ServerTick = 115;
+	Target.m_CurrentCharacterKnown = false;
+	Target.m_PreviousCharacterKnown = false;
+	Target.m_PositionKnown = false;
+	Target.m_VelocityKnown = false;
+	Target.m_AliveKnown = false;
+	Target.m_Alive = false;
+	Target.m_FreezeKnown = false;
+	Target.m_Frozen = false;
+	Target.m_SoloKnown = false;
+	Target.m_PhysicallyPausedCharacter = true;
+	ReleaseHook(Saver);
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+	EXPECT_TRUE(std::none_of(Replay.Run().PendingEpisodes().begin(), Replay.Run().PendingEpisodes().end(), [](const SImpactPendingEpisode &Episode) {
+		return Episode.m_Type == EImpactEventType::SAVE_CONFIRMED;
+	}));
+
+	Saver.m_ServerTick = Target.m_ServerTick = 120;
+	Target.m_CurrentCharacterKnown = true;
+	Target.m_PositionKnown = true;
+	Target.m_VelocityKnown = true;
+	Target.m_AliveKnown = true;
+	Target.m_Alive = true;
+	Target.m_FreezeKnown = true;
+	Target.m_Frozen = false;
+	Target.m_FreezeEnd = 0;
+	Target.m_SoloKnown = true;
+	Target.m_PhysicallyPausedCharacter = false;
+	Target.m_SupportKnown = true;
+	Target.m_Supported = false;
+	Target.m_SafeCollisionPositionKnown = true;
+	Target.m_SafeCollisionPosition = false;
+	ClearPhysicalHarmfulOutcome(Target);
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+	Saver.m_ServerTick = Target.m_ServerTick = 155;
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, Target}));
+	EXPECT_EQ(Replay.Run().RawStats().m_Saves, 0);
+	EXPECT_EQ(CountEvents(Replay.Run(), EImpactEventType::SAVE_CONFIRMED), 0);
 }
 
 TEST(ImpactPhase2, RefreezeRearmPreservesLaterDecisiveSaverAfterReleasedSetupActor)
@@ -16732,6 +18597,97 @@ TEST(ImpactPhase2, RefreezeRearmPreservesLaterDecisiveSaverAfterReleasedSetupAct
 	EXPECT_EQ(Replay.Run().Participants()[0].m_RawStats.m_Saves, 0);
 }
 
+TEST(ImpactPhase2, SafePlatformRescueOwnerCannotBeReplacedByLaterHook)
+{
+	CReplay Replay(95, TestContext());
+	StartPair(Replay);
+	StartThirdParticipant(Replay);
+
+	SImpactGameplayFrame Saver = ImpactFrame(1, 100);
+	SImpactGameplayFrame LaterHooker = ImpactFrame(3, 100);
+	SImpactGameplayFrame Target = ImpactFrame(2, 100, true, true, true, 1, false, EImpactRecoveryNeed::UNKNOWN);
+	Target.m_FreezeStart = 100;
+	Target.m_FreezeEnd = 200;
+	SetPhysicalHarmfulOutcome(Target);
+	SetHooked(Saver, Target.m_Participant.m_ClientId, true);
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, LaterHooker, Target}));
+	const SImpactPhase2Debug *pInitialInteraction = FindDebugLabel(Replay.LastOutput(), "SAVE_INTERACTION");
+	ASSERT_NE(pInitialInteraction, nullptr);
+	EXPECT_EQ(pInitialInteraction->m_PotentialSaver, TestId(1));
+
+	Saver.m_ServerTick = LaterHooker.m_ServerTick = Target.m_ServerTick = 101;
+	Target.m_AutonomousRecoveryKnown = true;
+	Target.m_AutonomousRecoveryPossible = false;
+	EXPECT_TRUE(Replay.SubmitGameplay({Saver, LaterHooker, Target}));
+	Saver.m_ServerTick = LaterHooker.m_ServerTick = Target.m_ServerTick = 102;
+	Replay.SubmitGameplay({Saver, LaterHooker, Target});
+	EXPECT_EQ(FindRunParticipant(Replay.Run(), TestId(2))->m_RawStats.m_Falls, 1);
+
+	// Tee 2 moves the frozen target from the unsafe position to a safe platform.
+	Saver.m_ServerTick = LaterHooker.m_ServerTick = Target.m_ServerTick = 110;
+	Target.m_X = 16;
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, LaterHooker, Target}));
+	Saver.m_ServerTick = LaterHooker.m_ServerTick = Target.m_ServerTick = 115;
+	Target.m_X = 32;
+	Target.m_SupportKnown = true;
+	Target.m_Supported = true;
+	Target.m_SafeCollisionPositionKnown = true;
+	Target.m_SafeCollisionPosition = true;
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, LaterHooker, Target}));
+	const SImpactPhase2Debug *pFirstSafeInteraction = FindDebugLabel(Replay.LastOutput(), "SAVE_INTERACTION");
+	ASSERT_NE(pFirstSafeInteraction, nullptr);
+	EXPECT_EQ(pFirstSafeInteraction->m_PotentialSaver, TestId(1));
+	EXPECT_TRUE(pFirstSafeInteraction->m_DecisivePhysicalEvidence);
+
+	// Tee 2 releases after the target is safe; Tee 3's later hook moves the
+	// already-safe target but does not cause the successful recovery.
+	Saver.m_ServerTick = LaterHooker.m_ServerTick = Target.m_ServerTick = 120;
+	ReleaseHook(Saver);
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, LaterHooker, Target}));
+	Saver.m_ServerTick = LaterHooker.m_ServerTick = Target.m_ServerTick = 125;
+	SetHooked(LaterHooker, Target.m_Participant.m_ClientId, true);
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, LaterHooker, Target}));
+	Saver.m_ServerTick = LaterHooker.m_ServerTick = Target.m_ServerTick = 130;
+	Target.m_X = 40;
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, LaterHooker, Target}));
+	Saver.m_ServerTick = LaterHooker.m_ServerTick = Target.m_ServerTick = 135;
+	ReleaseHook(LaterHooker);
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, LaterHooker, Target}));
+	Saver.m_ServerTick = LaterHooker.m_ServerTick = Target.m_ServerTick = 137;
+	SetHooked(LaterHooker, Target.m_Participant.m_ClientId, true);
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, LaterHooker, Target}));
+	Saver.m_ServerTick = LaterHooker.m_ServerTick = Target.m_ServerTick = 140;
+	Target.m_X = 48;
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, LaterHooker, Target}));
+	Saver.m_ServerTick = LaterHooker.m_ServerTick = Target.m_ServerTick = 145;
+	ReleaseHook(LaterHooker);
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, LaterHooker, Target}));
+	Saver.m_ServerTick = LaterHooker.m_ServerTick = Target.m_ServerTick = 150;
+	Target.m_X = 56;
+	Target.m_Frozen = false;
+	Target.m_FreezeEnd = 0;
+	ClearPhysicalHarmfulOutcome(Target);
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, LaterHooker, Target}));
+	const auto PendingSave = std::find_if(Replay.Run().PendingEpisodes().begin(), Replay.Run().PendingEpisodes().end(), [](const SImpactPendingEpisode &Episode) {
+		return Episode.m_Type == EImpactEventType::SAVE_CONFIRMED && Episode.m_Target == TestId(2);
+	});
+	ASSERT_NE(PendingSave, Replay.Run().PendingEpisodes().end());
+	EXPECT_EQ(PendingSave->m_Actor.m_ClientId, 1);
+	Saver.m_ServerTick = LaterHooker.m_ServerTick = Target.m_ServerTick = 185;
+	EXPECT_TRUE(Replay.SubmitGameplay({Saver, LaterHooker, Target}));
+
+	const auto Save = std::find_if(Replay.Run().Events().rbegin(), Replay.Run().Events().rend(), [](const SImpactEvent &Event) {
+		return Event.m_Type == EImpactEventType::SAVE_CONFIRMED;
+	});
+	ASSERT_NE(Save, Replay.Run().Events().rend());
+	EXPECT_EQ(Save->m_Actor, TestId(1));
+	EXPECT_EQ(Save->m_Target, TestId(2));
+	EXPECT_EQ(Replay.Run().Participants()[0].m_RawStats.m_Saves, 1);
+	EXPECT_EQ(FindRunParticipant(Replay.Run(), TestId(2))->m_RawStats.m_Falls, 1);
+	EXPECT_EQ(Replay.Run().Participants()[2].m_RawStats.m_Saves, 0);
+	EXPECT_EQ(CountEvents(Replay.Run(), EImpactEventType::SAVE_CONFIRMED), 1);
+}
+
 TEST(ImpactPhase2, EarlierCausalRescueIsNotStolenByLaterHarmlessHook)
 {
 	CReplay Replay(93, TestContext());
@@ -16790,6 +18746,78 @@ TEST(ImpactPhase2, EarlierCausalRescueIsNotStolenByLaterHarmlessHook)
 	EXPECT_EQ(SaveEvent->m_Target, TestId(2));
 	EXPECT_EQ(Replay.Run().Participants()[0].m_RawStats.m_Saves, 1);
 	EXPECT_EQ(Replay.Run().Participants()[2].m_RawStats.m_Saves, 0);
+}
+
+TEST(ImpactPhase2, SafePlatformRescueOwnerCannotBeReplacedByLaterHarmlessHammer)
+{
+	CReplay Replay(96, TestContext());
+	StartPair(Replay);
+	StartThirdParticipant(Replay);
+
+	SImpactGameplayFrame Saver = ImpactFrame(1, 100);
+	SImpactGameplayFrame LaterHammerer = ImpactFrame(3, 100);
+	SImpactGameplayFrame Target = ImpactFrame(2, 100, true, true, true, 1, false, EImpactRecoveryNeed::UNKNOWN);
+	Target.m_FreezeStart = 100;
+	Target.m_FreezeEnd = 200;
+	SetPhysicalHarmfulOutcome(Target);
+	SetHooked(Saver, Target.m_Participant.m_ClientId, true);
+	ASSERT_FALSE(Replay.SubmitGameplay({Saver, LaterHammerer, Target}));
+
+	Saver.m_ServerTick = LaterHammerer.m_ServerTick = Target.m_ServerTick = 101;
+	Target.m_AutonomousRecoveryKnown = true;
+	Target.m_AutonomousRecoveryPossible = false;
+	EXPECT_TRUE(Replay.SubmitGameplay({Saver, LaterHammerer, Target}));
+	Saver.m_ServerTick = LaterHammerer.m_ServerTick = Target.m_ServerTick = 102;
+	Replay.SubmitGameplay({Saver, LaterHammerer, Target});
+	EXPECT_EQ(FindRunParticipant(Replay.Run(), TestId(2))->m_RawStats.m_Falls, 1);
+
+	Saver.m_ServerTick = LaterHammerer.m_ServerTick = Target.m_ServerTick = 110;
+	Target.m_X = 16;
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, LaterHammerer, Target}));
+	Saver.m_ServerTick = LaterHammerer.m_ServerTick = Target.m_ServerTick = 115;
+	Target.m_X = 32;
+	Target.m_SupportKnown = true;
+	Target.m_Supported = true;
+	Target.m_SafeCollisionPositionKnown = true;
+	Target.m_SafeCollisionPosition = true;
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, LaterHammerer, Target}));
+
+	Saver.m_ServerTick = LaterHammerer.m_ServerTick = Target.m_ServerTick = 120;
+	ReleaseHook(Saver);
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, LaterHammerer, Target}));
+	Saver.m_ServerTick = LaterHammerer.m_ServerTick = Target.m_ServerTick = 125;
+	LaterHammerer.m_HammerTargetEvidence = true;
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, LaterHammerer, Target}));
+	Saver.m_ServerTick = LaterHammerer.m_ServerTick = Target.m_ServerTick = 130;
+	Target.m_X = 40;
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, LaterHammerer, Target}));
+	Saver.m_ServerTick = LaterHammerer.m_ServerTick = Target.m_ServerTick = 135;
+	LaterHammerer.m_HammerTargetEvidence = false;
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, LaterHammerer, Target}));
+	Saver.m_ServerTick = LaterHammerer.m_ServerTick = Target.m_ServerTick = 140;
+	Target.m_Frozen = false;
+	Target.m_FreezeEnd = 0;
+	Target.m_X = 48;
+	ClearPhysicalHarmfulOutcome(Target);
+	EXPECT_FALSE(Replay.SubmitGameplay({Saver, LaterHammerer, Target}));
+
+	const auto PendingSave = std::find_if(Replay.Run().PendingEpisodes().begin(), Replay.Run().PendingEpisodes().end(), [](const SImpactPendingEpisode &Episode) {
+		return Episode.m_Type == EImpactEventType::SAVE_CONFIRMED && Episode.m_Target == TestId(2);
+	});
+	ASSERT_NE(PendingSave, Replay.Run().PendingEpisodes().end());
+	EXPECT_EQ(PendingSave->m_Actor, TestId(1));
+	Saver.m_ServerTick = LaterHammerer.m_ServerTick = Target.m_ServerTick = 175;
+	EXPECT_TRUE(Replay.SubmitGameplay({Saver, LaterHammerer, Target}));
+
+	const auto Save = std::find_if(Replay.Run().Events().rbegin(), Replay.Run().Events().rend(), [](const SImpactEvent &Event) {
+		return Event.m_Type == EImpactEventType::SAVE_CONFIRMED;
+	});
+	ASSERT_NE(Save, Replay.Run().Events().rend());
+	EXPECT_EQ(Save->m_Actor, TestId(1));
+	EXPECT_EQ(FindRunParticipant(Replay.Run(), TestId(2))->m_RawStats.m_Falls, 1);
+	EXPECT_EQ(Replay.Run().Participants()[0].m_RawStats.m_Saves, 1);
+	EXPECT_EQ(Replay.Run().Participants()[2].m_RawStats.m_Saves, 0);
+	EXPECT_EQ(CountEvents(Replay.Run(), EImpactEventType::SAVE_CONFIRMED), 1);
 }
 
 TEST(ImpactFoundation, StartedAndEligibleCountsAreDistinct)
@@ -19458,26 +21486,26 @@ TEST(ImpactUiIntegration, ImpactTooltipHitRectsAreTextSizedForTableAndMvpValues)
 
 TEST(ImpactUiIntegration, ImpactRatingAndStabilityTooltipTextUsesAsciiHyphens)
 {
-	EXPECT_STREQ(gs_aImpactTooltipText[0], "Воздействие");
-	EXPECT_STREQ(gs_aImpactTooltipText[1], "< 0.00% - Ужасное");
-	EXPECT_STREQ(gs_aImpactTooltipText[2], "0.00-3.99% - Нормальное");
-	EXPECT_STREQ(gs_aImpactTooltipText[3], "4.00-5.99% - Хорошее");
-	EXPECT_STREQ(gs_aImpactTooltipText[4], "6.00-10.00% - Отличное");
-	EXPECT_STREQ(gs_aImpactTooltipText[5], "> 10.00% - Выдающееся");
+	EXPECT_STREQ(gs_aImpactTooltipText[0], "Impact");
+	EXPECT_STREQ(gs_aImpactTooltipText[1], "< 0.00% - Terrible");
+	EXPECT_STREQ(gs_aImpactTooltipText[2], "0.00-3.99% - Normal");
+	EXPECT_STREQ(gs_aImpactTooltipText[3], "4.00-5.99% - Good");
+	EXPECT_STREQ(gs_aImpactTooltipText[4], "6.00-10.00% - Excellent");
+	EXPECT_STREQ(gs_aImpactTooltipText[5], "> 10.00% - Outstanding");
 
-	EXPECT_STREQ(gs_aRatingTooltipText[0], "Рейтинг");
-	EXPECT_STREQ(gs_aRatingTooltipText[1], "0.00-0.59 - Низкий");
-	EXPECT_STREQ(gs_aRatingTooltipText[2], "0.60-1.00 - Средний");
-	EXPECT_STREQ(gs_aRatingTooltipText[3], "1.01-1.39 - Хороший");
-	EXPECT_STREQ(gs_aRatingTooltipText[4], "1.40-1.60 - Отличный");
-	EXPECT_STREQ(gs_aRatingTooltipText[5], "1.61-1.99 - Превосходный");
-	EXPECT_STREQ(gs_aRatingTooltipText[6], "2.00+ - Сильное воздействие");
+	EXPECT_STREQ(gs_aRatingTooltipText[0], "Rating");
+	EXPECT_STREQ(gs_aRatingTooltipText[1], "0.00-0.59 - Low");
+	EXPECT_STREQ(gs_aRatingTooltipText[2], "0.60-1.00 - Medium");
+	EXPECT_STREQ(gs_aRatingTooltipText[3], "1.01-1.39 - Good");
+	EXPECT_STREQ(gs_aRatingTooltipText[4], "1.40-1.60 - Excellent");
+	EXPECT_STREQ(gs_aRatingTooltipText[5], "1.61-1.99 - Outstanding");
+	EXPECT_STREQ(gs_aRatingTooltipText[6], "2.00+ - Strong impact");
 
-	EXPECT_STREQ(gs_aStabilityTooltipText[0], "Стабильность");
-	EXPECT_STREQ(gs_aStabilityTooltipText[1], "0-40% - Плохая");
-	EXPECT_STREQ(gs_aStabilityTooltipText[2], "41-59% - Хорошая");
-	EXPECT_STREQ(gs_aStabilityTooltipText[3], "60-75% - Отличная");
-	EXPECT_STREQ(gs_aStabilityTooltipText[4], "76-100% - Выдающаяся");
+	EXPECT_STREQ(gs_aStabilityTooltipText[0], "Stability");
+	EXPECT_STREQ(gs_aStabilityTooltipText[1], "0-40% - Poor");
+	EXPECT_STREQ(gs_aStabilityTooltipText[2], "41-59% - Good");
+	EXPECT_STREQ(gs_aStabilityTooltipText[3], "60-75% - Excellent");
+	EXPECT_STREQ(gs_aStabilityTooltipText[4], "76-100% - Outstanding");
 }
 
 TEST(ImpactUiIntegration, StabilityTextColorUsesExactScoreNotDisplay)

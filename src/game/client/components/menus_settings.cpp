@@ -39,12 +39,14 @@ void CMenus::NavigateToSettingsSearchResult(int SettingsPage, int Subpage)
 	if(SettingsPage == SETTINGS_AMF_CLIENT)
 	{
 		m_AmfSettingsPage = Subpage;
+		g_Config.m_UiSettingsAmfTab = Subpage;
 		if(AmfSettingsTabPolicy::IsHidden(g_Config.m_TcTClientSettingsTabs, Subpage))
 			m_AmfSettingsSearchTemporaryPage = Subpage;
 	}
 	else if(SettingsPage == SETTINGS_TCLIENT)
 	{
 		m_TClientSettingsTab = Subpage;
+		g_Config.m_UiSettingsTClientTab = Subpage;
 		if((g_Config.m_TcTClientSettingsTabs & (1 << Subpage)) != 0)
 			m_TClientSettingsSearchTemporaryTab = Subpage;
 	}
@@ -53,6 +55,16 @@ void CMenus::NavigateToSettingsSearchResult(int SettingsPage, int Subpage)
 void CMenus::RenderSettings(CUIRect MainView)
 {
 	AmfSettingsSearch::Update(Client()->RenderFrameTime());
+	// Config has been loaded before settings are rendered. Seed the in-memory
+	// subpage state once, then keep config and UI state synchronized on selection.
+	if(!m_SettingsSubpagesInitialized)
+	{
+		if(!m_AmfSettingsSearchNavigationActive)
+			m_AmfSettingsPage = g_Config.m_UiSettingsAmfTab;
+		if(m_TClientSettingsSearchTemporaryTab < 0)
+			m_TClientSettingsTab = g_Config.m_UiSettingsTClientTab;
+		m_SettingsSubpagesInitialized = true;
+	}
 	// A saved value may still point at the removed DDNet Credits page.
 	// Keep the remaining settings pages valid and land on Configs instead.
 	if(g_Config.m_UiSettingsPage < 0 || g_Config.m_UiSettingsPage >= SETTINGS_LENGTH)
@@ -70,8 +82,6 @@ void CMenus::RenderSettings(CUIRect MainView)
 		MainView.VSplitRight(120.0f, &MainView, &TabBar);
 	CUIRect SettingsBackground = MainView;
 	const bool GroupedNavigation = AmfUiTheme::IsNewTabOption();
-	const float ConfigsButtonBottom = TabBar.y + SettingsTabsTopHeight + SETTINGS_LENGTH * (SettingsTabGap + SettingsTabHeight);
-	SettingsBackground.h = ConfigsButtonBottom - SettingsBackground.y;
 	AmfUiTheme::DrawUiMainPanel(&SettingsBackground, ms_ColorTabbarActive, false, NavOnLeft ? IGraphics::CORNER_BR : IGraphics::CORNER_BL, 10.0f);
 	MainView.Margin(20.0f, &MainView);
 
@@ -140,7 +150,7 @@ void CMenus::RenderSettings(CUIRect MainView)
 			{SETTINGS_TCLIENT, 3, "Chat Binds"}, {SETTINGS_TCLIENT, 4, "Status Bar"}, {SETTINGS_TCLIENT, 5, "Info"},
 			{SETTINGS_PROFILES, -1, "Profiles"}, {SETTINGS_CONFIGS, -1, "Configs"}};
 		static const SDestination s_aAmfPages[] = {
-			{SETTINGS_AMF_CLIENT, 0, "General"}, {SETTINGS_AMF_CLIENT, 1, "Visual"}, {SETTINGS_AMF_CLIENT, 2, "Information"}};
+			{SETTINGS_AMF_CLIENT, 0, "General"}, {SETTINGS_AMF_CLIENT, 1, "Visual"}, {SETTINGS_AMF_CLIENT, 3, "Miscellaneous"}, {SETTINGS_AMF_CLIENT, 2, "Information"}};
 		const auto IsVisible = [&](const SDestination &Destination) {
 			if(Destination.m_Page == SETTINGS_TCLIENT && Destination.m_Subpage >= 0)
 				return Destination.m_Subpage == m_TClientSettingsSearchTemporaryTab || (g_Config.m_TcTClientSettingsTabs & (1 << Destination.m_Subpage)) == 0;
@@ -156,10 +166,14 @@ void CMenus::RenderSettings(CUIRect MainView)
 			if(Destination.m_Page == SETTINGS_AMF_CLIENT)
 			{
 				m_AmfSettingsPage = Destination.m_Subpage;
+				g_Config.m_UiSettingsAmfTab = Destination.m_Subpage;
 				m_AmfRunStatisticsOpen = false;
 			}
 			else if(Destination.m_Page == SETTINGS_TCLIENT)
+			{
 				m_TClientSettingsTab = Destination.m_Subpage;
+				g_Config.m_UiSettingsTClientTab = Destination.m_Subpage;
+			}
 		};
 		static bool s_aExpanded[NAV_GROUP_COUNT]{};
 		static bool s_Initialized = false;

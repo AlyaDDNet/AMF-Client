@@ -23,6 +23,14 @@ TEST(AmfProcessPriority, SteadyStateDoesNotReapplySameClass)
 	EXPECT_TRUE(ShouldApplyPriority(NORMAL, BELOW_NORMAL));
 }
 
+TEST(AmfProcessPriority, VerifyOnlyAfterAnActualChangeOrFailedInitialRead)
+{
+	using namespace AmfPriorityRestore;
+	EXPECT_FALSE(NeedsPriorityVerification(true, false));
+	EXPECT_TRUE(NeedsPriorityVerification(true, true));
+	EXPECT_TRUE(NeedsPriorityVerification(false, false));
+}
+
 TEST(AmfProcessPriority, RestoreOnlyTouchesPriorityOwnedByAmf)
 {
 	using namespace AmfPriorityRestore;

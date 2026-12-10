@@ -20,6 +20,7 @@ public:
 	void OnRender() override;
 
 private:
+	bool m_WasActive = false;
 	enum
 	{
 		DISK_SAMPLES = 48,

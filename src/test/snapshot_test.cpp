@@ -286,3 +286,38 @@ TEST(Snapshot, StorageGet)
 	EXPECT_EQ(Storage.Get(5, nullptr, nullptr, nullptr), -1);
 	EXPECT_EQ(Storage.Get(25, nullptr, nullptr, nullptr), -1);
 }
+
+TEST(Snapshot, ExtendedUuidTypeRoundTripsThroughSnapshot)
+{
+	CSnapshotBuilder Builder;
+	Builder.Init();
+
+	const int aPayload[] = {0x13579bdf, 0x2468ace0};
+	ASSERT_TRUE(Builder.NewItem(NETOBJTYPE_DDNETCHARACTER, 7, aPayload, sizeof(aPayload)));
+
+	CSnapshotBuffer Buffer;
+	ASSERT_GT(Builder.Finish(&Buffer), 0);
+
+	const CSnapshot *pSnapshot = Buffer.AsSnapshot();
+	ASSERT_EQ(pSnapshot->NumItems(), 2);
+	EXPECT_EQ(pSnapshot->GetItemType(1), NETOBJTYPE_DDNETCHARACTER);
+
+	const auto *pFound = static_cast<const int *>(pSnapshot->FindItem(NETOBJTYPE_DDNETCHARACTER, 7));
+	ASSERT_NE(pFound, nullptr);
+	EXPECT_EQ(pFound[0], aPayload[0]);
+	EXPECT_EQ(pFound[1], aPayload[1]);
+
+	// Reuse the builder: registered extended types must be serialized again after Init.
+	Builder.Init();
+	const int aNextPayload[] = {0x10293847, 0x56473829};
+	ASSERT_TRUE(Builder.NewItem(NETOBJTYPE_DDNETCHARACTER, 8, aNextPayload, sizeof(aNextPayload)));
+	ASSERT_GT(Builder.Finish(&Buffer), 0);
+
+	pSnapshot = Buffer.AsSnapshot();
+	ASSERT_EQ(pSnapshot->NumItems(), 2);
+	EXPECT_EQ(pSnapshot->GetItemType(1), NETOBJTYPE_DDNETCHARACTER);
+	const auto *pNextFound = static_cast<const int *>(pSnapshot->FindItem(NETOBJTYPE_DDNETCHARACTER, 8));
+	ASSERT_NE(pNextFound, nullptr);
+	EXPECT_EQ(pNextFound[0], aNextPayload[0]);
+	EXPECT_EQ(pNextFound[1], aNextPayload[1]);
+}

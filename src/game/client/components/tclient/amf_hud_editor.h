@@ -86,6 +86,8 @@ private:
 	CButtonContainer m_ResetScaleButton;
 	CButtonContainer m_ResetSettingsButton;
 	CButtonContainer m_aStyleButtons[HudLayout::STYLE_COUNT];
+	CButtonContainer m_MusicPlayerOldStyleButton;
+	CButtonContainer m_MusicPlayerNewStyleButton;
 	CButtonContainer m_KeyIndicatorShowCpsButton;
 	CButtonContainer m_KeyIndicatorDefaultStyleButton;
 	CButtonContainer m_KeyIndicatorMinecraftStyleButton;

@@ -104,6 +104,12 @@ Active: Hook
 Add
 == Додати
 
+Cursor as without stretch
+== Курсор без розтягування
+
+Element speed (-1 = global)
+== Швидкість елемента (-1 = загальна)
+
 Add clanmates by entering their clan below and leaving the name blank.
 == Додайте співклановців, ввівши їх клан нижче і залишивши поле "Нік" пустим.
 
@@ -858,6 +864,49 @@ Hammer
 
 Hammerfly dummy
 == Гаммерфлай
+
+Reset on switch
+== Скидання при перемиканні
+
+[BestClient]
+Admin Panel
+== Адмін-панель
+
+[BestClient]
+Dummy pseudo
+== Імітація натискання Dummy
+
+[BestClient]
+Reset on switch
+== Скидання при перемиканні
+
+[BestClient]
+Deepfly toggle
+== Deepfly вкл./вимк.
+
+[BestClient]
+45 deg bind
+== Бінд 45°
+
+[BestClient]
+Small sens bind
+== Мала сенса
+
+[BestClient]
+Left jump
+== Стрибок ліворуч
+
+[BestClient]
+Right jump
+== Стрибок праворуч
+
+[BestClient]
+Find teleport
+== Знайти телепорт
+
+[BestClient]
+Find finish
+== Знайти фініш
 
 [skins]
 Hands
@@ -2074,6 +2123,12 @@ Open the saves file
 Show FPS
 == Показувати кадри/с
 
+Display max FPS
+== Показувати максимальну кількість кадрів/с
+
+Shows the highest frame rate measured during each half-second interval instead of the average
+== Показує максимальну частоту кадрів за кожен інтервал у пів секунди замість середньої
+
 Renders your frame rate in the top right
 == Виводить частоту кадрів у верхньому правому куті
 
@@ -2133,6 +2188,8 @@ Name plates offset
 
 Show friend icon in name plates
 == Показувати іконку друга в ніці
+Show friend icon in scoreboard
+== Показувати іконку друга в таблиці очок
 
 Show client IDs on a separate line
 == Показувати ID клієнта на окремому рядку
@@ -2457,6 +2514,9 @@ Spin speed
 == Швидкість обертання
 Style the hook
 == Стилізувати гак
+[AMF Client]
+Style the tip
+== Стилізувати кінчик
 Suckers
 == Присоски
 Tentacle
@@ -4287,6 +4347,12 @@ Off
 All
 == Усіх
 
+Hold Shift to be more precise.
+== Затисніть Shift для більшої точності.
+
+Dummy is not connected
+== Даммі не під'єднаний
+
 [AntiPing: predict other players]
 Interact
 == Взаємодії
@@ -4306,6 +4372,21 @@ Initializing layers
 
 Credits
 == 
+
+Teleport to cursor
+== Телепортувати до курсора
+
+Teleport dummy to cursor
+== Телепортувати даммі до курсора
+
+Practice
+== Практика
+
+not bound
+== не призначено
+
+Show cursor
+== Показати курсор
 
 Join
 == 
@@ -4783,6 +4864,9 @@ Hammer Mode:
 
 Hide for yourself
 == Приховати для себе
+
+Hide above other players
+== Приховати над іншими
 
 Hide ghosts of frozen players
 == Приховувати привидів заморожених гравців
@@ -6352,10 +6436,6 @@ Toggle the custom tint used for tune zones.
 == Вмикає власне забарвлення тюн-зон.
 
 [AMF Client]
-Standard
-== Стандартний
-
-[AMF Client]
 Red
 == Червоний
 
@@ -6378,3 +6458,363 @@ White
 [AMF Client]
 Black
 == Чорний
+
+[AMF Client]
+Miscellaneous
+== Різне
+
+[AMF Client]
+KoG.tw Player Statistics
+== KoG.tw — Статистика гравця
+
+[AMF Client]
+KoG.tw Player Search
+== Пошук гравців KoG.tw
+
+[AMF Client]
+The official KoG.tw player search opens in your browser.
+== Офіційний пошук гравців KoG.tw відкриється у браузері.
+
+[AMF Client]
+Opening the official KoG.tw player search...
+== Відкриваю офіційний пошук гравців KoG.tw...
+
+[AMF Client]
+Cat Indicators
+== Індикатори котика
+
+[AMF Client]
+Cat Style
+== Стиль котика
+
+[AMF Client Cat Style]
+Classic
+== Звичайний
+
+[AMF Client Cat Style]
+Lunar
+== Місячний
+
+[AMF Client]
+Nickname
+== Нікнейм
+
+[AMF Client]
+Enter a KoG.tw nickname
+== Введіть нікнейм KoG.tw
+
+[AMF Client]
+Search
+== Пошук
+
+[AMF Client]
+Searching KoG.tw...
+== Пошук на KoG.tw...
+
+[AMF Client]
+KoG.tw returned HTTP %d with a Cloudflare challenge.
+== KoG.tw повернув HTTP %d через перевірку Cloudflare.
+
+[AMF Client]
+KoG.tw returned HTTP %d.
+== KoG.tw повернув HTTP %d.
+
+[AMF Client]
+KoG request failed due to a network error or timeout.
+== Помилка мережевого запиту KoG або перевищено час очікування.
+
+[AMF Client]
+KoG returned an empty response.
+== KoG повернув порожню відповідь.
+
+[AMF Client]
+KoG returned invalid JSON.
+== KoG повернув некоректний JSON.
+
+[AMF Client]
+KoG returned an HTML page instead of player data.
+== KoG повернув HTML-сторінку замість даних гравця.
+
+[AMF Client]
+KoG response is missing player data.
+== У відповіді KoG відсутні дані гравця.
+
+[AMF Client]
+KoG returned no player records for this request.
+== KoG не повернув записи гравців для цього запиту.
+
+[AMF Client]
+KoG returned an unsupported player data format.
+== KoG повернув непідтримуваний формат даних гравця.
+
+[AMF Client]
+No player profile was found for this nickname.
+== Гравця з таким нікнеймом не знайдено.
+
+[AMF Client]
+KoG did not return a usable CSRF token.
+== KoG не повернув дійсний CSRF-токен.
+
+[AMF Client]
+Could not prepare KoG session storage.
+== Не вдалося підготувати сховище сесії KoG.
+
+[AMF Client]
+Player
+== Гравець
+
+[AMF Client]
+Total points
+== Усього очок
+
+[AMF Client]
+Maps finished
+== Пройдено мап
+
+[AMF Client]
+Profile Overview
+== Огляд профілю
+
+[AMF Client]
+Rank
+== Ранг
+
+[AMF Client]
+Points
+== Очки
+
+[AMF Client]
+Season points
+== Очки сезону
+
+[AMF Client]
+Powers
+== Привілеї
+
+[AMF Client]
+Time played
+== Час у грі
+
+[AMF Client]
+Unfinished maps
+== Незавершені мапи
+
+[AMF Client]
+Tee
+== Ті
+
+[AMF Client]
+Body
+== Тіло
+
+[AMF Client]
+Feet
+== Ноги
+
+[AMF Client]
+Map Categories
+== Категорії мап
+
+[AMF Client]
+Easy
+== Легка
+
+[AMF Client]
+Main
+== Основна
+
+[AMF Client]
+Hard
+== Складна
+
+[AMF Client]
+Insane
+== Шалена
+
+[AMF Client]
+Extreme
+== Екстремальна
+
+[AMF Client]
+Solo
+== Соло
+
+[AMF Client]
+Moderate
+== Середня
+
+[AMF Client]
+Recent Finishes
+== Останні фініші
+
+[AMF Client]
+Map
+== Мапа
+
+[AMF Client]
+Date and time
+== Дата й час
+
+[AMF Client]
+Recent Teammates
+== Останні тіммейти
+
+[AMF Client]
+Teammate
+== Тіммейт
+
+[AMF Client]
+Shared finishes
+== Спільні фініші
+
+[AMF Client]
+Points History
+== Історія очок
+
+[AMF Client]
+Indicators
+== Індикатори
+
+[AMF Client]
+Open HUD Editor
+== Відкрити редактор HUD
+
+[AMF Client]
+KoG.tw player lookup and AMF indicators.
+== Пошук гравців KoG.tw та індикатори AMF.
+
+[AMF Client]
+Hide
+== Приховати
+
+[AMF Client]
+Show
+== Показати
+
+[AMF Client]
+Key Indicator
+== Індикатор клавіш
+[AMF Client]
+Show real hitbox
+== Показувати реальний хітбокс
+
+[AMF Client]
+Real hitbox dot color
+== Колір точки хітбокса
+
+[AMF Client]
+Shows a small dot at the center of your real tee hitbox. This is visual only.
+== Показує точку в центрі реального хітбокса тії. Лише візуальний ефект.
+
+[AMF Client]
+Smart AFK
+== Розумний AFK
+
+[AMF Client]
+Conveniences
+== Зручності
+
+[AMF Client]
+Interface
+== Інтерфейс
+
+[AMF Client]
+UI scale
+== Масштаб UI
+
+[AMF Client]
+Thunderstorm
+== Гроза
+
+[AMF Client]
+Lightning intensity
+== Інтенсивність блискавок
+
+[AMF Client]
+Thunder sound
+== Звук грому
+
+[AMF Client]
+Tilt
+== Нахил
+
+[AMF Client]
+Uses the standard DDNet AFK threshold of 300 seconds; some servers may differ.
+== Використовує стандартний поріг AFK DDNet у 300 секунд; на деяких серверах він може відрізнятися.
+
+[AMF Client]
+Shows how long other players have been AFK.
+== Показує час AFK інших гравців.
+
+[AMF Client]
+0.00-0.59 - Low
+== 0.00-0.59 - Низький
+
+[AMF Client]
+0.60-1.00 - Medium
+== 0.60-1.00 - Середній
+
+[AMF Client]
+1.01-1.39 - Good
+== 1.01-1.39 - Хороший
+
+[AMF Client]
+1.40-1.60 - Excellent
+== 1.40-1.60 - Відмінний
+
+[AMF Client]
+1.61-1.99 - Outstanding
+== 1.61-1.99 - Чудовий
+
+[AMF Client]
+2.00+ - Strong impact
+== 2.00+ - Сильний вплив
+
+[AMF Client]
+0-40% - Poor
+== 0-40% - Погана
+
+[AMF Client]
+41-59% - Good
+== 41-59% - Хороша
+
+[AMF Client]
+60-75% - Excellent
+== 60-75% - Відмінна
+
+[AMF Client]
+76-100% - Outstanding
+== 76-100% - Видатна
+
+[AMF Client]
+< 0.00% - Terrible
+== < 0.00% - Жахливий
+
+[AMF Client]
+0.00-3.99% - Normal
+== 0.00-3.99% - Нормальний
+
+[AMF Client]
+4.00-5.99% - Good
+== 4.00-5.99% - Хороший
+
+[AMF Client]
+6.00-10.00% - Excellent
+== 6.00-10.00% - Відмінний
+
+[AMF Client]
+> 10.00% - Outstanding
+== > 10.00% - Видатний
+
+[AMF Client]
+Old
+== Старий
+
+[AMF Client]
+New
+== Новий
+
+[AMF Client]
+Advanced
+== Розширений
+

@@ -23,6 +23,7 @@ public:
 	void EmitDrip(vec2 Pos, vec2 Vel, float Radius, float Alpha);
 
 private:
+	bool m_WasActive = false;
 	static constexpr int MAX_DRIPS = 256;
 	static constexpr int MAX_FACES = 8;
 	static constexpr int SPLAT_POINTS = 28;

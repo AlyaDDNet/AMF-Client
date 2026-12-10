@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <limits>
 #include <unordered_set>
 
 using namespace std::chrono_literals;
@@ -62,6 +63,24 @@ enum
 	NUMBER_OF_ASSETS_TABS = 9,
 };
 
+static unsigned long long gs_AssetPreviewFrame = 0;
+static int gs_AssetPreviewLoadsThisFrame = 0;
+static size_t gs_AssetPreviewCacheBytes = 0;
+
+static void ForgetCustomPreviewCache(CMenus::SCustomItem &Item)
+{
+	if(Item.m_PreviewCacheManaged)
+	{
+		if(Item.m_PreviewCacheBytes <= gs_AssetPreviewCacheBytes)
+			gs_AssetPreviewCacheBytes -= Item.m_PreviewCacheBytes;
+		else
+			gs_AssetPreviewCacheBytes = 0;
+	}
+	Item.m_PreviewCacheManaged = false;
+	Item.m_PreviewCacheBytes = 0;
+	Item.m_PreviewLastUsedFrame = 0;
+}
+
 // Preview textures have different transparent bounds from their visual content.
 // Keep these corrections local to the organizer previews: gameplay rendering
 // continues to use the unmodified native or custom texture paths.
@@ -90,41 +109,14 @@ void CMenus::LoadEntities(SCustomEntities *pEntitiesItem, void *pUser)
 {
 	auto *pRealUser = (SMenuAssetScanUser *)pUser;
 	auto *pThis = (CMenus *)pRealUser->m_pUser;
-
-	char aPath[IO_MAX_PATH_LENGTH];
-	if(str_comp(pEntitiesItem->m_aName, "default") == 0)
+	if(str_comp(pEntitiesItem->m_aName, "default") != 0)
 	{
-		for(int i = 0; i < MAP_IMAGE_MOD_TYPE_COUNT; ++i)
-		{
-			str_format(aPath, sizeof(aPath), "editor/entities_clear/%s.png", gs_apModEntitiesNames[i]);
-			pEntitiesItem->m_aImages[i].m_Texture = pThis->Graphics()->LoadTexture(aPath, IStorage::TYPE_ALL);
-			if(!pEntitiesItem->m_RenderTexture.IsValid() || pEntitiesItem->m_RenderTexture.IsNullTexture())
-				pEntitiesItem->m_RenderTexture = pEntitiesItem->m_aImages[i].m_Texture;
-		}
+		char aFolderPath[IO_MAX_PATH_LENGTH];
+		str_format(aFolderPath, sizeof(aFolderPath), "assets/entities/%s", pEntitiesItem->m_aName);
+		pEntitiesItem->m_HasImageFolder = pThis->Storage()->FolderExists(aFolderPath, IStorage::TYPE_ALL);
 	}
-	else
-	{
-		// Cache the flat-file fallback so packs without per-gametype variants don't get re-uploaded to the GPU MAP_IMAGE_MOD_TYPE_COUNT times.
-		IGraphics::CTextureHandle FallbackTexture;
-		bool FallbackAttempted = false;
-		for(int i = 0; i < MAP_IMAGE_MOD_TYPE_COUNT; ++i)
-		{
-			str_format(aPath, sizeof(aPath), "assets/entities/%s/%s.png", pEntitiesItem->m_aName, gs_apModEntitiesNames[i]);
-			pEntitiesItem->m_aImages[i].m_Texture = pThis->Graphics()->LoadTexture(aPath, IStorage::TYPE_ALL);
-			if(pEntitiesItem->m_aImages[i].m_Texture.IsNullTexture())
-			{
-				if(!FallbackAttempted)
-				{
-					str_format(aPath, sizeof(aPath), "assets/entities/%s.png", pEntitiesItem->m_aName);
-					FallbackTexture = pThis->Graphics()->LoadTexture(aPath, IStorage::TYPE_ALL);
-					FallbackAttempted = true;
-				}
-				pEntitiesItem->m_aImages[i].m_Texture = FallbackTexture;
-			}
-			if(!pEntitiesItem->m_RenderTexture.IsValid() || pEntitiesItem->m_RenderTexture.IsNullTexture())
-				pEntitiesItem->m_RenderTexture = pEntitiesItem->m_aImages[i].m_Texture;
-		}
-	}
+	// Only metadata is gathered here. The first visible preview image is loaded
+	// incrementally by LoadCustomAssetPreview, never while enumerating the pack.
 }
 
 int CMenus::EntitiesScan(const char *pName, int IsDir, int DirType, void *pUser)
@@ -154,7 +146,7 @@ int CMenus::EntitiesScan(const char *pName, int IsDir, int DirType, void *pUser)
 
 		SCustomEntities EntitiesItem;
 		str_copy(EntitiesItem.m_aName, pName);
-		CMenus::LoadEntities(&EntitiesItem, pUser);
+		EntitiesItem.m_HasImageFolder = true;
 		pThis->m_vEntitiesList.push_back(EntitiesItem);
 	}
 	else
@@ -181,45 +173,63 @@ int CMenus::EntitiesScan(const char *pName, int IsDir, int DirType, void *pUser)
 	return 0;
 }
 
-template<typename TName>
-static void LoadAsset(TName *pAssetItem, const char *pAssetName, IGraphics *pGraphics)
+template<typename TName, typename TPrepareUpload>
+static bool LoadPreviewTexture(TName *pAssetItem, const char *pPath, IGraphics *pGraphics, TPrepareUpload &&PrepareUpload)
+{
+	constexpr size_t UNKNOWN_PREVIEW_BYTES = 4 * 1024 * 1024;
+	size_t EstimatedBytes = UNKNOWN_PREVIEW_BYTES;
+	CImageInfo ImageInfo;
+	if(pGraphics->LoadPng(ImageInfo, pPath, IStorage::TYPE_ALL))
+	{
+		const size_t Width = ImageInfo.m_Width;
+		const size_t Height = ImageInfo.m_Height;
+		if(Width > 0 && Height > 0)
+		{
+			pAssetItem->m_PreviewAspect = (float)Width / (float)Height;
+			if(Width <= std::numeric_limits<size_t>::max() / Height / 4)
+				EstimatedBytes = Width * Height * 4;
+		}
+		PrepareUpload(EstimatedBytes);
+		pAssetItem->m_RenderTexture = pGraphics->LoadTextureRawMove(ImageInfo, 0, pPath);
+		if(pAssetItem->m_RenderTexture.IsValid() && !pAssetItem->m_RenderTexture.IsNullTexture())
+		{
+			pAssetItem->m_PreviewCacheBytes = EstimatedBytes;
+			return true;
+		}
+	}
+	else
+		PrepareUpload(EstimatedBytes);
+
+	// Keep the original fallback path for images unsupported by LoadPng or a
+	// failed raw upload. It is attempted at most once per visible asset refresh.
+	pAssetItem->m_RenderTexture = pGraphics->LoadTexture(pPath, IStorage::TYPE_ALL);
+	if(!pAssetItem->m_RenderTexture.IsValid() || pAssetItem->m_RenderTexture.IsNullTexture())
+		return false;
+	pAssetItem->m_PreviewCacheBytes = EstimatedBytes;
+	return true;
+}
+
+template<typename TName, typename TPrepareUpload>
+static bool LoadAsset(TName *pAssetItem, const char *pAssetName, IGraphics *pGraphics, TPrepareUpload &&PrepareUpload)
 {
 	char aPath[IO_MAX_PATH_LENGTH];
-	auto LoadPreviewTexture = [&](const char *pPath) {
-		CImageInfo ImageInfo;
-		if(pGraphics->LoadPng(ImageInfo, pPath, IStorage::TYPE_ALL))
-		{
-			if(ImageInfo.m_Width > 0 && ImageInfo.m_Height > 0)
-				pAssetItem->m_PreviewAspect = (float)ImageInfo.m_Width / (float)ImageInfo.m_Height;
-			pAssetItem->m_RenderTexture = pGraphics->LoadTextureRawMove(ImageInfo, 0, pPath);
-			if(pAssetItem->m_RenderTexture.IsValid())
-				return;
-		}
-
-		// Keep the original failure semantics (including the null texture) for
-		// malformed or unavailable files. Successful assets take the one-decode path above.
-		pAssetItem->m_RenderTexture = pGraphics->LoadTexture(pPath, IStorage::TYPE_ALL);
-	};
 	if(str_comp(pAssetItem->m_aName, "default") == 0)
 	{
 		str_format(aPath, sizeof(aPath), "%s.png", pAssetName);
-		LoadPreviewTexture(aPath);
+		return LoadPreviewTexture(pAssetItem, aPath, pGraphics, PrepareUpload);
 	}
-	else
-	{
-		str_format(aPath, sizeof(aPath), "assets/%s/%s.png", pAssetName, pAssetItem->m_aName);
-		LoadPreviewTexture(aPath);
-		if(pAssetItem->m_RenderTexture.IsNullTexture())
-		{
-			str_format(aPath, sizeof(aPath), "assets/%s/%s/%s.png", pAssetName, pAssetItem->m_aName, pAssetName);
-			LoadPreviewTexture(aPath);
-		}
-	}
+	str_format(aPath, sizeof(aPath), "assets/%s/%s.png", pAssetName, pAssetItem->m_aName);
+	if(LoadPreviewTexture(pAssetItem, aPath, pGraphics, PrepareUpload))
+		return true;
+	str_format(aPath, sizeof(aPath), "assets/%s/%s/%s.png", pAssetName, pAssetItem->m_aName, pAssetName);
+	return LoadPreviewTexture(pAssetItem, aPath, pGraphics, PrepareUpload);
 }
 
 template<typename TName>
 static int AssetScan(const char *pName, int IsDir, int DirType, std::vector<TName> &vAssetList, const char *pAssetName, IGraphics *pGraphics, void *pUser)
 {
+	(void)pAssetName;
+	(void)pGraphics;
 	auto *pRealUser = (SMenuAssetScanUser *)pUser;
 
 	auto Register = [&](const char *pItemName) {
@@ -244,7 +254,6 @@ static int AssetScan(const char *pName, int IsDir, int DirType, std::vector<TNam
 
 		TName AssetItem;
 		str_copy(AssetItem.m_aName, pName);
-		LoadAsset(&AssetItem, pAssetName, pGraphics);
 		vAssetList.push_back(AssetItem);
 	}
 	else
@@ -261,7 +270,6 @@ static int AssetScan(const char *pName, int IsDir, int DirType, std::vector<TNam
 
 			TName AssetItem;
 			str_copy(AssetItem.m_aName, aName);
-			LoadAsset(&AssetItem, pAssetName, pGraphics);
 			vAssetList.push_back(AssetItem);
 		}
 	}
@@ -294,7 +302,6 @@ int CMenus::GameScan(const char *pName, int IsDir, int DirType, void *pUser)
 
 		SCustomGame GameItem;
 		str_copy(GameItem.m_aName, pRelativeName);
-		LoadAsset(&GameItem, "game", pThis->Graphics());
 		pThis->m_vGameList.push_back(GameItem);
 	};
 
@@ -424,34 +431,30 @@ static const char *FavoriteAssetTabToString(int Tab)
 	}
 }
 
-static void LoadCursorPreview(CMenus::SCustomCursor *pCursorItem, IGraphics *pGraphics)
+template<typename TPrepareUpload>
+static bool LoadCursorPreview(CMenus::SCustomCursor *pCursorItem, IGraphics *pGraphics, TPrepareUpload &&PrepareUpload)
 {
-	char aPath[IO_MAX_PATH_LENGTH];
 	if(str_comp(pCursorItem->m_aName, "default") == 0)
 	{
 		pCursorItem->m_RenderTexture = g_pData->m_aImages[IMAGE_CURSOR].m_Id;
-		return;
+		return true;
 	}
 
+	char aPath[IO_MAX_PATH_LENGTH];
 	str_format(aPath, sizeof(aPath), "assets/cursor/%s.png", pCursorItem->m_aName);
-	pCursorItem->m_RenderTexture = pGraphics->LoadTexture(aPath, IStorage::TYPE_ALL);
-	if(pCursorItem->m_RenderTexture.IsNullTexture())
-	{
-		str_format(aPath, sizeof(aPath), "assets/cursor/%s/gui_cursor.png", pCursorItem->m_aName);
-		pCursorItem->m_RenderTexture = pGraphics->LoadTexture(aPath, IStorage::TYPE_ALL);
-		if(pCursorItem->m_RenderTexture.IsNullTexture())
-		{
-			str_format(aPath, sizeof(aPath), "assets/cursor/%s/cursor.png", pCursorItem->m_aName);
-			pCursorItem->m_RenderTexture = pGraphics->LoadTexture(aPath, IStorage::TYPE_ALL);
-		}
-	}
+	if(LoadPreviewTexture(pCursorItem, aPath, pGraphics, PrepareUpload))
+		return true;
+	str_format(aPath, sizeof(aPath), "assets/cursor/%s/gui_cursor.png", pCursorItem->m_aName);
+	if(LoadPreviewTexture(pCursorItem, aPath, pGraphics, PrepareUpload))
+		return true;
+	str_format(aPath, sizeof(aPath), "assets/cursor/%s/cursor.png", pCursorItem->m_aName);
+	return LoadPreviewTexture(pCursorItem, aPath, pGraphics, PrepareUpload);
 }
 
 int CMenus::CursorScan(const char *pName, int IsDir, int DirType, void *pUser)
 {
 	auto *pRealUser = (SMenuAssetScanUser *)pUser;
 	auto *pThis = (CMenus *)pRealUser->m_pUser;
-	IGraphics *pGraphics = pThis->Graphics();
 
 	auto Register = [&](const char *pItemName) {
 		if(pRealUser->m_pKnownAssetIds)
@@ -473,7 +476,6 @@ int CMenus::CursorScan(const char *pName, int IsDir, int DirType, void *pUser)
 
 		SCustomCursor CursorItem;
 		str_copy(CursorItem.m_aName, pName);
-		LoadCursorPreview(&CursorItem, pGraphics);
 		pThis->m_vCursorList.push_back(CursorItem);
 	}
 	else
@@ -489,7 +491,6 @@ int CMenus::CursorScan(const char *pName, int IsDir, int DirType, void *pUser)
 
 			SCustomCursor CursorItem;
 			str_copy(CursorItem.m_aName, aName);
-			LoadCursorPreview(&CursorItem, pGraphics);
 			pThis->m_vCursorList.push_back(CursorItem);
 		}
 	}
@@ -498,29 +499,27 @@ int CMenus::CursorScan(const char *pName, int IsDir, int DirType, void *pUser)
 	return 0;
 }
 
-static void LoadArrowPreview(CMenus::SCustomArrow *pArrowItem, IGraphics *pGraphics)
+template<typename TPrepareUpload>
+static bool LoadArrowPreview(CMenus::SCustomArrow *pArrowItem, IGraphics *pGraphics, TPrepareUpload &&PrepareUpload)
 {
-	char aPath[IO_MAX_PATH_LENGTH];
 	if(str_comp(pArrowItem->m_aName, "default") == 0)
 	{
 		pArrowItem->m_RenderTexture = g_pData->m_aImages[IMAGE_ARROW].m_Id;
-		return;
+		return true;
 	}
 
+	char aPath[IO_MAX_PATH_LENGTH];
 	str_format(aPath, sizeof(aPath), "assets/arrow/%s.png", pArrowItem->m_aName);
-	pArrowItem->m_RenderTexture = pGraphics->LoadTexture(aPath, IStorage::TYPE_ALL);
-	if(pArrowItem->m_RenderTexture.IsNullTexture())
-	{
-		str_format(aPath, sizeof(aPath), "assets/arrow/%s/arrow.png", pArrowItem->m_aName);
-		pArrowItem->m_RenderTexture = pGraphics->LoadTexture(aPath, IStorage::TYPE_ALL);
-	}
+	if(LoadPreviewTexture(pArrowItem, aPath, pGraphics, PrepareUpload))
+		return true;
+	str_format(aPath, sizeof(aPath), "assets/arrow/%s/arrow.png", pArrowItem->m_aName);
+	return LoadPreviewTexture(pArrowItem, aPath, pGraphics, PrepareUpload);
 }
 
 int CMenus::ArrowScan(const char *pName, int IsDir, int DirType, void *pUser)
 {
 	auto *pRealUser = (SMenuAssetScanUser *)pUser;
 	auto *pThis = (CMenus *)pRealUser->m_pUser;
-	IGraphics *pGraphics = pThis->Graphics();
 
 	auto Register = [&](const char *pItemName) {
 		if(pRealUser->m_pKnownAssetIds)
@@ -542,7 +541,6 @@ int CMenus::ArrowScan(const char *pName, int IsDir, int DirType, void *pUser)
 
 		SCustomArrow ArrowItem;
 		str_copy(ArrowItem.m_aName, pName);
-		LoadArrowPreview(&ArrowItem, pGraphics);
 		pThis->m_vArrowList.push_back(ArrowItem);
 	}
 	else
@@ -558,7 +556,6 @@ int CMenus::ArrowScan(const char *pName, int IsDir, int DirType, void *pUser)
 
 			SCustomArrow ArrowItem;
 			str_copy(ArrowItem.m_aName, aName);
-			LoadArrowPreview(&ArrowItem, pGraphics);
 			pThis->m_vArrowList.push_back(ArrowItem);
 		}
 	}
@@ -983,6 +980,7 @@ static void AssetsEraseNamedPreview(std::vector<TName> &vList, IGraphics *pGraph
 		}
 		if(UnloadTexture)
 			pGraphics->UnloadTexture(&It->m_RenderTexture);
+		ForgetCustomPreviewCache(*It);
 		It = vList.erase(It);
 	}
 }
@@ -998,6 +996,7 @@ void CMenus::RemoveCustomAssetFromList(int Tab, const char *pName)
 				++It;
 				continue;
 			}
+			ForgetCustomPreviewCache(*It);
 			AssetsUnloadEntitiesPreview(*It, Graphics());
 			It = m_vEntitiesList.erase(It);
 		}
@@ -1047,20 +1046,19 @@ void CMenus::MarkCustomAssetsDeletable(int Tab)
 		MarkList(m_vAudioPackList);
 }
 
-static std::vector<const CMenus::SCustomEntities *> gs_vpSearchEntitiesList;
-static std::vector<const CMenus::SCustomGame *> gs_vpSearchGamesList;
-static std::vector<const CMenus::SCustomEmoticon *> gs_vpSearchEmoticonsList;
-static std::vector<const CMenus::SCustomParticle *> gs_vpSearchParticlesList;
-static std::vector<const CMenus::SCustomHud *> gs_vpSearchHudList;
-static std::vector<const CMenus::SCustomExtras *> gs_vpSearchExtrasList;
-static std::vector<const CMenus::SCustomCursor *> gs_vpSearchCursorList;
-static std::vector<const CMenus::SCustomArrow *> gs_vpSearchArrowList;
-static std::vector<const CMenus::SCustomAudioPack *> gs_vpSearchAudioPackList;
+static std::vector<CMenus::SCustomEntities *> gs_vpSearchEntitiesList;
+static std::vector<CMenus::SCustomGame *> gs_vpSearchGamesList;
+static std::vector<CMenus::SCustomEmoticon *> gs_vpSearchEmoticonsList;
+static std::vector<CMenus::SCustomParticle *> gs_vpSearchParticlesList;
+static std::vector<CMenus::SCustomHud *> gs_vpSearchHudList;
+static std::vector<CMenus::SCustomExtras *> gs_vpSearchExtrasList;
+static std::vector<CMenus::SCustomCursor *> gs_vpSearchCursorList;
+static std::vector<CMenus::SCustomArrow *> gs_vpSearchArrowList;
+static std::vector<CMenus::SCustomAudioPack *> gs_vpSearchAudioPackList;
 
 static size_t gs_aCustomListSize[NUMBER_OF_ASSETS_TABS] = {
 	0,
 };
-
 static CLineInputBuffered<64> s_aFilterInputs[NUMBER_OF_ASSETS_TABS];
 
 static int s_CurCustomTab = ASSETS_TAB_ENTITIES;
@@ -1077,7 +1075,7 @@ void CMenus::OpenAssetsSelector(EAssetsSelectorTab Tab)
 	SetMenuPage(PAGE_SETTINGS);
 }
 
-static const CMenus::SCustomItem *GetCustomItem(int CurTab, size_t Index)
+static CMenus::SCustomItem *GetCustomItem(int CurTab, size_t Index)
 {
 	if(CurTab == ASSETS_TAB_ENTITIES)
 		return gs_vpSearchEntitiesList[Index];
@@ -1107,6 +1105,7 @@ static void ClearAssetList(std::vector<TName> &vList, IGraphics *pGraphics)
 	for(TName &Asset : vList)
 	{
 		pGraphics->UnloadTexture(&Asset.m_RenderTexture);
+		ForgetCustomPreviewCache(Asset);
 	}
 	vList.clear();
 }
@@ -1118,7 +1117,10 @@ void CMenus::ClearCustomItems(int CurTab)
 	if(CurTab == ASSETS_TAB_ENTITIES)
 	{
 		for(auto &Entity : m_vEntitiesList)
+		{
+			ForgetCustomPreviewCache(Entity);
 			AssetsUnloadEntitiesPreview(Entity, Graphics());
+		}
 		m_vEntitiesList.clear();
 
 		// reload current entities
@@ -1213,6 +1215,8 @@ void CMenus::SyncAssetOrganizer(int Tab)
 template<typename TName, typename TCaller>
 static void InitAssetList(std::vector<TName> &vAssetList, const char *pAssetPath, const char *pAssetName, FS_LISTDIR_CALLBACK pfnCallback, IGraphics *pGraphics, IStorage *pStorage, std::unordered_set<std::string> &KnownAssetIds, TCaller Caller)
 {
+	(void)pAssetName;
+	(void)pGraphics;
 	if(vAssetList.empty())
 	{
 		KnownAssetIds.clear();
@@ -1220,7 +1224,11 @@ static void InitAssetList(std::vector<TName> &vAssetList, const char *pAssetPath
 		TName AssetItem;
 		str_copy(AssetItem.m_aName, "default");
 		AssetItem.m_Deletable = false;
-		LoadAsset(&AssetItem, pAssetName, pGraphics);
+		if(str_comp(pAssetPath, "assets/arrow") == 0)
+		{
+			AssetItem.m_RenderTexture = g_pData->m_aImages[IMAGE_ARROW].m_Id;
+			AssetItem.m_PreviewAttempted = true;
+		}
 		vAssetList.push_back(AssetItem);
 
 		// load assets
@@ -1232,7 +1240,7 @@ static void InitAssetList(std::vector<TName> &vAssetList, const char *pAssetPath
 }
 
 template<typename TName>
-static int InitSearchList(std::vector<const TName *> &vpSearchList, std::vector<TName> &vAssetList)
+static int InitSearchList(std::vector<TName *> &vpSearchList, std::vector<TName> &vAssetList)
 {
 	vpSearchList.clear();
 	vpSearchList.reserve(vAssetList.size());
@@ -1240,9 +1248,9 @@ static int InitSearchList(std::vector<const TName *> &vpSearchList, std::vector<
 	const int Page = AssetOrganizer::CurrentPage(s_CurCustomTab);
 	const bool HasFilter = !s_aFilterInputs[s_CurCustomTab].IsEmpty();
 	const char *pFilter = HasFilter ? s_aFilterInputs[s_CurCustomTab].GetString() : nullptr;
-	for(const TName &Asset : vAssetList)
+	for(TName &Asset : vAssetList)
 	{
-		const TName *pAsset = &Asset;
+		TName *pAsset = &Asset;
 
 		if(!AssetOrganizer::ItemIsVisible(s_CurCustomTab, pAsset->m_aName, pFolderId, Page))
 			continue;
@@ -1560,6 +1568,178 @@ struct SAssetFolderDragState
 
 static SAssetFolderDragState gs_AssetFolderDrag;
 
+void CMenus::TrimCustomAssetPreviewCache(size_t RequiredBytes, const SCustomItem *pKeepItem)
+{
+	constexpr size_t MAX_PREVIEW_CACHE_BYTES = 64 * 1024 * 1024;
+	if(RequiredBytes <= MAX_PREVIEW_CACHE_BYTES && gs_AssetPreviewCacheBytes <= MAX_PREVIEW_CACHE_BYTES - RequiredBytes)
+		return;
+
+	for(;;)
+	{
+		size_t TotalBytes = 0;
+		SCustomItem *pOldest = nullptr;
+		int OldestTab = -1;
+		unsigned long long OldestFrame = std::numeric_limits<unsigned long long>::max();
+		auto Consider = [&](auto &vItems, int Tab) {
+			for(auto &Item : vItems)
+			{
+				if(!Item.m_PreviewCacheManaged)
+					continue;
+				TotalBytes += Item.m_PreviewCacheBytes;
+				const bool Pinned = &Item == pKeepItem || &Item == gs_AssetOrganizerDrag.m_pSourceItem ||
+					(gs_AssetOrganizerSettle.m_Active && gs_AssetOrganizerSettle.m_Tab == Tab && str_comp(Item.m_aName, gs_AssetOrganizerSettle.m_aName) == 0);
+				// Keep previews touched in the current/previous frame. This leaves
+				// the visible page stable while older scrolled-away cards are evicted.
+				const bool RecentlyUsed = Item.m_PreviewLastUsedFrame + 1 >= gs_AssetPreviewFrame;
+				if(!Pinned && !RecentlyUsed && Item.m_PreviewLastUsedFrame < OldestFrame)
+				{
+					pOldest = &Item;
+					OldestTab = Tab;
+					OldestFrame = Item.m_PreviewLastUsedFrame;
+				}
+			}
+		};
+		Consider(m_vEntitiesList, ASSETS_TAB_ENTITIES);
+		Consider(m_vGameList, ASSETS_TAB_GAME);
+		Consider(m_vEmoticonList, ASSETS_TAB_EMOTICONS);
+		Consider(m_vParticlesList, ASSETS_TAB_PARTICLES);
+		Consider(m_vHudList, ASSETS_TAB_HUD);
+		Consider(m_vExtrasList, ASSETS_TAB_EXTRAS);
+		Consider(m_vCursorList, ASSETS_TAB_CURSOR);
+		Consider(m_vArrowList, ASSETS_TAB_ARROW);
+
+		if(TotalBytes + RequiredBytes <= MAX_PREVIEW_CACHE_BYTES || pOldest == nullptr)
+			return;
+
+		if(OldestTab == ASSETS_TAB_ENTITIES)
+		{
+			auto *pEntity = static_cast<SCustomEntities *>(pOldest);
+			AssetsUnloadEntitiesPreview(*pEntity, Graphics());
+			pEntity->m_EntityPreviewFallbackAttempted = false;
+			pEntity->m_EntityPreviewImageIndex = 0;
+		}
+		else
+			Graphics()->UnloadTexture(&pOldest->m_RenderTexture);
+		ForgetCustomPreviewCache(*pOldest);
+		pOldest->m_PreviewAttempted = false;
+		// The loop recomputes the bounded total and evicts another least-recently
+		// used preview only if the incoming image still exceeds the cache budget.
+	}
+}
+
+void CMenus::LoadCustomAssetPreview(SCustomItem *pItem, int Tab)
+{
+	if(pItem == nullptr || Tab == ASSETS_TAB_AUDIO)
+		return;
+	if(pItem->m_PreviewCacheManaged)
+	{
+		pItem->m_PreviewLastUsedFrame = gs_AssetPreviewFrame;
+		return;
+	}
+	if(pItem->m_PreviewAttempted)
+		return;
+
+	if(Tab == ASSETS_TAB_CURSOR && str_comp(pItem->m_aName, "default") == 0)
+	{
+		pItem->m_RenderTexture = g_pData->m_aImages[IMAGE_CURSOR].m_Id;
+		pItem->m_PreviewAttempted = true;
+		return;
+	}
+	if(Tab == ASSETS_TAB_ARROW && str_comp(pItem->m_aName, "default") == 0)
+	{
+		pItem->m_RenderTexture = g_pData->m_aImages[IMAGE_ARROW].m_Id;
+		pItem->m_PreviewAttempted = true;
+		return;
+	}
+	if(gs_AssetPreviewLoadsThisFrame >= 1)
+		return;
+	++gs_AssetPreviewLoadsThisFrame;
+	const auto PrepareUpload = [this, pItem](size_t Bytes) { TrimCustomAssetPreviewCache(Bytes, pItem); };
+	bool Loaded = false;
+	if(Tab == ASSETS_TAB_ENTITIES)
+	{
+		auto *pEntity = static_cast<SCustomEntities *>(pItem);
+		char aPath[IO_MAX_PATH_LENGTH];
+		if(str_comp(pItem->m_aName, "default") == 0)
+		{
+			if(pEntity->m_EntityPreviewImageIndex < MAP_IMAGE_MOD_TYPE_COUNT)
+			{
+				const int Index = pEntity->m_EntityPreviewImageIndex++;
+				str_format(aPath, sizeof(aPath), "editor/entities_clear/%s.png", gs_apModEntitiesNames[Index]);
+				Loaded = LoadPreviewTexture(pEntity, aPath, Graphics(), PrepareUpload);
+				if(Loaded)
+					pEntity->m_aImages[Index].m_Texture = pEntity->m_RenderTexture;
+				else if(pEntity->m_EntityPreviewImageIndex >= MAP_IMAGE_MOD_TYPE_COUNT)
+					pEntity->m_PreviewAttempted = true;
+			}
+			else
+				pEntity->m_PreviewAttempted = true;
+		}
+		else if(pEntity->m_HasImageFolder && pEntity->m_EntityPreviewImageIndex < MAP_IMAGE_MOD_TYPE_COUNT)
+		{
+			const int Index = pEntity->m_EntityPreviewImageIndex;
+			str_format(aPath, sizeof(aPath), "assets/entities/%s/%s.png", pItem->m_aName, gs_apModEntitiesNames[Index]);
+			Loaded = LoadPreviewTexture(pEntity, aPath, Graphics(), PrepareUpload);
+			if(Loaded)
+			{
+				pEntity->m_aImages[Index].m_Texture = pEntity->m_RenderTexture;
+				pEntity->m_PreviewAttempted = true;
+			}
+			else if(!pEntity->m_EntityPreviewFallbackAttempted)
+			{
+				pEntity->m_EntityPreviewFallbackAttempted = true;
+				str_format(aPath, sizeof(aPath), "assets/entities/%s.png", pItem->m_aName);
+				Loaded = LoadPreviewTexture(pEntity, aPath, Graphics(), PrepareUpload);
+				if(Loaded)
+				{
+					for(auto &Image : pEntity->m_aImages)
+						Image.m_Texture = pEntity->m_RenderTexture;
+					pEntity->m_PreviewAttempted = true;
+				}
+			}
+			if(!Loaded)
+			{
+				++pEntity->m_EntityPreviewImageIndex;
+				if(pEntity->m_EntityPreviewImageIndex >= MAP_IMAGE_MOD_TYPE_COUNT)
+					pEntity->m_PreviewAttempted = true;
+			}
+		}
+		else
+		{
+			str_format(aPath, sizeof(aPath), "assets/entities/%s.png", pItem->m_aName);
+			Loaded = LoadPreviewTexture(pEntity, aPath, Graphics(), PrepareUpload);
+			if(Loaded)
+				for(auto &Image : pEntity->m_aImages)
+					Image.m_Texture = pEntity->m_RenderTexture;
+			pEntity->m_PreviewAttempted = true;
+		}
+	}
+	else if(Tab == ASSETS_TAB_CURSOR)
+		Loaded = LoadCursorPreview(static_cast<SCustomCursor *>(pItem), Graphics(), PrepareUpload);
+	else if(Tab == ASSETS_TAB_ARROW)
+		Loaded = LoadArrowPreview(static_cast<SCustomArrow *>(pItem), Graphics(), PrepareUpload);
+	else
+	{
+		const char *pAssetName = FavoriteAssetTabToString(Tab);
+		if(pAssetName[0] != '\0')
+			Loaded = LoadAsset(pItem, pAssetName, Graphics(), PrepareUpload);
+	}
+
+	if(Loaded)
+	{
+		pItem->m_PreviewCacheManaged = true;
+		if(pItem->m_PreviewCacheBytes <= std::numeric_limits<size_t>::max() - gs_AssetPreviewCacheBytes)
+			gs_AssetPreviewCacheBytes += pItem->m_PreviewCacheBytes;
+		else
+			gs_AssetPreviewCacheBytes = std::numeric_limits<size_t>::max();
+		pItem->m_PreviewLastUsedFrame = gs_AssetPreviewFrame;
+		if(Tab != ASSETS_TAB_ENTITIES)
+			pItem->m_PreviewAttempted = true;
+	}
+	else if(Tab != ASSETS_TAB_ENTITIES || pItem->m_PreviewAttempted)
+		pItem->m_PreviewAttempted = true;
+}
+
 static void ResetAssetOrganizerInteraction(CUi *pUi)
 {
 	gs_AssetOrganizerDrag.Reset();
@@ -1575,6 +1755,8 @@ static void ResetAssetOrganizerInteraction(CUi *pUi)
 
 void CMenus::RenderSettingsAssets(CUIRect MainView)
 {
+	++gs_AssetPreviewFrame;
+	gs_AssetPreviewLoadsThisFrame = 0;
 	// Popup context stores stable asset IDs (never pointers into the refreshed
 	// asset vectors). Clear the last target as soon as the popup has closed.
 	gs_AssetOrganizerPopupContext.SyncWithUi(Ui()->IsPopupOpen(&gs_AssetOrganizerPopupContext));
@@ -1764,7 +1946,6 @@ void CMenus::RenderSettingsAssets(CUIRect MainView)
 			SCustomGame DefaultItem;
 			str_copy(DefaultItem.m_aName, "default");
 			DefaultItem.m_Deletable = false;
-			LoadAsset(&DefaultItem, "game", Graphics());
 			m_vGameList.push_back(DefaultItem);
 
 			std::unordered_set<std::string> KnownGamePackIds = {"default"};
@@ -1822,7 +2003,8 @@ void CMenus::RenderSettingsAssets(CUIRect MainView)
 			SCustomCursor CursorItem;
 			str_copy(CursorItem.m_aName, "default");
 			CursorItem.m_Deletable = false;
-			LoadCursorPreview(&CursorItem, Graphics());
+			CursorItem.m_RenderTexture = g_pData->m_aImages[IMAGE_CURSOR].m_Id;
+			CursorItem.m_PreviewAttempted = true;
 			m_vCursorList.push_back(CursorItem);
 
 			Storage()->ListDirectory(IStorage::TYPE_ALL, "assets/cursor", CursorScan, &User);
@@ -2270,7 +2452,7 @@ void CMenus::RenderSettingsAssets(CUIRect MainView)
 		AssetOrganizer::SetCurrentPage(s_CurCustomTab, AssetOrganizer::PageCount(s_CurCustomTab, AssetOrganizer::CurrentFolder(s_CurCustomTab)) - 1);
 		gs_aInitCustomList[s_CurCustomTab] = true;
 	}
-	GameClient()->m_Tooltips.DoToolTip(&s_PageAddButton, &OrganizerPageAdd, TCLocalize("New page", "AMF Client"));
+	Ui()->DoToolTip(&s_PageAddButton, &OrganizerPageAdd, TCLocalize("New page", "AMF Client"));
 	const bool CanDeletePage = CanEditPages && PageCount > 1;
 	TextRender()->TextColor(CanDeletePage ? ColorRGBA(1.0f, 0.70f, 0.72f, 0.98f) : ColorRGBA(0.45f, 0.49f, 0.54f, 0.65f));
 	if(DoOrganizerIconButton(&s_PageDeleteButton, FontIcon::TRASH, &OrganizerPageDelete, CanDeletePage, false, 11.0f, vec2(0.0f, 0.0f), &OrganizerPageDeleteVisual) && CanDeletePage)
@@ -2279,7 +2461,7 @@ void CMenus::RenderSettingsAssets(CUIRect MainView)
 		gs_aInitCustomList[s_CurCustomTab] = true;
 	}
 	TextRender()->TextColor(TextRender()->DefaultTextColor());
-	GameClient()->m_Tooltips.DoToolTip(&s_PageDeleteButton, &OrganizerPageDelete, TCLocalize("Delete page", "AMF Client"));
+	Ui()->DoToolTip(&s_PageDeleteButton, &OrganizerPageDelete, TCLocalize("Delete page", "AMF Client"));
 	if(gs_aInitCustomList[s_CurCustomTab])
 	{
 		int ListSize = 0;
@@ -2410,15 +2592,18 @@ void CMenus::RenderSettingsAssets(CUIRect MainView)
 	{
 		if(i > 0 && i % ItemsPerRow == 0)
 			s_ListBox.DoSpacing(CardSpacing);
-		const SCustomItem *pItem = GetCustomItem(s_CurCustomTab, i);
+		SCustomItem *pItem = GetCustomItem(s_CurCustomTab, i);
 		if(pItem == nullptr)
 			continue;
 
-		const bool Favorite = IsFavoriteAsset(s_CurCustomTab, pItem->m_aName);
-		const bool CanDelete = pItem->m_Deletable;
 		const CListboxItem Item = s_ListBox.DoNextItem(&pItem->m_CardButtonId, OldSelected >= 0 && (size_t)OldSelected == i);
 		if(!Item.m_Visible)
 			continue;
+		// Enumerating the listbox still establishes its scroll geometry, but work
+		// that can touch asset state is kept to the visible cards only.
+		const bool Favorite = IsFavoriteAsset(s_CurCustomTab, pItem->m_aName);
+		const bool CanDelete = pItem->m_Deletable;
+		LoadCustomAssetPreview(pItem, s_CurCustomTab);
 		const CUIRect CardRect = Item.m_Rect;
 		CUIRect ItemRect = CardRect;
 		// This is the original asset-selector card inset. Card/grid dimensions and
@@ -2660,7 +2845,7 @@ void CMenus::RenderSettingsAssets(CUIRect MainView)
 		}
 		// Labels are intentionally compact; the card tooltip always exposes the
 		// complete pack name without changing grid geometry for long names.
-		GameClient()->m_Tooltips.DoToolTip(&pItem->m_CardButtonId, &CardRect, pItem->m_aName);
+		Ui()->DoToolTip(&pItem->m_CardButtonId, &CardRect, pItem->m_aName);
 
 		if(CanDelete)
 		{
@@ -2687,7 +2872,7 @@ void CMenus::RenderSettingsAssets(CUIRect MainView)
 				PopupConfirm(Localize("Delete asset"), aBuf, Localize("Yes"), Localize("No"), &CMenus::PopupConfirmDeleteAsset);
 			}
 			TextRender()->TextColor(TextRender()->DefaultTextColor());
-			GameClient()->m_Tooltips.DoToolTip(&pItem->m_DeleteButtonId, &DeleteButton, Localize("Delete this asset from your assets directory."));
+			Ui()->DoToolTip(&pItem->m_DeleteButtonId, &DeleteButton, Localize("Delete this asset from your assets directory."));
 		}
 
 		// Render STAR through the same plain icon-font path as the visible folder
@@ -2727,7 +2912,7 @@ void CMenus::RenderSettingsAssets(CUIRect MainView)
 			gs_aInitCustomList[s_CurCustomTab] = true;
 		}
 		TextRender()->TextColor(TextRender()->DefaultTextColor());
-		GameClient()->m_Tooltips.DoToolTip(&pItem->m_FavoriteButtonId, &FavoriteButton,
+		Ui()->DoToolTip(&pItem->m_FavoriteButtonId, &FavoriteButton,
 			Favorite ? Localize("Click to remove this item from your favorites.") : Localize("Click to add this item to your favorites."));
 	}
 	if(gs_AssetOrganizerDrag.m_Dragging && gs_AssetOrganizerDrag.m_Tab == s_CurCustomTab &&
@@ -2950,6 +3135,7 @@ void CMenus::RenderSettingsAssets(CUIRect MainView)
 			else if(s_CurCustomTab == ASSETS_TAB_AUDIO)
 			{
 				str_copy(g_Config.m_SndPack, pSelectedItem->m_aName);
+				GameClient()->m_Sounds.MarkSoundPackPreferenceExplicit();
 				GameClient()->m_Sounds.Clear();
 			}
 			AssetSelectionChanged = true;
@@ -2980,7 +3166,7 @@ void CMenus::RenderSettingsAssets(CUIRect MainView)
 		static CButtonContainer s_EntityPreviewToggleId;
 		if(DoOrganizerIconButton(&s_EntityPreviewToggleId, s_EntityGamePreview ? FontIcon::EYE : FontIcon::IMAGE, &ToggleRect, true, s_EntityGamePreview, 12.0f, vec2(0.0f, -0.5f)))
 			s_EntityGamePreview = !s_EntityGamePreview;
-		GameClient()->m_Tooltips.DoToolTip(&s_EntityPreviewToggleId, &ToggleRect, Localize("Toggle between game scene preview and raw texture"));
+		Ui()->DoToolTip(&s_EntityPreviewToggleId, &ToggleRect, Localize("Toggle between game scene preview and raw texture"));
 	}
 
 	// Right cluster: Assets directory | gap | Reload
@@ -3025,7 +3211,7 @@ void CMenus::RenderSettingsAssets(CUIRect MainView)
 		Storage()->CreateFolder(aBufFull, IStorage::TYPE_SAVE);
 		Client()->ViewFile(aBuf);
 	}
-	GameClient()->m_Tooltips.DoToolTip(&s_AssetsDirId, &DirectoryButton, Localize("Open the directory to add custom assets"));
+	Ui()->DoToolTip(&s_AssetsDirId, &DirectoryButton, Localize("Open the directory to add custom assets"));
 
 	static CButtonContainer s_AssetsReloadBtnId;
 	if(DoOrganizerIconButton(&s_AssetsReloadBtnId, FontIcon::ARROW_ROTATE_RIGHT, &ReloadButton) || Input()->KeyPress(KEY_F5) || (Input()->KeyPress(KEY_R) && Input()->ModifierIsPressed()))
@@ -3187,6 +3373,7 @@ void CMenus::ConchainSndPack(IConsole::IResult *pResult, void *pUserData, IConso
 	pfnCallback(pResult, pCallbackUserData);
 	if(pResult->NumArguments() == 1)
 	{
+		pThis->GameClient()->m_Sounds.MarkSoundPackPreferenceExplicit();
 		if(str_comp(aOldSndPack, g_Config.m_SndPack) != 0)
 			pThis->GameClient()->m_Sounds.Clear();
 	}

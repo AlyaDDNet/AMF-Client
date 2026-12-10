@@ -1,4 +1,6 @@
 #include "translate.h"
+
+#include "amf_translate_policy.h"
 #include <base/dbg.h>
 #include <base/log.h>
 
@@ -105,6 +107,7 @@ protected:
 		pRequest->LogProgress(HTTPLOG::FAILURE);
 		pRequest->FailOnErrorStatus(false);
 		pRequest->Timeout(CTimeout{20000, 0, 500, 10});
+		pRequest->AllowHttp(true);
 
 		m_pHttpRequest = std::move(pRequest);
 		Http.Run(m_pHttpRequest);
@@ -262,7 +265,9 @@ public:
 		}
 		Json.EndObject();
 		const char *pJson = Json.GetOutputString().c_str();
-		StartHttpRequest(Http, HttpPostJson(g_Config.m_TcTranslateEndpoint[0] == '\0' ? "localhost:5000/translate" : g_Config.m_TcTranslateEndpoint, pJson));
+		const std::string Endpoint = AmfTranslatePolicy::ResolveEndpoint(
+			g_Config.m_TcTranslateEndpoint, "localhost:5000/translate", true);
+		StartHttpRequest(Http, HttpPostJson(Endpoint.c_str(), pJson));
 	}
 };
 
@@ -337,8 +342,9 @@ public:
 
 		UrlEncode(pText, aBody + strlen(aBody), sizeof(aBody) - strlen(aBody));
 
-		const char *pEndpoint = g_Config.m_TcTranslateEndpoint[0] != '\0' ? g_Config.m_TcTranslateEndpoint : "https://translate.googleapis.com/translate_a/single";
-		CreateHttpRequestPost(Http, pEndpoint, aBody);
+		const std::string Endpoint = AmfTranslatePolicy::ResolveEndpoint(
+			g_Config.m_TcTranslateEndpoint, "https://translate.googleapis.com/translate_a/single", false);
+		CreateHttpRequestPost(Http, Endpoint.c_str(), aBody);
 	}
 };
 

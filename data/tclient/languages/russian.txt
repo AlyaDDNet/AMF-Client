@@ -60,10 +60,10 @@ Show skin names in nameplate
 == Показывать название скина около имени
 
 Freeze stars
-== Звёзды при заморозки
+== Звёзды при заморозке
 
 Color frozen tee skins
-== Цветные замороженые скины
+== Цветные замороженные скины
 
 Render all custom colored feet as white feet skin
 == Все ноги в белые ноги выбранного скина
@@ -222,7 +222,7 @@ Render tiny tees instead of circles
 == Показывать маленьких тии вместо кругов
 
 Use warlist groups for indicator
-== Использовать группы из Списка воинов для индикатора
+== Использовать группы из Списка войн для индикатора
 
 Indicator size
 == Размер индикатора
@@ -327,7 +327,7 @@ Use right mouse to swap with selected
 == Используй ПКМ чтобы заменить выделенный
 
 Use middle mouse select without copy
-== Используй колесико мыши чтобы выбрать без копированния
+== Используй колесико мыши чтобы выбрать без копирования
 
 Reset position of mouse when opening bindwheel
 == Сбрасывать позицию мыши при открытии
@@ -981,8 +981,8 @@ About the project
 == О проекте
 
 [AMF Client Info]
-AMF Client 2.0 - Nova Edition is a custom client based on Best Client and DDNet 20.1. This foundation is extended with AMF Client features, interface and capabilities. AMF Client is owned by alya?. Artificial intelligence, including OpenAI Codex, is used to develop the client and write code.
-== AMF Client 2.0 - Nova Edition - пользовательский клиент, созданный на базе Best Client и DDNet 20.1. На этой основе AMF Client добавляет собственные функции, интерфейс и возможности. AMF Client принадлежит alya?. При разработке клиента и написании кода используется искусственный интеллект OpenAI Codex.
+AMF Client 2.1 — Nova Edition is a custom client based on Best Client and DDNet 20.1. This foundation is extended with AMF Client features, interface and capabilities. AMF Client is owned by alya?. Artificial intelligence, including OpenAI Codex, is used to develop the client and write code.
+== AMF Client 2.1 — Nova Edition - пользовательский клиент, созданный на базе Best Client и DDNet 20.1. На этой основе AMF Client добавляет собственные функции, интерфейс и возможности. AMF Client принадлежит alya?. При разработке клиента и написании кода используется искусственный интеллект OpenAI Codex.
 
 [AMF Client Info]
 Foundation: Best Client · Game base: DDNet 20.1 · Edition: Nova Edition
@@ -1090,6 +1090,12 @@ Smoothing
 Latency compensation
 == Компенсация задержки
 
+Input Debounce
+== Инпут дебаунс
+
+Keeps short input taps that would otherwise fall between simulation ticks.
+== Сохраняет короткие нажатия, которые иначе могли бы не попасть в игровой тик.
+
 Interpolation
 == Интерполяция
 
@@ -1142,6 +1148,22 @@ Right of nickname
 [AMF Client]
 Hide for yourself
 == Скрыть для себя
+
+[AMF Client]
+Hide above other players
+== Скрыть над другими
+
+[AMF Client]
+Cat Style
+== Стиль котика
+
+[AMF Client Cat Style]
+Classic
+== Обычный
+
+[AMF Client Cat Style]
+Lunar
+== Лунный
 
 [AMF Client]
 Preview
@@ -1248,6 +1270,14 @@ Enables smooth HUD/interface animations.
 [AMF Client]
 Adds smooth transitions to HUD elements, chat, notifications and menus.
 == Добавляет плавные переходы для элементов HUD, чата, уведомлений и меню.
+
+[AMF Client]
+Smart AFK
+== Умный AFK
+
+[AMF Client]
+Uses the standard DDNet AFK threshold of 300 seconds; some servers may differ.
+== Использует стандартный порог AFK DDNet в 300 секунд; на некоторых серверах он может отличаться.
 
 [AMF Client]
 Shows the AMF Client icon next to supported player names.
@@ -1557,20 +1587,12 @@ Smoothly shows text blocks without delaying typed characters.
 == Плавно показывает текстовые блоки, не задерживая набор символов.
 
 [AMF Client]
-Adds a lightweight background dim behind animated containers.
-== Добавляет лёгкое затемнение фона анимируемых контейнеров.
-
-[AMF Client]
 Adds a small container offset when an element appears or disappears.
 == Добавляет небольшой сдвиг контейнера при появлении и исчезновении.
 
 [AMF Client]
 Sets the base speed of interface animations.
 == Задаёт базовую скорость анимаций интерфейса.
-
-[AMF Client]
-Sets the strength of the animated container background dim.
-== Определяет силу затемнения фона анимируемого контейнера.
 
 [AMF Client]
 Sets how far animated containers move.
@@ -1595,14 +1617,6 @@ Smoothly shows new chat messages.
 [AMF Client]
 Sets a new message animation duration; zero uses the base duration.
 == Задаёт длительность появления нового сообщения; ноль использует общую длительность.
-
-[AMF Client]
-Backdrop dimming
-== Затемнение фона
-
-[AMF Client]
-Backdrop darkness
-== Сила затемнения
 
 [AMF Client]
 Smooth text caret
@@ -1643,10 +1657,6 @@ Adds smooth animations to the HUD, chat, menus, notifications and other interfac
 [AMF Client]
 Smoothly shows and hides the chat without delaying text input.
 == Плавно показывает и скрывает чат без задержки ввода текста.
-
-[AMF Client]
-Adds a lightweight dim behind animated containers.
-== Добавляет лёгкое затемнение за анимируемыми контейнерами.
 
 [AMF Client]
 Adds a small container movement when it appears or disappears.
@@ -2434,6 +2444,10 @@ Gradient Strength
 == Сила градиента
 
 [AMF Client]
+Gradient Animation Speed (0 = off)
+== Скорость анимации градиента (0 = выкл.)
+
+[AMF Client]
 Left
 == Слева
 
@@ -2538,8 +2552,8 @@ Reverting in %d seconds
 == Возврат через %d сек.
 
 [AMF Client]
-This feature is blocked on this server
-== Эта функция заблокирована на этом сервере
+Unavailable while camera zoom is disabled
+== Недоступно, когда масштабирование камеры отключено
 
 [AMF Client]
 Mouse Indicator
@@ -3438,6 +3452,10 @@ Style the hook
 == Стилизовать крюк
 
 [AMF Client]
+Style the tip
+== Стилизовать кончик
+
+[AMF Client]
 Suckers
 == Присоски
 
@@ -3482,8 +3500,52 @@ Wall arcs
 == Дуги молнии по стене
 
 [AMF Client]
+Display max FPS
+== Показывать максимальный FPS
+
+[AMF Client]
+Element speed (-1 = global)
+== Скорость элемента (-1 = общая)
+
+[AMF Client]
 Weather
 == Погода
+
+[AMF Client]
+Snow size
+== Размер снежинок
+
+[AMF Client]
+Snow speed
+== Скорость снега
+
+[AMF Client]
+Rain size
+== Размер дождя
+
+[AMF Client]
+Rain speed
+== Скорость дождя
+
+[AMF Client]
+Rain tilt
+== Наклон дождя
+
+[AMF Client]
+Firefly size
+== Размер светлячков
+
+[AMF Client]
+Firefly speed
+== Скорость светлячков
+
+[AMF Client]
+Dust size
+== Размер пыли
+
+[AMF Client]
+Dust speed
+== Скорость пыли
 
 [AMF Client]
 Weather type
@@ -3560,3 +3622,103 @@ Enable Nuke effects
 [AMF Client]
 Nuke size
 == Размер ядерного взрыва
+
+[AMF Client]
+Cursor as without stretch
+== Курсор без растяжения
+
+[AMF Client]
+Website
+== Сайт
+
+[AMF Client]
+Official AMF Client website.
+== Официальный сайт AMF Client.
+
+[AMF Client]
+Show real hitbox
+== Показывать реальный хитбокс
+
+[AMF Client]
+Real hitbox dot color
+== Цвет точки хитбокса
+
+[AMF Client]
+Shows a small dot at the center of your real tee hitbox. This is visual only.
+== Показывает точку в центре реального хитбокса тии. Только визуальный эффект.
+
+[AMF Client]
+0.00-0.59 - Low
+== 0.00-0.59 - Низкий
+
+[AMF Client]
+0.60-1.00 - Medium
+== 0.60-1.00 - Средний
+
+[AMF Client]
+1.01-1.39 - Good
+== 1.01-1.39 - Хороший
+
+[AMF Client]
+1.40-1.60 - Excellent
+== 1.40-1.60 - Отличный
+
+[AMF Client]
+1.61-1.99 - Outstanding
+== 1.61-1.99 - Превосходный
+
+[AMF Client]
+2.00+ - Strong impact
+== 2.00+ - Сильное воздействие
+
+[AMF Client]
+0-40% - Poor
+== 0-40% - Плохая
+
+[AMF Client]
+41-59% - Good
+== 41-59% - Хорошая
+
+[AMF Client]
+60-75% - Excellent
+== 60-75% - Отличная
+
+[AMF Client]
+76-100% - Outstanding
+== 76-100% - Выдающаяся
+
+[AMF Client]
+< 0.00% - Terrible
+== < 0.00% - Ужасное
+
+[AMF Client]
+0.00-3.99% - Normal
+== 0.00-3.99% - Нормальное
+
+[AMF Client]
+4.00-5.99% - Good
+== 4.00-5.99% - Хорошее
+
+[AMF Client]
+6.00-10.00% - Excellent
+== 6.00-10.00% - Отличное
+
+[AMF Client]
+> 10.00% - Outstanding
+== > 10.00% - Выдающееся
+
+[AMF Client]
+Conveniences
+== Удобства
+
+[AMF Client]
+Interface
+== Интерфейс
+
+[AMF Client]
+UI scale
+== Масштаб UI
+
+[AMF Client]
+Thunderstorm
+== Гроза

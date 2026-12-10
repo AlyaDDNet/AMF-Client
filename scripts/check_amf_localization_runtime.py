@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Resolve AMF priority labels from the build-tree catalogs used at runtime."""
 
+import os
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+BUILD_ROOT = Path(os.environ.get("AMF_BUILD_ROOT", ROOT / "build"))
 MENU = (ROOT / "src/game/client/components/tclient/menus_tclient.cpp").read_text(encoding="utf-8")
 CMAKE = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
 VISUAL = (ROOT / "src/game/client/components/tclient/amf_features/best_features_visual_ui.cpp").read_text(encoding="utf-8")
@@ -73,22 +75,73 @@ EXPECTED = {
 	},
 }
 
+EXPECTED_FEATURE_TRANSLATIONS = {
+	"russian": {
+		"Show real hitbox": "Показывать реальный хитбокс",
+		"Real hitbox dot color": "Цвет точки хитбокса",
+		"Shows a small dot at the center of your real tee hitbox. This is visual only.": "Показывает точку в центре реального хитбокса тии. Только визуальный эффект.",
+		"Smart AFK": "Умный AFK",
+		"Uses the standard DDNet AFK threshold of 300 seconds; some servers may differ.": "Использует стандартный порог AFK DDNet в 300 секунд; на некоторых серверах он может отличаться.",
+		"0.00-0.59 - Low": "0.00-0.59 - Низкий",
+		"0.60-1.00 - Medium": "0.60-1.00 - Средний",
+		"1.01-1.39 - Good": "1.01-1.39 - Хороший",
+		"1.40-1.60 - Excellent": "1.40-1.60 - Отличный",
+		"1.61-1.99 - Outstanding": "1.61-1.99 - Превосходный",
+		"2.00+ - Strong impact": "2.00+ - Сильное воздействие",
+		"0-40% - Poor": "0-40% - Плохая",
+		"41-59% - Good": "41-59% - Хорошая",
+		"60-75% - Excellent": "60-75% - Отличная",
+		"76-100% - Outstanding": "76-100% - Выдающаяся",
+		"< 0.00% - Terrible": "< 0.00% - Ужасное",
+		"0.00-3.99% - Normal": "0.00-3.99% - Нормальное",
+		"4.00-5.99% - Good": "4.00-5.99% - Хорошее",
+		"6.00-10.00% - Excellent": "6.00-10.00% - Отличное",
+		"> 10.00% - Outstanding": "> 10.00% - Выдающееся",
+	},
+	"ukrainian": {
+		"Show real hitbox": "Показувати реальний хітбокс",
+		"Real hitbox dot color": "Колір точки хітбокса",
+		"Shows a small dot at the center of your real tee hitbox. This is visual only.": "Показує точку в центрі реального хітбокса тії. Лише візуальний ефект.",
+		"Smart AFK": "Розумний AFK",
+		"Uses the standard DDNet AFK threshold of 300 seconds; some servers may differ.": "Використовує стандартний поріг AFK DDNet у 300 секунд; на деяких серверах він може відрізнятися.",
+		"0.00-0.59 - Low": "0.00-0.59 - Низький",
+		"0.60-1.00 - Medium": "0.60-1.00 - Середній",
+		"1.01-1.39 - Good": "1.01-1.39 - Хороший",
+		"1.40-1.60 - Excellent": "1.40-1.60 - Відмінний",
+		"1.61-1.99 - Outstanding": "1.61-1.99 - Чудовий",
+		"2.00+ - Strong impact": "2.00+ - Сильний вплив",
+		"0-40% - Poor": "0-40% - Погана",
+		"41-59% - Good": "41-59% - Хороша",
+		"60-75% - Excellent": "60-75% - Відмінна",
+		"76-100% - Outstanding": "76-100% - Видатна",
+		"< 0.00% - Terrible": "< 0.00% - Жахливий",
+		"0.00-3.99% - Normal": "0.00-3.99% - Нормальний",
+		"4.00-5.99% - Good": "4.00-5.99% - Хороший",
+		"6.00-10.00% - Excellent": "6.00-10.00% - Відмінний",
+		"> 10.00% - Outstanding": "> 10.00% - Видатний",
+	},
+}
+
 for language, expected in EXPECTED.items():
 	entries = parse_runtime_catalog(ROOT / "data/languages" / f"{language}.txt")
 	assert runtime_lookup(entries, KEY, "AMF Client") == expected["priority"], f"source catalog lookup failed for {language}"
 	assert runtime_lookup(entries, "Low Priority Discord", "AMF Client") == expected["discord"], f"source Discord lookup failed for {language}"
 	assert runtime_lookup(entries, "Custom Hooks", "AMF Client") == expected["hooks"], f"source Custom Hooks lookup failed for {language}"
 	assert runtime_lookup(entries, "Custom Effects", "AMF Client") == expected["effects"], f"source Custom Effects lookup failed for {language}"
+	for key, translation in EXPECTED_FEATURE_TRANSLATIONS[language].items():
+		assert runtime_lookup(entries, key, "AMF Client") == translation, f"source feature translation failed for {language}: {key}"
 
 for configuration in ("Debug", "Release"):
 	for language, expected in EXPECTED.items():
-		path = ROOT / f"build/{configuration}/data/languages" / f"{language}.txt"
+		path = BUILD_ROOT / configuration / "data/languages" / f"{language}.txt"
 		assert path.is_file(), f"missing actual {configuration} runtime catalog: {path}"
 		entries = parse_runtime_catalog(path)
 		assert runtime_lookup(entries, KEY, "AMF Client") == expected["priority"], f"{configuration} runtime lookup failed for {language}"
 		assert runtime_lookup(entries, "Low Priority Discord", "AMF Client") == expected["discord"], f"Discord lookup failed for {configuration}/{language}"
 		assert runtime_lookup(entries, "Custom Hooks", "AMF Client") == expected["hooks"], f"Custom Hooks lookup failed for {configuration}/{language}"
 		assert runtime_lookup(entries, "Custom Effects", "AMF Client") == expected["effects"], f"Custom Effects lookup failed for {configuration}/{language}"
+		for key, translation in EXPECTED_FEATURE_TRANSLATIONS[language].items():
+			assert runtime_lookup(entries, key, "AMF Client") == translation, f"{configuration} feature translation failed for {language}: {key}"
 		assert not any(OLD_KEY in original for original, _ in entries), f"old priority label remains in {configuration}/{language} catalog"
 		assert not any(original == "Hook Effects" for original, _ in entries), f"ambiguous card title remains in {configuration}/{language} catalog"
 

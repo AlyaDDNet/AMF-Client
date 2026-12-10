@@ -137,10 +137,10 @@ void CMenusStart::RenderStartMenu(CUIRect MainView)
 		return Scaled;
 	};
 	static float s_aStartMenuButtonScale[StartMenuButtonCount] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
-	// The AMF hover scale is part of Smooth HUD. When it is disabled, the
-	// scale is driven back to 1.0 immediately while DoButton_Menu keeps the
-	// normal static interaction rect and hover highlighting.
-	const bool AnimateStartMenuHover = g_Config.m_AmfSmoothHud != 0;
+	// Smooth HUD is the master toggle and Start Menu Animations controls this
+	// menu-specific hover scale. When either is disabled, retain static button
+	// geometry and normal hover highlighting.
+	const bool AnimateStartMenuHover = g_Config.m_AmfSmoothHud != 0 && g_Config.m_AmfAnimStartMenu != 0;
 	int HoveredStartButton = -1;
 	if(AnimateStartMenuHover)
 	{

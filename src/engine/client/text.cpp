@@ -902,6 +902,7 @@ struct STextContainer
 	}
 
 	SStringInfo m_StringInfo;
+	std::vector<int> m_vCharacterQuadByteIndices;
 
 	// keep these values to calculate offsets
 	float m_AlignedStartX;
@@ -935,6 +936,7 @@ struct STextContainer
 	{
 		m_StringInfo.m_QuadBufferObjectIndex = m_StringInfo.m_QuadBufferContainerIndex = m_StringInfo.m_SelectionQuadContainerIndex = -1;
 		m_StringInfo.m_vCharacterQuads.clear();
+		m_vCharacterQuadByteIndices.clear();
 
 		m_AlignedStartX = m_AlignedStartY = m_X = m_Y = 0.0f;
 		m_Flags = m_LineCount = m_CharCount = m_GlyphCount = 0;
@@ -1074,25 +1076,25 @@ class CTextRender : public IEngineTextRender
 
 	bool LoadFontCollection(const char *pFontName, const FT_Byte *pFontData, FT_Long FontDataSize)
 	{
-		FT_Face FtFace;
-		FT_Error CollectionLoadError = FT_New_Memory_Face(m_FTLibrary, pFontData, FontDataSize, -1, &FtFace);
+		FT_Face FtFaceCollection;
+		FT_Error CollectionLoadError = FT_New_Memory_Face(m_FTLibrary, pFontData, FontDataSize, -1, &FtFaceCollection);
 		if(CollectionLoadError)
 		{
 			log_error("textrender", "Failed to load font file '%s': %s", pFontName, FT_Error_String(CollectionLoadError));
 			return false;
 		}
 
-		const FT_Long NumFaces = FtFace->num_faces;
-		FT_Done_Face(FtFace);
+		const FT_Long NumFaces = FtFaceCollection->num_faces;
+		FT_Done_Face(FtFaceCollection);
 
 		bool LoadedAny = false;
 		for(FT_Long FaceIndex = 0; FaceIndex < NumFaces; ++FaceIndex)
 		{
+			FT_Face FtFace;
 			FT_Error FaceLoadError = FT_New_Memory_Face(m_FTLibrary, pFontData, FontDataSize, FaceIndex, &FtFace);
 			if(FaceLoadError)
 			{
 				log_error("textrender", "Failed to load font face %ld from font file '%s': %s", FaceIndex, pFontName, FT_Error_String(FaceLoadError));
-				FT_Done_Face(FtFace);
 				continue;
 			}
 
@@ -1480,6 +1482,8 @@ public:
 			*TextSizeProps.m_pAlignedFontSize = Cursor.m_AlignedFontSize;
 		if(TextSizeProps.m_pMaxCharacterHeightInLine != nullptr)
 			*TextSizeProps.m_pMaxCharacterHeightInLine = Cursor.m_MaxCharacterHeight;
+		if(TextSizeProps.m_pMinCharacterBearingYInLine != nullptr)
+			*TextSizeProps.m_pMinCharacterBearingYInLine = Cursor.m_MinCharacterBearingY;
 		if(TextSizeProps.m_pLineCount != nullptr)
 			*TextSizeProps.m_pLineCount = Cursor.m_LineCount;
 		return Cursor.m_LongestLineWidth;
@@ -1681,27 +1685,36 @@ public:
 		int SelectionStartChar = -1;
 		int SelectionEndChar = -1;
 
-		const auto &&CheckInsideChar = [&](bool CheckOuter, vec2 CursorPos, float LastCharX, float LastCharWidth, float CharX, float CharWidth, float CharY) -> bool {
-			return (LastCharX - LastCharWidth / 2 <= CursorPos.x &&
-				       CharX + CharWidth / 2 > CursorPos.x &&
-				       CursorPos.y >= CharY - pCursor->m_AlignedFontSize &&
-				       CursorPos.y < CharY + pCursor->m_AlignedLineSpacing) ||
+		const auto &&CheckChar = [&](vec2 CursorPos, float CharX, float CharWidth, float CharY) -> bool {
+			float AlignedCharTop = CharY - pCursor->m_AlignedFontSize;
+			float AlignedCharBottom = CharY + pCursor->m_AlignedLineSpacing;
+			if((RenderFlags & TEXT_RENDER_FLAG_NO_PIXEL_ALIGNMENT) == 0)
+			{
+				AlignedCharTop = round_to_int(AlignedCharTop * FakeToScreen.y) / FakeToScreen.y;
+				AlignedCharBottom = round_to_int(AlignedCharBottom * FakeToScreen.y) / FakeToScreen.y;
+			}
+			return (CharX + CharWidth / 2.0f > CursorPos.x &&
+				       CursorPos.y >= AlignedCharTop &&
+				       CursorPos.y < AlignedCharBottom) ||
+			       (CursorPos.x >= pCursor->m_X &&
+				       CursorPos.y < AlignedCharTop);
+		};
+		const auto &&CheckInsideChar = [&](bool CheckOuter, vec2 CursorPos, float CharX, float CharWidth, float CharY) -> bool {
+			return CheckChar(CursorPos, CharX, CharWidth, CharY) ||
 			       (CheckOuter &&
 				       CursorPos.y <= CharY - pCursor->m_AlignedFontSize);
 		};
-		const auto &&CheckSelectionStart = [&](bool CheckOuter, vec2 CursorPos, int &SelectionChar, bool &SelectionUsedCase, float LastCharX, float LastCharWidth, float CharX, float CharWidth, float CharY) {
+		const auto &&CheckSelectionStart = [&](bool CheckOuter, vec2 CursorPos, int &SelectionChar, bool &SelectionUsedCase, float CharX, float CharWidth, float CharY) {
 			if(!SelectionStarted && !SelectionUsedCase &&
-				CheckInsideChar(CheckOuter, CursorPos, LastCharX, LastCharWidth, CharX, CharWidth, CharY))
+				CheckInsideChar(CheckOuter, CursorPos, CharX, CharWidth, CharY))
 			{
 				SelectionChar = pCursor->m_GlyphCount;
-				SelectionStarted = !SelectionStarted;
+				SelectionStarted = true;
 				SelectionUsedCase = true;
 			}
 		};
 		const auto &&CheckOutsideChar = [&](bool CheckOuter, vec2 CursorPos, float CharX, float CharWidth, float CharY) -> bool {
-			return (CharX + CharWidth / 2 > CursorPos.x &&
-				       CursorPos.y >= CharY - pCursor->m_AlignedFontSize &&
-				       CursorPos.y < CharY + pCursor->m_AlignedLineSpacing) ||
+			return CheckChar(CursorPos, CharX, CharWidth, CharY) ||
 			       (CheckOuter &&
 				       CursorPos.y >= CharY + pCursor->m_AlignedLineSpacing);
 		};
@@ -1710,7 +1723,7 @@ public:
 				CheckOutsideChar(CheckOuter, CursorPos, CharX, CharWidth, CharY))
 			{
 				SelectionChar = pCursor->m_GlyphCount;
-				SelectionStarted = !SelectionStarted;
+				SelectionStarted = false;
 				SelectionUsedCase = true;
 			}
 		};
@@ -1821,6 +1834,9 @@ public:
 					{
 						if(StartNewLine())
 						{
+							// Count the newline as a decoded character, so that m_GlyphCount stays
+							// in sync with the decoded character offsets used for text selection
+							pCursor->m_GlyphCount++;
 							pLastGlyph = nullptr;
 							continue;
 						}
@@ -1947,6 +1963,7 @@ public:
 					if(Color.a != 0.f && IsRendered)
 					{
 						TextContainer.m_StringInfo.m_vCharacterQuads.emplace_back();
+						TextContainer.m_vCharacterQuadByteIndices.push_back(PrevCharCount);
 						STextCharQuad &TextCharQuad = TextContainer.m_StringInfo.m_vCharacterQuads.back();
 
 						TextCharQuad.m_aVertices[0].m_X = CharX;
@@ -1992,7 +2009,7 @@ public:
 
 					if(pCursor->m_CursorMode == TEXT_CURSOR_CURSOR_MODE_CALCULATE)
 					{
-						if(pCursor->m_CursorCharacter == -1 && CheckInsideChar(pCursor->m_GlyphCount == 0, pCursor->m_ReleaseMouse, pCursor->m_GlyphCount == 0 ? std::numeric_limits<float>::lowest() : LastCharX, LastCharWidth, CharX, CharWidth, TmpY))
+						if(pCursor->m_CursorCharacter == -1 && CheckInsideChar(pCursor->m_GlyphCount == 0, pCursor->m_ReleaseMouse, CharX, CharWidth, TmpY))
 						{
 							pCursor->m_CursorCharacter = pCursor->m_GlyphCount;
 						}
@@ -2000,15 +2017,9 @@ public:
 
 					if(pCursor->m_CalculateSelectionMode == TEXT_CURSOR_SELECTION_MODE_CALCULATE)
 					{
-						if(pCursor->m_GlyphCount == 0)
-						{
-							CheckSelectionStart(true, pCursor->m_PressMouse, SelectionStartChar, SelectionUsedPress, std::numeric_limits<float>::lowest(), 0, CharX, CharWidth, TmpY);
-							CheckSelectionStart(true, pCursor->m_ReleaseMouse, SelectionEndChar, SelectionUsedRelease, std::numeric_limits<float>::lowest(), 0, CharX, CharWidth, TmpY);
-						}
-
 						// if selection didn't start and the mouse pos is at least on 50% of the right side of the character start
-						CheckSelectionStart(false, pCursor->m_PressMouse, SelectionStartChar, SelectionUsedPress, LastCharX, LastCharWidth, CharX, CharWidth, TmpY);
-						CheckSelectionStart(false, pCursor->m_ReleaseMouse, SelectionEndChar, SelectionUsedRelease, LastCharX, LastCharWidth, CharX, CharWidth, TmpY);
+						CheckSelectionStart(pCursor->m_GlyphCount == 0, pCursor->m_PressMouse, SelectionStartChar, SelectionUsedPress, CharX, CharWidth, TmpY);
+						CheckSelectionStart(pCursor->m_GlyphCount == 0, pCursor->m_ReleaseMouse, SelectionEndChar, SelectionUsedRelease, CharX, CharWidth, TmpY);
 						CheckSelectionEnd(false, pCursor->m_ReleaseMouse, SelectionEndChar, SelectionUsedRelease, CharX, CharWidth, TmpY);
 						CheckSelectionEnd(false, pCursor->m_PressMouse, SelectionStartChar, SelectionUsedPress, CharX, CharWidth, TmpY);
 					}
@@ -2040,6 +2051,7 @@ public:
 					}
 
 					pCursor->m_MaxCharacterHeight = std::max(pCursor->m_MaxCharacterHeight, CharHeight + BearingY);
+					pCursor->m_MinCharacterBearingY = std::min(pCursor->m_MinCharacterBearingY, BearingY);
 
 					if(NextCharacter == 0 && (RenderFlags & TEXT_RENDER_FLAG_NO_LAST_CHARACTER_ADVANCE) != 0 && Character != ' ')
 						DrawX += BearingX + CharKerning + CharWidth;
@@ -2207,9 +2219,57 @@ public:
 	{
 		STextContainer &TextContainer = GetTextContainer(TextContainerIndex);
 		TextContainer.m_StringInfo.m_vCharacterQuads.clear();
+		TextContainer.m_vCharacterQuadByteIndices.clear();
 		TextContainer.m_aDebugText[0] = '\0';
 		// the text buffer gets then recreated by the appended quads
 		AppendTextContainer(TextContainerIndex, pCursor, pText, Length);
+	}
+
+	void UpdateTextContainerColorSplits(STextContainerIndex TextContainerIndex, const std::vector<STextColorSplit> &vColorSplits) override
+	{
+		if(!TextContainerIndex.Valid() || vColorSplits.empty())
+			return;
+		STextContainer &TextContainer = GetTextContainer(TextContainerIndex);
+		auto &vQuads = TextContainer.m_StringInfo.m_vCharacterQuads;
+		const auto &vByteIndices = TextContainer.m_vCharacterQuadByteIndices;
+		if(vQuads.size() != vByteIndices.size())
+			return;
+
+		const auto ToByte = [](float Value) { return static_cast<unsigned char>(std::clamp(Value, 0.0f, 1.0f) * 255.0f); };
+		size_t RunStart = vQuads.size();
+		size_t RunEnd = 0;
+		const auto UploadRun = [&] {
+			if(RunStart >= vQuads.size() || !Graphics()->IsTextBufferingEnabled() || TextContainer.m_StringInfo.m_QuadBufferObjectIndex < 0)
+				return;
+			const size_t NumQuads = RunEnd - RunStart + 1;
+			Graphics()->UpdateBufferObject(TextContainer.m_StringInfo.m_QuadBufferObjectIndex,
+				NumQuads * sizeof(STextCharQuad), vQuads.data() + RunStart, RunStart * sizeof(STextCharQuad));
+		};
+		for(const STextColorSplit &Split : vColorSplits)
+		{
+			const auto BeginIt = std::lower_bound(vByteIndices.begin(), vByteIndices.end(), Split.m_CharIndex);
+			const auto EndIt = Split.m_Length < 0 ? vByteIndices.end() :
+				std::lower_bound(BeginIt, vByteIndices.end(), Split.m_CharIndex + Split.m_Length);
+			const size_t Begin = std::distance(vByteIndices.begin(), BeginIt);
+			const size_t End = std::distance(vByteIndices.begin(), EndIt);
+			if(Begin == End)
+				continue;
+			if(RunStart < vQuads.size() && Begin > RunEnd + 1)
+			{
+				UploadRun();
+				RunStart = vQuads.size();
+			}
+			if(RunStart == vQuads.size())
+				RunStart = Begin;
+			RunEnd = End - 1;
+			const STextCharQuadVertexColor Color = {ToByte(Split.m_Color.r), ToByte(Split.m_Color.g), ToByte(Split.m_Color.b), ToByte(Split.m_Color.a)};
+			for(size_t QuadIndex = Begin; QuadIndex < End; ++QuadIndex)
+			{
+				for(STextCharQuadVertex &Vertex : vQuads[QuadIndex].m_aVertices)
+					Vertex.m_Color = Color;
+			}
+		}
+		UploadRun();
 	}
 
 	void DeleteTextContainer(STextContainerIndex &TextContainerIndex) override

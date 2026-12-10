@@ -102,6 +102,21 @@ namespace AmfImpact
 		return Current.m_FreezeEnd > 0 && pPrevious->m_FreezeEnd > 0 && Current.m_FreezeEnd > pPrevious->m_FreezeEnd;
 	}
 
+	static bool HasStableFrozenPhysicalPosition(const SImpactGameplayFrame &Current, const SImpactGameplayFrame *pPrevious)
+	{
+		// A stale/repeated character object or one unchanged sample does not prove
+		// the Tee is trapped: a speedup can still be carrying it through several
+		// freeze tiles. Require two fresh physical observations of the same frozen
+		// position and velocity before treating the state as stationary.
+		return pPrevious != nullptr && Current.m_Frozen && pPrevious->m_Frozen &&
+			!Current.m_AuthoritativePhysicalStateStale && !pPrevious->m_AuthoritativePhysicalStateStale &&
+			Current.m_CurrentCharacterKnown && pPrevious->m_CurrentCharacterKnown &&
+			Current.m_PositionKnown && pPrevious->m_PositionKnown &&
+			Current.m_VelocityKnown && pPrevious->m_VelocityKnown &&
+			Current.m_X == pPrevious->m_X && Current.m_Y == pPrevious->m_Y &&
+			Current.m_VelX == pPrevious->m_VelX && Current.m_VelY == pPrevious->m_VelY;
+	}
+
 	// This is deliberately a predicate, not a latched decision state. It answers
 	// only whether the current authoritative target frame contains a positive,
 	// autonomous recovery fact. Missing evidence is not converted into a Fall at
@@ -120,23 +135,64 @@ namespace AmfImpact
 
 	static bool HasCurrentHelplessPhysicalEvidence(const SImpactGameplayFrame &Frame)
 	{
-		// A frozen snapshot is not enough. A current authoritative unsafe collision
-		// position is positive physical problem evidence; a transient support bit is
-		// not required and must not turn an unsafe frozen target into self-recovery.
-		// Missing geometry remains non-decisive. An explicit authoritative
-		// autonomous=false result is valid for deep-freeze too; deep-freeze itself is
-		// not that result.
+		// Preserve the generic rule: an evaluated native UNRESOLVED result and
+		// deep-freeze alone remain neutral. A narrowly corroborated ordinary freeze
+		// tile is handled separately below; it must not change ambiguous episodes.
 		if(Frame.m_AutonomousRecoveryKnown && !Frame.m_AutonomousRecoveryPossible)
 			return true;
-		// The native shadow evaluator is deliberately positive-only. Once it has
-		// actually evaluated this frozen frame and returned UNRESOLVED, the generic
-		// unsafe-collision fallback must not reinterpret that airborne snapshot as
-		// harmful merely because no safe boundary has been observed yet.
 		if(Frame.m_AutonomousRecoveryEvaluated)
 			return false;
 		if(Frame.m_DeepFrozen)
 			return false;
 		return Frame.m_SafeCollisionPositionKnown && !Frame.m_SafeCollisionPosition;
+	}
+
+	static bool HasExplicitAutonomousHarmfulEvidence(const SImpactGameplayFrame &Frame)
+	{
+		return (Frame.m_AutonomousRecoveryKnown && !Frame.m_AutonomousRecoveryPossible) ||
+			(Frame.m_HarmfulOutcomeCandidateKnown && Frame.m_HarmfulOutcomeCandidate) ||
+			(Frame.m_TeleportDestinationKnown && Frame.m_TeleportDestinationHarmful) ||
+			(Frame.m_TeleportOutputSetKnown && Frame.m_TeleportOutputSetAllHarmful);
+	}
+
+	static bool HasStableSafePlatformSaveBaseline(const SImpactGameplayFrame &Frame,
+		const SImpactGameplayFrame *pPrevious)
+	{
+		// Collision contact alone can be a transient edge/landing observation. A
+		// Save veto requires the existing two-frame stable-platform proof plus
+		// explicit ordinary-freeze, independent-support, and no-outgoing-hook facts.
+		// Explicit native/physical danger always takes precedence.
+		if(pPrevious == nullptr || !HasImmediateSafePlatformBaseline(Frame) ||
+			!HasStableSafePlatform(Frame, pPrevious) ||
+			!pPrevious->m_OrdinaryFreezeTileKnown || pPrevious->m_OrdinaryFreezeTile ||
+			!Frame.m_DynamicSupportKnown || Frame.m_DynamicSupport ||
+			!pPrevious->m_DynamicSupportKnown || pPrevious->m_DynamicSupport ||
+			!Frame.m_HookKnown || (Frame.m_HookState == HOOK_GRABBED && Frame.m_HookedPlayer >= 0) ||
+			!pPrevious->m_HookKnown ||
+			(pPrevious->m_HookKnown && pPrevious->m_HookState == HOOK_GRABBED && pPrevious->m_HookedPlayer >= 0) ||
+			HasExplicitAutonomousHarmfulEvidence(Frame) || HasExplicitAutonomousHarmfulEvidence(*pPrevious))
+			return false;
+		return true;
+	}
+
+	static bool HasContinuousSafePlatformSaveEvidence(const SImpactGameplayFrame &Frame,
+		const SImpactGameplayFrame *pPrevious)
+	{
+		// A safe pre-action platform sample is not a lifetime verdict for the freeze
+		// episode. Keep its Save-only veto only while every later authoritative
+		// observation still proves ordinary, independent safe support. Unknown or
+		// dangerous trajectory evidence restores the original Save path.
+		const auto HasOrdinarySafeSupport = [](const SImpactGameplayFrame &Sample) {
+			return HasSafePlatformContact(Sample) && Sample.m_OrdinaryFreezeTileKnown && !Sample.m_OrdinaryFreezeTile &&
+				Sample.m_DynamicSupportKnown && !Sample.m_DynamicSupport &&
+				!HasExplicitAutonomousHarmfulEvidence(Sample);
+		};
+		if(pPrevious == nullptr || !HasOrdinarySafeSupport(Frame) || !HasOrdinarySafeSupport(*pPrevious))
+			return false;
+		if(Frame.m_Frozen)
+			return HasStableSafePlatform(Frame, pPrevious);
+		return pPrevious->m_Frozen && !pPrevious->m_DeepFrozen && pPrevious->m_FreezeStart >= 0 &&
+			pPrevious->m_FreezeEnd > pPrevious->m_ServerTick;
 	}
 
 	// The first target-specific action is compared with the physical state that
@@ -1771,6 +1827,7 @@ namespace AmfImpact
 			const bool CurrentPositiveAutonomousSafe = CurrentAutonomousSafe &&
 				HasPositiveAutonomousSelfSafeFact(Target);
 			const bool FreezeRefreshObserved = HasFreezeRefreshBetweenFrames(Target, pFreezePrevious);
+			const bool StableFrozenPosition = HasStableFrozenPhysicalPosition(Target, pPrevious);
 			const bool HasCurrentTargetSpecificAction = std::any_of(vFrames.begin(), vFrames.end(),
 				[&Target, ClientId, this](const SImpactGameplayFrame &Actor) {
 					if(!IsValidPhase2Target(Actor, m_TeamId) || Actor.m_Participant == Target.m_Participant)
@@ -1788,6 +1845,8 @@ namespace AmfImpact
 				Observed.m_AutonomousSelfRecoveryEpisodeId = 0;
 				Observed.m_AutonomousSelfRecoverySourceTick = -1;
 				Observed.m_AutonomousSelfRecoveryNativeProof = false;
+				Observed.m_SaveSelfSafeNativeProofEpisodeId = 0;
+				Observed.m_SaveSelfSafeNativeProofTick = -1;
 				Observed.m_NativeAutonomousResultObserved = false;
 				Observed.m_NativeAutonomousResultSelfSafe = false;
 				Observed.m_NativeAutonomousResultTick = -1;
@@ -1862,6 +1921,18 @@ namespace AmfImpact
 					Observed.m_ProblemStartTick,
 					EnteredProblem ? "problem entry; no Fall on the entry frame" : "active problem episode created");
 			}
+			const bool PositiveNoHelperHarmfulOutcome =
+				(Target.m_AutonomousRecoveryKnown && !Target.m_AutonomousRecoveryPossible) ||
+				(Target.m_HarmfulOutcomeCandidateKnown && Target.m_HarmfulOutcomeCandidate);
+			if(Observed.m_SaveSelfSafeNativeProofEpisodeId == pEpisode->m_EpisodeId &&
+				Observed.m_vFrozenInteractions.empty() && !HasCurrentTargetSpecificAction && PositiveNoHelperHarmfulOutcome)
+			{
+				// A later explicit harmful no-helper result contradicts the earlier
+				// trajectory proof. Unknown/unevaluated frames and missing support do
+				// not enter this path as positive evidence.
+				Observed.m_SaveSelfSafeNativeProofEpisodeId = 0;
+				Observed.m_SaveSelfSafeNativeProofTick = -1;
+			}
 
 			if(IsFallConfirmed(*pEpisode))
 				continue;
@@ -1909,6 +1980,14 @@ namespace AmfImpact
 				Observed.m_AutonomousSelfRecoveryNativeProof =
 					(!HasCurrentTargetSpecificAction && HasPositiveAutonomousSelfSafeFact(Target)) ||
 					(PreActionSelfSafe && pPrevious != nullptr && HasPositiveAutonomousSelfSafeFact(*pPrevious));
+				if(Observed.m_AutonomousSelfRecoveryNativeProof &&
+					Observed.m_AutonomousSelfRecoverySourceTick >= Observed.m_ProblemStartTick &&
+					(Observed.m_SaveSelfSafeNativeProofEpisodeId != pEpisode->m_EpisodeId ||
+						Observed.m_SaveSelfSafeNativeProofTick < 0))
+				{
+					Observed.m_SaveSelfSafeNativeProofEpisodeId = pEpisode->m_EpisodeId;
+					Observed.m_SaveSelfSafeNativeProofTick = Observed.m_AutonomousSelfRecoverySourceTick;
+				}
 				if(pOutput != nullptr)
 				{
 					SImpactPhase2Debug Debug;
@@ -1943,10 +2022,12 @@ namespace AmfImpact
 				pEpisode->m_State = EImpactEpisodeState::NONE;
 				pEpisode->m_PhysicalOutcome = EImpactPhysicalOutcome::UNKNOWN;
 				pEpisode->m_DebugReason = "autonomous-safe state ended; problem episode remains active";
-				// The episode result above is state-specific, not a permanent veto.
-				// Clear the episode-scoped proof at the same boundary as RECOVERED_SELF;
-				// otherwise its stale latch would continue suppressing an independent
-				// harmful Fall after the target became non-self-safe again.
+				// The shared episode result above is state-specific, not a permanent
+				// Fall/Clutch veto. Clear it at the same boundary as RECOVERED_SELF so it
+				// cannot suppress a later harmful Fall. The separate Save-only native
+				// proof is intentionally retained here: an unsupported/unknown frame is
+				// not a contradictory no-helper result, and Save attribution still bounds
+				// that proof by episode identity and its ordering before physical help.
 				if(Observed.m_AutonomousSelfRecoveryEpisodeId == pEpisode->m_EpisodeId)
 				{
 					Observed.m_AutonomousSelfRecoveryProven = false;
@@ -2075,16 +2156,16 @@ namespace AmfImpact
 			// record. The entry frame itself never reaches this branch.
 			const bool SubsequentProblemFrame = !EnteredProblem && pFreezePrevious != nullptr &&
 				pFreezePrevious->m_Frozen && Target.m_Frozen;
-			// FreezeStart/FreezeEnd are authoritative lifecycle facts. Once they
-			// advance within the same frozen episode, an old/stale position sample or
-			// an unresolved shadow result must not erase the existing active-freeze
-			// proof. A positive autonomous proof remains the only veto.
+			// Match the 2.0.1 Fall rule for every trajectory without proven Speedup
+			// influence. The only alternate rule is the Speedup-specific stationary
+			// proof below; ordinary freezes do not wait for it.
 			const bool FreezeLifecycleOutlivedPhysicalFrame =
 				(pPrevious == nullptr && pFreezePrevious != nullptr) || Target.m_AuthoritativePhysicalStateStale;
 			const bool RefreshProvesActiveFreezeSource =
 				!NewProblemEpisode && FreezeRefreshObserved && Target.m_Frozen &&
-				((Target.m_SupportKnown && Target.m_Supported && Target.m_SafeCollisionPositionKnown &&
-					Target.m_SafeCollisionPosition) || FreezeLifecycleOutlivedPhysicalFrame);
+				(Target.m_SpeedupTrajectoryPending ? StableFrozenPosition :
+					((Target.m_SupportKnown && Target.m_Supported && Target.m_SafeCollisionPositionKnown &&
+						Target.m_SafeCollisionPosition) || FreezeLifecycleOutlivedPhysicalFrame));
 			const bool TargetSpecificInteractionObserved = HasCurrentTargetSpecificAction || !Observed.m_vFrozenInteractions.empty();
 			const bool PreHelperAutonomousHarmfulProof = Observed.m_AutonomousHarmfulEvidenceProven ||
 				(Observed.m_vFrozenInteractions.empty() && pPrevious != nullptr &&
@@ -2106,7 +2187,8 @@ namespace AmfImpact
 				TargetSpecificInteractionObserved &&
 				(Observed.m_NativeAutonomousResultObserved || Observed.m_ExternalInteractionOutcomeUnavailable) &&
 				!PreHelperAutonomousHarmfulProof && !CurrentPositiveHarmfulEvidence;
-			const bool CurrentHelplessEvidence = HasCurrentHelplessPhysicalEvidence(Target);
+			const bool CurrentHelplessEvidence = HasCurrentHelplessPhysicalEvidence(Target) &&
+				(!Target.m_SpeedupTrajectoryPending || TargetSpecificInteractionObserved || StableFrozenPosition);
 			const bool PostInteractionFreezeRefreshEvidence = TargetSpecificInteractionObserved &&
 				FreezeRefreshObserved && CurrentHelplessEvidence;
 			const bool CurrentProblemHasFallEvidence = RefreshProvesActiveFreezeSource || PostInteractionFreezeRefreshEvidence ||
@@ -2196,6 +2278,11 @@ namespace AmfImpact
 			const SImpactGameplayFrame *pPrevious = SameIdentity && Observed.m_Frame.m_CurrentCharacterKnown ?
 				&Observed.m_Frame : nullptr;
 			const SImpactGameplayFrame *pBeforePrevious = Observed.m_HasPreviousFrame ? &Observed.m_PreviousFrame : nullptr;
+			if(!HasContinuousSafePlatformSaveEvidence(Target, pPrevious))
+			{
+				for(SCausalInteraction &Interaction : Observed.m_vFrozenInteractions)
+					Interaction.m_PreActionSaveSelfSafe = false;
+			}
 			bool InteractionChanged = false;
 
 			// Preserve the final physical delta before closing a released span, but
@@ -2252,6 +2339,9 @@ namespace AmfImpact
 					(Observed.m_NativeAutonomousResultObserved && Observed.m_NativeAutonomousResultSelfSafe) ||
 					(pPrevious != nullptr && HasPositiveAutonomousSelfSafeFact(*pPrevious));
 				const bool PreActionAutonomousSafe = FirstTargetAction && PreActionNativeSelfSafe;
+			const bool PreActionSaveSelfSafe = FirstTargetAction &&
+				(PreActionNativeSelfSafe || (pPrevious != nullptr && pBeforePrevious != nullptr &&
+					HasStableSafePlatformSaveBaseline(*pPrevious, pBeforePrevious)));
 				if(FirstTargetAction && PreActionAutonomousSafe && !Observed.m_AutonomousSelfRecoveryProven)
 				{
 					for(const SImpactPendingEpisode &Episode : m_vPendingEpisodes)
@@ -2263,6 +2353,13 @@ namespace AmfImpact
 							Observed.m_AutonomousSelfRecoveryProven = true;
 							Observed.m_AutonomousSelfRecoveryEpisodeId = Episode.m_EpisodeId;
 							Observed.m_AutonomousSelfRecoverySourceTick = pPrevious != nullptr ? pPrevious->m_ServerTick : Target.m_ServerTick;
+							if(PreActionNativeSelfSafe && Observed.m_AutonomousSelfRecoverySourceTick >= Observed.m_ProblemStartTick &&
+								(Observed.m_SaveSelfSafeNativeProofEpisodeId != Episode.m_EpisodeId ||
+									Observed.m_SaveSelfSafeNativeProofTick < 0))
+							{
+								Observed.m_SaveSelfSafeNativeProofEpisodeId = Episode.m_EpisodeId;
+								Observed.m_SaveSelfSafeNativeProofTick = Observed.m_AutonomousSelfRecoverySourceTick;
+							}
 							if(pOutput != nullptr)
 							{
 								SImpactPhase2Debug Debug;
@@ -2307,6 +2404,7 @@ namespace AmfImpact
 						Target.m_PreActionAutonomousSelfSafeTick < Target.m_ServerTick)
 						pInteraction->m_PreActionAutonomousSelfSafeTick = Target.m_PreActionAutonomousSelfSafeTick;
 					pInteraction->m_PreActionAutonomousSafe = PreActionAutonomousSafe;
+					pInteraction->m_PreActionSaveSelfSafe = PreActionSaveSelfSafe;
 					pInteraction->m_PreActionNativeEvaluated = Observed.m_NativeAutonomousResultObserved;
 					pInteraction->m_PreActionNativeSelfSafe = PreActionNativeSelfSafe;
 					pInteraction->m_PreActionPlatformPreexisted = pPrevious != nullptr && HasSafePlatformContact(*pPrevious);
@@ -2351,19 +2449,33 @@ namespace AmfImpact
 					}
 					InteractionChanged = true;
 				}
-				ObserveInteractionPhysicalEvidence(*pInteraction, Target, true);
+				const bool EarlierCausalSafeTransitionExists = std::any_of(
+					Observed.m_vFrozenInteractions.begin(), Observed.m_vFrozenInteractions.end(),
+					[pInteraction, &Observed, &Target](const SCausalInteraction &Other) {
+						return &Other != pInteraction && Other.m_CausalSafeTransitionObserved &&
+							Other.m_SafeTransitionTick >= Observed.m_ProblemStartTick &&
+							Other.m_SafeTransitionTick <= Target.m_ServerTick;
+					});
 				const bool WasCausallyLinked = pInteraction->m_CausalSafeTransitionObserved;
+				const bool AllowCausalSafeTransition = !EarlierCausalSafeTransitionExists;
+				ObserveInteractionPhysicalEvidence(*pInteraction, Target, true, -1,
+					AllowCausalSafeTransition);
 				if(pInteraction->m_PhysicalChangeObserved && !pInteraction->m_PreActionAutonomousSafe &&
 					HasSafeRecoveryFact(Target))
 				{
+					// Keep the recorded safe physical outcome, but do not let this
+					// action claim causal ownership when another interaction already
+					// produced the episode's safe transition. Keep the shared causal
+					// contribution bit unchanged for the independent Fall resolver;
+					// only the Save-owner transition bit uses this gate.
 					pInteraction->m_CausalContributionObserved = true;
-					if(!pInteraction->m_CausalSafeTransitionObserved)
+					if(AllowCausalSafeTransition && !pInteraction->m_CausalSafeTransitionObserved)
 					{
 						pInteraction->m_CausalSafeTransitionObserved = true;
 						pInteraction->m_SafeTransitionTick = Target.m_ServerTick;
 					}
 					pInteraction->m_PostActionOutcome = EImpactPhysicalOutcome::SAFE;
-					InteractionChanged |= !WasCausallyLinked;
+					InteractionChanged |= AllowCausalSafeTransition && !WasCausallyLinked;
 				}
 			}
 
@@ -2477,7 +2589,14 @@ namespace AmfImpact
 			if(Observed.m_ProblemStartTick < 0)
 				continue;
 			const bool SameIdentity = Observed.m_Valid && SameParticipant(Observed.m_Frame, Target);
+			const SImpactGameplayFrame *pPrevious = SameIdentity && Observed.m_Frame.m_CurrentCharacterKnown ?
+				&Observed.m_Frame : nullptr;
 			const bool PreviousFrozen = SameIdentity && Observed.m_Frame.m_FreezeKnown && Observed.m_Frame.m_Frozen;
+			if(!HasContinuousSafePlatformSaveEvidence(Target, pPrevious))
+			{
+				for(SCausalInteraction &Interaction : Observed.m_vFrozenInteractions)
+					Interaction.m_PreActionSaveSelfSafe = false;
+			}
 			// The first authoritative unfrozen frame after the current problem is the
 			// only restoration boundary. Once it has been consumed, later unfrozen
 			// frames are confirmation history and must not create another interaction
@@ -2493,14 +2612,28 @@ namespace AmfImpact
 			for(SCausalInteraction &Interaction : Observed.m_vFrozenInteractions)
 			{
 				if(Interaction.m_TrackPostActionOutcome || Interaction.m_ActionActive)
-					ObserveInteractionPhysicalEvidence(Interaction, Target, true);
+				{
+					const bool EarlierCausalSafeTransitionExists = std::any_of(
+						Observed.m_vFrozenInteractions.begin(), Observed.m_vFrozenInteractions.end(),
+						[&Interaction, &Observed, &Target](const SCausalInteraction &Other) {
+							return &Other != &Interaction && Other.m_CausalSafeTransitionObserved &&
+								Other.m_SafeTransitionTick >= Observed.m_ProblemStartTick &&
+								Other.m_SafeTransitionTick <= Target.m_ServerTick;
+						});
+					ObserveInteractionPhysicalEvidence(Interaction, Target, true, -1,
+						!EarlierCausalSafeTransitionExists);
+				}
 				if(Interaction.m_PhysicalChangeObserved && !Interaction.m_PreActionAutonomousSafe)
 				{
+					// This physical-contribution flag is also consumed by the existing
+					// Fall resolver, so preserve its previous behavior. Only Save's
+					// decisive safe-transition marker is kept exclusive to the first
+					// interaction that proves the safe outcome.
 					Interaction.m_CausalContributionObserved = true;
 					const bool HasOtherPriorCausalTransition = std::any_of(
 						Observed.m_vFrozenInteractions.begin(), Observed.m_vFrozenInteractions.end(), [&Interaction, &Target](const SCausalInteraction &Other) {
 							return &Other != &Interaction && Other.m_CausalSafeTransitionObserved &&
-								Other.m_SafeTransitionTick >= 0 && Other.m_SafeTransitionTick < Target.m_ServerTick;
+								Other.m_SafeTransitionTick >= 0 && Other.m_SafeTransitionTick <= Target.m_ServerTick;
 						});
 					if(!Interaction.m_CausalSafeTransitionObserved && !HasOtherPriorCausalTransition)
 					{
@@ -2533,6 +2666,10 @@ namespace AmfImpact
 					(Observed.m_NativeAutonomousResultObserved && Observed.m_NativeAutonomousResultSelfSafe) ||
 					(Observed.m_HasLastKnownFreeze && HasPositiveAutonomousSelfSafeFact(Observed.m_LastKnownFreezeFrame));
 				const bool PreActionAutonomousSafe = NewInteraction && PreActionNativeSelfSafe;
+				const bool PreActionSaveSelfSafe = NewInteraction &&
+					(PreActionNativeSelfSafe || (Observed.m_HasLastKnownFreeze && Observed.m_HasPreviousFrame &&
+						HasStableSafePlatformSaveBaseline(Observed.m_LastKnownFreezeFrame, &Observed.m_PreviousFrame) &&
+						HasContinuousSafePlatformSaveEvidence(Target, &Observed.m_LastKnownFreezeFrame)));
 				AddInteraction(Observed.m_vFrozenInteractions, Actor.m_Participant, Target.m_Participant,
 					HammerEvidence, HookEvidence,
 					HookEvidence && Actor.m_MeaningfulHookSupportKnown && Actor.m_MeaningfulHookSupport,
@@ -2544,6 +2681,7 @@ namespace AmfImpact
 					Target.m_PreActionAutonomousSelfSafeTick < Target.m_ServerTick)
 					pInteraction->m_PreActionAutonomousSelfSafeTick = Target.m_PreActionAutonomousSelfSafeTick;
 				pInteraction->m_PreActionAutonomousSafe = PreActionAutonomousSafe;
+				pInteraction->m_PreActionSaveSelfSafe = PreActionSaveSelfSafe;
 				pInteraction->m_PreActionNativeEvaluated = Observed.m_NativeAutonomousResultObserved;
 				pInteraction->m_PreActionNativeSelfSafe = PreActionNativeSelfSafe;
 				pInteraction->m_PreActionPlatformPreexisted = Observed.m_HasLastKnownFreeze &&
@@ -2572,7 +2710,15 @@ namespace AmfImpact
 				// first observed on this same restoration snapshot, compare that frame
 				// with the immediately preceding frozen target state so the causal
 				// physical change is not lost to the ordering of the batch.
-				ObserveInteractionPhysicalEvidence(*pInteraction, Target, true);
+				const bool EarlierCausalSafeTransitionExists = std::any_of(
+					Observed.m_vFrozenInteractions.begin(), Observed.m_vFrozenInteractions.end(),
+					[pInteraction, &Observed, &Target](const SCausalInteraction &Other) {
+						return &Other != pInteraction && Other.m_CausalSafeTransitionObserved &&
+							Other.m_SafeTransitionTick >= Observed.m_ProblemStartTick &&
+							Other.m_SafeTransitionTick <= Target.m_ServerTick;
+					});
+				ObserveInteractionPhysicalEvidence(*pInteraction, Target, true, -1,
+					!EarlierCausalSafeTransitionExists);
 			}
 
 			// This is a positive restoration observation, not a self-safe Fall result.
@@ -2650,6 +2796,11 @@ namespace AmfImpact
 			Observed.m_AutonomousSelfRecoveryEpisodeId == pCurrentProblemEpisode->m_EpisodeId &&
 			EvidenceBelongsToCurrentProblem(Observed.m_AutonomousSelfRecoverySourceTick))
 			SelfSafeEvidenceTick = Observed.m_AutonomousSelfRecoverySourceTick;
+		if(SameProblemIdentity &&
+			Observed.m_SaveSelfSafeNativeProofEpisodeId == pCurrentProblemEpisode->m_EpisodeId &&
+			EvidenceBelongsToCurrentProblem(Observed.m_SaveSelfSafeNativeProofTick) &&
+			(SelfSafeEvidenceTick < 0 || Observed.m_SaveSelfSafeNativeProofTick < SelfSafeEvidenceTick))
+			SelfSafeEvidenceTick = Observed.m_SaveSelfSafeNativeProofTick;
 		if(SameProblemIdentity && Observed.m_NativeAutonomousResultObserved &&
 			Observed.m_NativeAutonomousResultSelfSafe &&
 			EvidenceBelongsToCurrentProblem(Observed.m_NativeAutonomousResultTick) &&
@@ -2816,7 +2967,7 @@ namespace AmfImpact
 		}
 	}
 
-	void CImpactPhase2::TrackFrames(int64_t ServerTick, const std::vector<SImpactGameplayFrame> &vFrames)
+	void CImpactPhase2::TrackFrames(int64_t ServerTick, int TeamId, int TickSpeed, const std::vector<SImpactGameplayFrame> &vFrames, SImpactPhase2Output *pOutput)
 	{
 		std::array<bool, MAX_CLIENTS> aSeen{};
 		for(const SImpactGameplayFrame &Frame : vFrames)
@@ -2889,6 +3040,8 @@ namespace AmfImpact
 					Observed.m_AutonomousSelfRecoveryEpisodeId = 0;
 					Observed.m_AutonomousSelfRecoverySourceTick = -1;
 					Observed.m_AutonomousSelfRecoveryNativeProof = false;
+					Observed.m_SaveSelfSafeNativeProofEpisodeId = 0;
+					Observed.m_SaveSelfSafeNativeProofTick = -1;
 					Observed.m_NativeAutonomousResultObserved = false;
 					Observed.m_NativeAutonomousResultSelfSafe = false;
 					Observed.m_NativeAutonomousResultTick = -1;
@@ -2900,13 +3053,52 @@ namespace AmfImpact
 					Observed.m_vFrozenInteractions.clear();
 				m_aFinishSignals[ClientId] = false;
 			}
+			const bool SameIdentityLifecycleChanged = SameIdentity &&
+				(Observed.m_Frame.m_TeamId != Frame.m_TeamId ||
+					(Observed.m_Frame.m_AliveKnown && Frame.m_AliveKnown && Observed.m_Frame.m_Alive != Frame.m_Alive));
+			if(SameIdentityLifecycleChanged || (Frame.m_FreezeKnown && !Frame.m_Frozen))
+			{
+				// A known team/life transition or authoritative unfreeze ends the
+				// applicability of a prior no-helper trajectory proof. This record is
+				// Save-only; the ordinary shared proof follows its existing lifecycle.
+				Observed.m_SaveSelfSafeNativeProofEpisodeId = 0;
+				Observed.m_SaveSelfSafeNativeProofTick = -1;
+			}
 			// A SpecChar is emitted by DDNet only while the participant's actual
 			// CCharacter is paused outside the world. Pause(true) resets/releases
-			// hooks; Pause(false) resumes with zero velocity. This ends old actor
-			// trajectory attribution without ending the frozen problem/Fall episode.
-			// A generic missing Character snapshot deliberately does not do this.
+			// hooks; Pause(false) resumes with zero velocity. Discard incomplete
+			// interactions and close their live spans, but retain an interaction
+			// whose causal movement already reached a safe frozen boundary. Preserve
+			// that attribution as a pending Save candidate before discarding live
+			// hook state. It remains unconfirmed until /unspec, a real authoritative
+			// unfreeze, and the full survival window. The pause itself never creates a
+			// Save. A generic missing Character snapshot remains UNKNOWN.
 			if(SameIdentity && Frame.m_PhysicallyPausedCharacter)
-				Observed.m_vFrozenInteractions.clear();
+			{
+				if(Observed.m_HasLastKnownFreeze && Observed.m_LastKnownFreezeFrame.m_Frozen &&
+					SameParticipant(Observed.m_LastKnownFreezeFrame, Frame) &&
+					Observed.m_LastKnownFreezeFrame.m_TeamId == TeamId && Observed.m_ProblemStartTick >= 0)
+				{
+					const char *pRejectReason = nullptr;
+					MaterializeRecovery(Observed.m_vFrozenInteractions, 0, Frame.m_Participant, TeamId,
+						Observed.m_ProblemStartTick, Frame.m_ServerTick, TickSpeed, vFrames,
+						Observed.m_LastKnownFreezeFrame, false, Observed.m_SaveSelfSafeNativeProofTick,
+						pOutput, &pRejectReason, true);
+				}
+				auto &vInteractions = Observed.m_vFrozenInteractions;
+				vInteractions.erase(std::remove_if(vInteractions.begin(), vInteractions.end(), [](const SCausalInteraction &Interaction) {
+					return !Interaction.m_CausalSafeTransitionObserved || !Interaction.m_PhysicalChangeWhileFrozen;
+				}), vInteractions.end());
+				for(SCausalInteraction &Interaction : vInteractions)
+				{
+					Interaction.m_ActionActive = false;
+					Interaction.m_TrackPostActionOutcome = false;
+					Interaction.m_ActionStartTick = -1;
+					Interaction.m_ActionStartPositionKnown = false;
+					Interaction.m_ActionStartVelocityKnown = false;
+					Interaction.m_vHookSpans.clear();
+				}
+			}
 			// Current positive autonomous evidence is evaluated from the accepted
 			// frame. The only historical value retained here is the episode-scoped
 			// proof recorded before a first teammate action; it is cleared at identity
@@ -2959,7 +3151,8 @@ namespace AmfImpact
 	bool CImpactPhase2::MaterializeRecovery(const std::vector<SCausalInteraction> &vInteractions, uint64_t RelatedFallEpisodeId,
 		const SParticipantId &Target, int TeamId, int64_t ProblemStartTick, int64_t ServerTick, int TickSpeed,
 		const std::vector<SImpactGameplayFrame> &vContextFrames, const SImpactGameplayFrame &TargetFrame,
-		bool RestorationObserved, int64_t SelfSafeEvidenceTick, SImpactPhase2Output *pOutput, const char **ppRejectReason)
+		bool RestorationObserved, int64_t SelfSafeEvidenceTick, SImpactPhase2Output *pOutput, const char **ppRejectReason,
+		bool AllowFrozenCandidate)
 	{
 		auto SetRejectReason = [ppRejectReason](const char *pReason) {
 			if(ppRejectReason != nullptr && *ppRejectReason == nullptr)
@@ -2970,10 +3163,11 @@ namespace AmfImpact
 			SetRejectReason("invalid recovery context");
 			return false;
 		}
-		if(!RestorationObserved || TargetFrame.m_Frozen)
+		if((!RestorationObserved && !AllowFrozenCandidate) || (TargetFrame.m_Frozen && !AllowFrozenCandidate))
 		{
-			// Interaction history is collected while the target is frozen. It is not
-			// a recovery record until an authoritative unfrozen boundary is observed.
+			// Ordinary recovery requires an authoritative unfrozen boundary. The
+			// narrowly scoped frozen-candidate path is used only after a SpecChar
+			// pause and still cannot confirm or count a Save.
 			SetRejectReason("recovery requires an observed unfrozen restoration");
 			return false;
 		}
@@ -2992,6 +3186,15 @@ namespace AmfImpact
 				!Interaction.m_TargetSpecificEvidence || Interaction.m_PreActionAutonomousSafe ||
 				Interaction.m_FirstTick < ProblemStartTick || Interaction.m_FirstTick > ServerTick)
 				continue;
+			if(AllowFrozenCandidate && (!TargetFrame.m_Frozen || !Interaction.m_CausalSafeTransitionObserved ||
+				!Interaction.m_PhysicalChangeWhileFrozen || Interaction.m_SafeTransitionTick < ProblemStartTick ||
+				Interaction.m_SafeTransitionTick > ServerTick))
+				continue;
+			if(Interaction.m_PreActionSaveSelfSafe)
+			{
+				SetRejectReason("pre-action stable ordinary safe-platform baseline could naturally recover without this action");
+				continue;
+			}
 			// A positive native no-interaction proof can be later than an earlier
 			// rescuer's causal movement. Apply it per actor: it excludes only the
 			// interaction whose first physical delta happens after the proof, rather
@@ -3015,7 +3218,8 @@ namespace AmfImpact
 			// Raw Save uses the current authoritative recovery fact directly. The
 			// legacy transition bit is compatibility/debug metadata only and must not
 			// remain a hidden permission gate for an ordinary rescue.
-			const bool SafeBoundaryObserved = RestorationObserved || HasObservedRecoveryFact(TargetFrame);
+			const bool SafeBoundaryObserved = RestorationObserved ||
+				(AllowFrozenCandidate && Interaction.m_CausalSafeTransitionObserved) || HasObservedRecoveryFact(TargetFrame);
 			if(!SafeBoundaryObserved)
 				continue;
 			// A target-specific action must be linked to the observed recovery. A
@@ -3056,7 +3260,7 @@ namespace AmfImpact
 		// authoritative target movement attributable to that actor is the one that
 		// reaches the recovery boundary.
 		std::vector<SCandidate> vDecisiveCandidates = vCandidates;
-		if(RestorationObserved)
+		if(RestorationObserved || AllowFrozenCandidate)
 		{
 			// A positive actor-specific safe transition observed before the final
 			// restoration is stronger than the shared displacement visible on the
@@ -3180,8 +3384,12 @@ namespace AmfImpact
 			Recovery.m_DecisivePhysicalEvidence = true;
 			Recovery.m_RelatedFallEpisodeId = AssociatedFallEpisodeId;
 			Recovery.m_BeforeContext = "target was in the current problem before teammate action";
-			Recovery.m_AfterContext = "target-specific action created a safe recovery";
-			Recovery.m_DebugReason = "recovery record created; awaiting stable 0.7 second survival";
+			Recovery.m_AfterContext = AllowFrozenCandidate ?
+				"target-specific action reached a safe frozen boundary; awaiting authoritative unfreeze" :
+				"target-specific action created a safe recovery";
+			Recovery.m_DebugReason = AllowFrozenCandidate ?
+				"frozen Save candidate retained across SpecChar; awaiting authoritative unfreeze and stable survival" :
+				"recovery record created; awaiting stable 0.7 second survival";
 			for(const SCausalInteraction &Interaction : vInteractions)
 			{
 				if(Interaction.m_Target != Target || !Interaction.m_TargetSpecificEvidence)
@@ -3669,6 +3877,8 @@ namespace AmfImpact
 			Observed.m_AutonomousSelfRecoveryEpisodeId = 0;
 			Observed.m_AutonomousSelfRecoverySourceTick = -1;
 			Observed.m_AutonomousSelfRecoveryNativeProof = false;
+			Observed.m_SaveSelfSafeNativeProofEpisodeId = 0;
+			Observed.m_SaveSelfSafeNativeProofTick = -1;
 			Observed.m_NativeAutonomousResultObserved = false;
 			Observed.m_NativeAutonomousResultSelfSafe = false;
 			Observed.m_NativeAutonomousResultTick = -1;
@@ -5068,7 +5278,7 @@ namespace AmfImpact
 			TrackJumpResetEpisodes(vSortedFrames, &Output);
 			DetectSimpleRestorations(TickSpeed, vSortedFrames, &Output);
 		}
-		TrackFrames(ServerTick, vSortedFrames);
+		TrackFrames(ServerTick, TeamId, TickSpeed, vSortedFrames, &Output);
 		ResolvePending(ServerTick, TeamId, &Output, vSortedFrames);
 		ProcessMessages(ServerTick, TickSpeed, TeamId, &Output, vSortedFrames, vMessages, ResetBoundary);
 		MaybeFinish(ServerTick, TeamId, &Output, vSortedFrames);

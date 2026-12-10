@@ -44,6 +44,10 @@ class CSounds : public CComponent
 	int64_t m_QueueWaitTime;
 	std::shared_ptr<CSoundLoading> m_pSoundJob;
 	bool m_WaitForSoundJob;
+	bool m_SoundPackConfigLoaded = false;
+	bool m_SoundPackPreferenceResolved = false;
+	char m_aLoadedSoundPack[64] = "";
+	char m_aLastBestClientPack[64] = "";
 
 	void UpdateChannels();
 	int GetSampleId(int SetId);
@@ -66,12 +70,14 @@ public:
 
 	int Sizeof() const override { return sizeof(*this); }
 	void OnInit() override;
+	void OnUpdate() override;
 	void OnReset() override;
 	void OnStateChange(int NewState, int OldState) override;
 	void OnRender() override;
 
 	void ClearQueue();
 	void Clear();
+	void MarkSoundPackPreferenceExplicit();
 	void Enqueue(int Channel, int SetId);
 	void Play(int Channel, int SetId, float Volume);
 	void PlayAt(int Channel, int SetId, float Volume, vec2 Position);

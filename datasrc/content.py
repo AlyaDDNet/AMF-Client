@@ -246,6 +246,7 @@ container.sounds.Add(SoundSet("ctf_capture", ["audio/sfx_ctf_cap_pl.wv"]))
 
 container.sounds.Add(SoundSet("menu", ["audio/music_menu.wv"]))
 container.sounds.Add(SoundSet("amf_run_reset", ["audio/amf_run_reset.wv"]))
+container.sounds.Add(SoundSet("amf_thunder", ["audio/amf_thunder.wv"]))
 
 image_null = Image("null", "")
 image_particles = Image("particles", "particles.png")

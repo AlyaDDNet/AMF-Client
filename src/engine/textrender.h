@@ -129,6 +129,7 @@ public:
 	float m_X = 0.0f;
 	float m_Y = 0.0f;
 	float m_MaxCharacterHeight = 0.0f;
+	float m_MinCharacterBearingY = 0.0f;
 	float m_LongestLineWidth = 0.0f;
 
 	float m_FontSize = 0.0f;
@@ -191,6 +192,7 @@ struct STextSizeProperties
 	float *m_pHeight = nullptr;
 	float *m_pAlignedFontSize = nullptr;
 	float *m_pMaxCharacterHeightInLine = nullptr;
+	float *m_pMinCharacterBearingYInLine = nullptr;
 	int *m_pLineCount = nullptr;
 };
 
@@ -221,6 +223,7 @@ public:
 	// just deletes and creates text container
 	virtual void RecreateTextContainer(STextContainerIndex &TextContainerIndex, CTextCursor *pCursor, const char *pText, int Length = -1) = 0;
 	virtual void RecreateTextContainerSoft(STextContainerIndex &TextContainerIndex, CTextCursor *pCursor, const char *pText, int Length = -1) = 0;
+	virtual void UpdateTextContainerColorSplits(STextContainerIndex TextContainerIndex, const std::vector<STextColorSplit> &vColorSplits) = 0;
 	virtual void DeleteTextContainer(STextContainerIndex &TextContainerIndex) = 0;
 
 	virtual void UploadTextContainer(STextContainerIndex TextContainerIndex) = 0;

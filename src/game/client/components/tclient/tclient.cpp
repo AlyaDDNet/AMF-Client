@@ -15,6 +15,7 @@
 
 #include <game/client/animstate.h>
 #include <game/client/components/chat.h>
+#include <game/client/components/tclient/amf_font_policy.h>
 #include <game/client/gameclient.h>
 #include <game/client/render.h>
 #include <game/client/ui.h>
@@ -97,7 +98,7 @@ void CTClient::ConchainRandomColor(IConsole::IResult *pResult, void *pUserData, 
 
 void CTClient::OnInit()
 {
-	TextRender()->SetCustomFace(g_Config.m_AmfImprovedUi && g_Config.m_AmfImprovedUiFont ? "ActayWide Bold" : g_Config.m_TcCustomFont);
+	TextRender()->SetCustomFace(AmfFontPolicy::EffectiveFace(g_Config.m_AmfImprovedUi != 0, g_Config.m_AmfImprovedUiFont != 0, g_Config.m_TcCustomFont));
 	m_pGraphics = Kernel()->RequestInterface<IEngineGraphics>();
 	m_HasWindowActive = m_pGraphics != nullptr;
 	m_LastWindowActive = m_pGraphics != nullptr && m_pGraphics->WindowActive() != 0;
@@ -573,7 +574,7 @@ void CTClient::SetForcedAspect()
 	else if(State == CClient::EClientState::STATE_ONLINE && GameClient()->m_GameInfo.m_AllowZoom && !GameClient()->m_Menus.IsActive())
 		Force = false;
 	const bool IsActiveGameplay = State == CClient::EClientState::STATE_ONLINE || State == CClient::EClientState::STATE_DEMOPLAYBACK;
-	const bool AspectBlocked = GameClient()->IsAspectRatioBlockedByFng();
+	const bool AspectBlocked = GameClient()->IsAspectRatioBlocked();
 	const bool ApplyCustomAspect = !AspectBlocked &&
 		(g_Config.m_AmfCustomAspectRatioApplyMode == 1 || IsActiveGameplay);
 	Graphics()->SetForcedAspect(Force, ApplyCustomAspect);

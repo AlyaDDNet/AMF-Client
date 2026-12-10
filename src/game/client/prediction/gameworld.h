@@ -161,8 +161,11 @@ private:
 	bool DebugContainsEntity(const CEntity *pEntity) const;
 #endif
 	void RemoveEntities();
+	void RecycleActiveEntities();
+	CEntity *CreateEntityCopy(int Type, CEntity *pEntity);
 
 	CEntity *m_pNextTraverseEntity = nullptr;
+	std::vector<CEntity *> m_apEntityRecycleBin[NUM_ENTTYPES];
 	void *m_pPracticeTileOverrideUser = nullptr;
 	CPracticeTileOverrideCallback m_pPracticeTileOverrideCallback = nullptr;
 	CEntity *m_apFirstEntityTypes[NUM_ENTTYPES];

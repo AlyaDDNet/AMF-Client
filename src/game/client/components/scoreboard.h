@@ -97,11 +97,14 @@ class CScoreboard : public CComponent
 	{
 	public:
 		char m_PlayerButtonId;
+		char m_TimeTooltipId;
 		char m_SpectatorSecondLineButtonId;
+		char m_aTimeTooltip[32];
 
 		CCachedText m_Score;
 		CCachedText m_ScoreMillis;
 		CCachedText m_Name;
+		CCachedText m_FriendMark;
 		CCachedText m_ReadyMark;
 		CCachedText m_Clan;
 		CCachedText m_Ping;

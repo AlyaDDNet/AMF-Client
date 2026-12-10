@@ -1,5 +1,6 @@
 /* Copyright © 2026 BestProject Team */
 #include "hookblackhole.h"
+#include "hook_tip_policy.h"
 
 #include <base/math.h>
 
@@ -31,6 +32,7 @@ void CHookBlackHole::OnInit()
 
 void CHookBlackHole::OnReset()
 {
+	m_WasActive = false;
 	m_Tracker.Reset();
 	for(CHoleState &State : m_aStates)
 		State = CHoleState();
@@ -360,11 +362,13 @@ void CHookBlackHole::OnRender()
 	const float Passed = std::clamp(Time - m_LastTime, 0.0f, 0.1f) * GameClient()->GetAnimationPlaybackSpeed();
 	m_LastTime = Time;
 
-	if(g_Config.m_AmfHookStyle != FGF_HOOK_STYLE_BLACK_HOLE)
+	if(g_Config.m_AmfHookStyle != FGF_HOOK_STYLE_BLACK_HOLE || !AmfHookTipPolicy::IsTipEnabled(g_Config.m_AmfHookTip))
 	{
-		OnReset();
+		if(m_WasActive)
+			OnReset();
 		return;
 	}
+	m_WasActive = true;
 
 	const CPalette CurrentPalette = Palette();
 	const float Scale = g_Config.m_AmfHookSize / 100.0f;

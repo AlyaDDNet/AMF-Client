@@ -5,8 +5,10 @@
  */
 #include "impact_persistence.h"
 
+#include <base/log.h>
 #include <base/io.h>
 #include <base/str.h>
+#include <base/time.h>
 
 #include <engine/shared/json.h>
 #include <engine/shared/jsonwriter.h>
@@ -15,7 +17,10 @@
 #include <engine/storage.h>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
+#include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -28,6 +33,27 @@ namespace AmfImpact
 		SRunSnapshot *m_pSnapshot;
 		uint64_t *m_pNextRunId;
 		uint64_t *m_pNextEventId;
+	};
+
+	struct SHistoryIndexDocument
+	{
+		std::string m_Source;
+		uint64_t m_SourceSize = 0;
+		int64_t m_SourceModified = 0;
+		uint64_t m_RunsCloseOffset = 0;
+		uint64_t m_MainSize = 0;
+		int64_t m_MainModified = 0;
+		bool m_MainExists = false;
+		uint64_t m_BackupSize = 0;
+		int64_t m_BackupModified = 0;
+		bool m_BackupExists = false;
+		std::vector<SRunHistoryIndexEntry> m_vEntries;
+	};
+
+	struct SHistoryRunLoad
+	{
+		uint64_t m_RunId = 0;
+		SRunSnapshot *m_pSnapshot = nullptr;
 	};
 
 	static void WriteInt64(CJsonWriter &Writer, int64_t Value)
@@ -1530,34 +1556,30 @@ namespace AmfImpact
 		return Result;
 	}
 
-	bool CPersistence::WriteAtomic(IStorage *pStorage, const char *pFile, const char *pTempFile, const char *pBackupFile, const std::string &Data)
+	static bool CommitAtomicTemp(IStorage *pStorage, const char *pFile, const char *pTempFile, const char *pBackupFile, const char **ppFailureStage)
 	{
-		if(pStorage == nullptr || !pStorage->CreateFolder("amf_impact", IStorage::TYPE_SAVE))
-			return false;
-		IOHANDLE File = pStorage->OpenFile(pTempFile, IOFLAG_WRITE, IStorage::TYPE_SAVE);
-		if(!File)
-			return false;
-		const bool Written = io_write(File, Data.data(), static_cast<unsigned>(Data.size())) == Data.size();
-		const bool Synced = Written && io_sync(File) == 0 && io_error(File) == 0;
-		const bool Closed = io_close(File) == 0;
-		if(!Written || !Synced || !Closed)
+		if(pStorage == nullptr)
 		{
-			pStorage->RemoveFile(pTempFile, IStorage::TYPE_SAVE);
+			if(ppFailureStage != nullptr)
+				*ppFailureStage = "storage_unavailable";
 			return false;
 		}
-
 		const bool HadTarget = pStorage->FileExists(pFile, IStorage::TYPE_SAVE);
 		if(HadTarget)
 		{
 			pStorage->RemoveFile(pBackupFile, IStorage::TYPE_SAVE);
 			if(!pStorage->RenameFile(pFile, pBackupFile, IStorage::TYPE_SAVE))
 			{
+				if(ppFailureStage != nullptr)
+					*ppFailureStage = "target_to_backup";
 				pStorage->RemoveFile(pTempFile, IStorage::TYPE_SAVE);
 				return false;
 			}
 		}
 		if(!pStorage->RenameFile(pTempFile, pFile, IStorage::TYPE_SAVE))
 		{
+			if(ppFailureStage != nullptr)
+				*ppFailureStage = "temp_to_target";
 			if(HadTarget)
 				pStorage->RenameFile(pBackupFile, pFile, IStorage::TYPE_SAVE);
 			pStorage->RemoveFile(pTempFile, IStorage::TYPE_SAVE);
@@ -1566,13 +1588,193 @@ namespace AmfImpact
 		return true;
 	}
 
+	bool CPersistence::WriteAtomic(IStorage *pStorage, const char *pFile, const char *pTempFile, const char *pBackupFile, const std::string &Data, const char **ppFailureStage)
+	{
+		if(ppFailureStage != nullptr)
+			*ppFailureStage = nullptr;
+		if(pStorage == nullptr)
+		{
+			if(ppFailureStage != nullptr)
+				*ppFailureStage = "storage_unavailable";
+			return false;
+		}
+		if(!pStorage->CreateFolder("amf_impact", IStorage::TYPE_SAVE))
+		{
+			if(ppFailureStage != nullptr)
+				*ppFailureStage = "create_folder";
+			return false;
+		}
+		IOHANDLE File = pStorage->OpenFile(pTempFile, IOFLAG_WRITE, IStorage::TYPE_SAVE);
+		if(!File)
+		{
+			if(ppFailureStage != nullptr)
+				*ppFailureStage = "open_temp";
+			return false;
+		}
+		const bool Written = io_write(File, Data.data(), static_cast<unsigned>(Data.size())) == Data.size();
+		const bool Synced = Written && io_sync(File) == 0 && io_error(File) == 0;
+		const bool Closed = io_close(File) == 0;
+		if(!Written || !Synced || !Closed)
+		{
+			if(ppFailureStage != nullptr)
+				*ppFailureStage = !Written ? "write_temp" : (!Synced ? "sync_temp" : "close_temp");
+			pStorage->RemoveFile(pTempFile, IStorage::TYPE_SAVE);
+			return false;
+		}
+		return CommitAtomicTemp(pStorage, pFile, pTempFile, pBackupFile, ppFailureStage);
+	}
+
+	struct SHistoryFileFingerprint
+	{
+		bool m_Exists = false;
+		bool m_Valid = true;
+		uint64_t m_Size = 0;
+		int64_t m_Modified = 0;
+	};
+
+	static SHistoryFileFingerprint HistoryFileFingerprint(IStorage *pStorage, const char *pFilename)
+	{
+		SHistoryFileFingerprint Fingerprint;
+		if(pStorage == nullptr || !pStorage->FileExists(pFilename, IStorage::TYPE_SAVE))
+			return Fingerprint;
+		Fingerprint.m_Exists = true;
+		IOHANDLE File = pStorage->OpenFile(pFilename, IOFLAG_READ, IStorage::TYPE_SAVE);
+		if(!File)
+		{
+			Fingerprint.m_Valid = false;
+			return Fingerprint;
+		}
+		const int64_t Length = io_length(File);
+		io_close(File);
+		if(Length < 0)
+		{
+			Fingerprint.m_Valid = false;
+			return Fingerprint;
+		}
+		Fingerprint.m_Size = static_cast<uint64_t>(Length);
+		time_t Created = 0;
+		time_t Modified = 0;
+		if(pStorage->RetrieveTimes(pFilename, IStorage::TYPE_SAVE, &Created, &Modified))
+			Fingerprint.m_Modified = static_cast<int64_t>(Modified);
+		else
+			Fingerprint.m_Valid = false;
+		return Fingerprint;
+	}
+
+	static void WriteHistoryIndexEntry(CJsonWriter &Writer, const SRunHistoryIndexEntry &Entry)
+	{
+		const SRunSnapshot &Summary = Entry.m_Summary;
+		Writer.BeginObject();
+		Writer.WriteAttribute("run_id");
+		WriteUint64(Writer, Summary.m_RunId);
+		Writer.WriteAttribute("run_uid");
+		Writer.WriteStrValue(Summary.m_RunUid.c_str());
+		Writer.WriteAttribute("server_name");
+		Writer.WriteStrValue(Summary.m_Context.m_ServerName.c_str());
+		Writer.WriteAttribute("map");
+		Writer.WriteStrValue(Summary.m_Context.m_Map.c_str());
+		Writer.WriteAttribute("map_difficulty");
+		Writer.WriteStrValue(Summary.m_Context.m_MapDifficulty.c_str());
+		Writer.WriteAttribute("map_stars");
+		Writer.WriteIntValue(Summary.m_Context.m_MapStars);
+		Writer.WriteAttribute("tick_speed");
+		Writer.WriteIntValue(Summary.m_Context.m_TickSpeed);
+		Writer.WriteAttribute("state");
+		Writer.WriteStrValue(AnalysisStateName(Summary.m_State));
+		Writer.WriteAttribute("result");
+		Writer.WriteStrValue(RunResultName(Summary.m_Result));
+		Writer.WriteAttribute("run_started_tick");
+		WriteInt64(Writer, Summary.m_RunStartedTick);
+		Writer.WriteAttribute("active_analysis_ticks");
+		WriteInt64(Writer, Summary.m_ActiveAnalysisTicks);
+		Writer.WriteAttribute("end_tick");
+		WriteInt64(Writer, Summary.m_EndTick);
+		Writer.WriteAttribute("authoritative_finish_time_millis");
+		Writer.WriteIntValue(Summary.m_AuthoritativeFinishTimeMillis);
+		Writer.WriteAttribute("saved_at");
+		WriteInt64(Writer, Summary.m_SavedAt);
+		Writer.WriteAttribute("participant_count");
+		Writer.WriteIntValue(static_cast<int>(Entry.m_ParticipantCount));
+		Writer.WriteAttribute("offset");
+		WriteUint64(Writer, Entry.m_Offset);
+		Writer.WriteAttribute("length");
+		WriteUint64(Writer, Entry.m_Length);
+		Writer.EndObject();
+	}
+
+	static std::string MakeHistoryIndexJson(const std::string &Source, const SHistoryFileFingerprint &SourceFingerprint,
+		const SHistoryFileFingerprint &MainFingerprint, const SHistoryFileFingerprint &BackupFingerprint,
+		uint64_t RunsCloseOffset, const std::vector<SRunHistoryIndexEntry> &vEntries)
+	{
+		CJsonStringWriter Writer;
+		Writer.BeginObject();
+		Writer.WriteAttribute("version");
+		Writer.WriteIntValue(2);
+		Writer.WriteAttribute("source");
+		Writer.WriteStrValue(Source.c_str());
+		Writer.WriteAttribute("source_size");
+		WriteUint64(Writer, SourceFingerprint.m_Size);
+		Writer.WriteAttribute("source_modified");
+		WriteInt64(Writer, SourceFingerprint.m_Modified);
+		Writer.WriteAttribute("runs_close_offset");
+		WriteUint64(Writer, RunsCloseOffset);
+		Writer.WriteAttribute("main_size");
+		WriteUint64(Writer, MainFingerprint.m_Size);
+		Writer.WriteAttribute("main_modified");
+		WriteInt64(Writer, MainFingerprint.m_Modified);
+		Writer.WriteAttribute("main_exists");
+		Writer.WriteBoolValue(MainFingerprint.m_Exists);
+		Writer.WriteAttribute("backup_size");
+		WriteUint64(Writer, BackupFingerprint.m_Size);
+		Writer.WriteAttribute("backup_modified");
+		WriteInt64(Writer, BackupFingerprint.m_Modified);
+		Writer.WriteAttribute("backup_exists");
+		Writer.WriteBoolValue(BackupFingerprint.m_Exists);
+		Writer.WriteAttribute("entries");
+		Writer.BeginArray();
+		for(const SRunHistoryIndexEntry &Entry : vEntries)
+			WriteHistoryIndexEntry(Writer, Entry);
+		Writer.EndArray();
+		Writer.EndObject();
+		return Writer.GetOutputString();
+	}
+
+	bool CPersistence::WriteHistoryIndex(IStorage *pStorage, const char *pSource, uint64_t RunsCloseOffset, std::vector<SRunHistoryIndexEntry> *pEntries)
+	{
+		if(pStorage == nullptr || pSource == nullptr || pEntries == nullptr)
+			return false;
+		const SHistoryFileFingerprint Main = HistoryFileFingerprint(pStorage, HISTORY_FILE);
+		const SHistoryFileFingerprint Backup = HistoryFileFingerprint(pStorage, HISTORY_BACKUP_FILE);
+		const SHistoryFileFingerprint *pSourceFingerprint = std::strcmp(pSource, "main") == 0 ? &Main :
+			(std::strcmp(pSource, "backup") == 0 ? &Backup : nullptr);
+		if((pSourceFingerprint != nullptr && (!pSourceFingerprint->m_Valid || !pSourceFingerprint->m_Exists || RunsCloseOffset >= pSourceFingerprint->m_Size)) ||
+			(pSourceFingerprint == nullptr && (std::strcmp(pSource, "none") != 0 || Main.m_Exists || Backup.m_Exists || RunsCloseOffset != 0)))
+			return false;
+		for(SRunHistoryIndexEntry &Entry : *pEntries)
+			Entry.m_SourceIsBackup = std::strcmp(pSource, "backup") == 0;
+		const std::string IndexData = MakeHistoryIndexJson(pSource, pSourceFingerprint != nullptr ? *pSourceFingerprint : SHistoryFileFingerprint{}, Main, Backup, RunsCloseOffset, *pEntries);
+		return WriteAtomic(pStorage, HISTORY_INDEX_FILE, HISTORY_INDEX_TEMP_FILE, HISTORY_INDEX_BACKUP_FILE, IndexData);
+	}
+
+	static bool ReadHistoryRunDocument(const void *pJson, void *pUser)
+	{
+		if(pJson == nullptr || pUser == nullptr)
+			return false;
+		SHistoryRunLoad *pLoad = static_cast<SHistoryRunLoad *>(pUser);
+		return ReadRun(static_cast<const json_value *>(pJson), pLoad->m_pSnapshot) && pLoad->m_pSnapshot->m_RunId == pLoad->m_RunId;
+	}
+
 	bool CPersistence::ReadJson(IStorage *pStorage, const char *pFile, bool (*pReader)(const void *, void *), void *pUser)
 	{
-		if(pStorage == nullptr || pReader == nullptr || !pStorage->FileExists(pFile, IStorage::TYPE_SAVE))
+		if(pStorage == nullptr || pReader == nullptr)
+			return false;
+		const bool Exists = pStorage->FileExists(pFile, IStorage::TYPE_SAVE);
+		if(!Exists)
 			return false;
 		void *pData = nullptr;
 		unsigned Length = 0;
-		if(!pStorage->ReadFile(pFile, IStorage::TYPE_SAVE, &pData, &Length) || pData == nullptr)
+		const bool ReadSucceeded = pStorage->ReadFile(pFile, IStorage::TYPE_SAVE, &pData, &Length) && pData != nullptr;
+		if(!ReadSucceeded)
 			return false;
 		const bool Result = ParseJsonData(pData, Length, pReader, pUser);
 		free(pData);
@@ -1598,6 +1800,466 @@ namespace AmfImpact
 		}
 		*pHistory = std::move(vHistory);
 		return true;
+	}
+
+	bool CPersistence::ReadHistoryIndexDocument(const void *pJson, void *pUser)
+	{
+		if(pJson == nullptr || pUser == nullptr)
+			return false;
+		const json_value *pRoot = static_cast<const json_value *>(pJson);
+		SHistoryIndexDocument *pIndex = static_cast<SHistoryIndexDocument *>(pUser);
+		int Version = 0;
+		if(pRoot->type != json_object || !ReadInt(pRoot, "version", &Version) || Version != 2 ||
+			!ReadString(pRoot, "source", &pIndex->m_Source) ||
+			!ReadUint64(pRoot, "source_size", &pIndex->m_SourceSize) ||
+			!ReadSignedString(pRoot, "source_modified", &pIndex->m_SourceModified) ||
+			!ReadUint64(pRoot, "runs_close_offset", &pIndex->m_RunsCloseOffset) ||
+			!ReadUint64(pRoot, "main_size", &pIndex->m_MainSize) ||
+			!ReadSignedString(pRoot, "main_modified", &pIndex->m_MainModified) ||
+			!ReadBool(pRoot, "main_exists", &pIndex->m_MainExists) ||
+			!ReadUint64(pRoot, "backup_size", &pIndex->m_BackupSize) ||
+			!ReadSignedString(pRoot, "backup_modified", &pIndex->m_BackupModified) ||
+			!ReadBool(pRoot, "backup_exists", &pIndex->m_BackupExists))
+			return false;
+		const json_value *pEntries = Field(pRoot, "entries");
+		if(pEntries == nullptr || pEntries->type != json_array)
+			return false;
+		std::unordered_set<uint64_t> SeenRunIds;
+		std::vector<SRunHistoryIndexEntry> vEntries;
+		for(int i = 0; i < json_array_length(pEntries); ++i)
+		{
+			const json_value *pEntry = json_array_get(pEntries, i);
+			SRunHistoryIndexEntry Entry;
+			SRunSnapshot &Summary = Entry.m_Summary;
+			std::string State;
+			std::string Result;
+			int ParticipantCount = 0;
+			if(pEntry == nullptr || pEntry->type != json_object ||
+				!ReadUint64(pEntry, "run_id", &Summary.m_RunId) ||
+				!ReadString(pEntry, "run_uid", &Summary.m_RunUid, false, UUID_MAXSTRSIZE) ||
+				!ReadString(pEntry, "server_name", &Summary.m_Context.m_ServerName, false) ||
+				!ReadString(pEntry, "map", &Summary.m_Context.m_Map, false) ||
+				!ReadString(pEntry, "map_difficulty", &Summary.m_Context.m_MapDifficulty, false) ||
+				!ReadInt(pEntry, "map_stars", &Summary.m_Context.m_MapStars) ||
+				!ReadInt(pEntry, "tick_speed", &Summary.m_Context.m_TickSpeed) ||
+				!ReadString(pEntry, "state", &State) ||
+				!ReadString(pEntry, "result", &Result) ||
+				!ReadSignedString(pEntry, "run_started_tick", &Summary.m_RunStartedTick) ||
+				!ReadSignedString(pEntry, "active_analysis_ticks", &Summary.m_ActiveAnalysisTicks) ||
+				!ReadSignedString(pEntry, "end_tick", &Summary.m_EndTick) ||
+				!ReadInt(pEntry, "authoritative_finish_time_millis", &Summary.m_AuthoritativeFinishTimeMillis) ||
+				!ReadSignedString(pEntry, "saved_at", &Summary.m_SavedAt) ||
+				!ReadInt(pEntry, "participant_count", &ParticipantCount) ||
+				!ReadUint64(pEntry, "offset", &Entry.m_Offset) ||
+				!ReadUint64(pEntry, "length", &Entry.m_Length) ||
+				Summary.m_RunId == 0 || ParticipantCount < 0 || Entry.m_Length == 0 ||
+				!SeenRunIds.insert(Summary.m_RunId).second)
+				return false;
+			Summary.m_State = AnalysisStateFromName(State.c_str());
+			Summary.m_Result = RunResultFromName(Result.c_str());
+			if(std::strcmp(AnalysisStateName(Summary.m_State), State.c_str()) != 0 ||
+				std::strcmp(RunResultName(Summary.m_Result), Result.c_str()) != 0)
+				return false;
+			Entry.m_ParticipantCount = static_cast<size_t>(ParticipantCount);
+			vEntries.push_back(std::move(Entry));
+		}
+		pIndex->m_vEntries = std::move(vEntries);
+		return pIndex->m_Source == "main" || pIndex->m_Source == "backup" || (pIndex->m_Source == "none" && pIndex->m_vEntries.empty());
+	}
+
+	class CHistorySummaryScanner
+	{
+		const char *m_pData;
+		size_t m_Length;
+		size_t m_Position = 0;
+
+		void SkipWhitespace()
+		{
+			while(m_Position < m_Length && (m_pData[m_Position] == ' ' || m_pData[m_Position] == '\t' || m_pData[m_Position] == '\r' || m_pData[m_Position] == '\n'))
+				++m_Position;
+		}
+
+		bool ParseString(std::string *pValue)
+		{
+			SkipWhitespace();
+			if(m_Position >= m_Length || m_pData[m_Position] != '"')
+				return false;
+			const size_t Start = m_Position++;
+			bool Escaped = false;
+			while(m_Position < m_Length)
+			{
+				const char Character = m_pData[m_Position++];
+				if(Escaped)
+				{
+					Escaped = false;
+					continue;
+				}
+				if(Character == '\\')
+				{
+					Escaped = true;
+					continue;
+				}
+				if(Character == '"')
+				{
+					if(pValue == nullptr)
+						return true;
+					json_value *pJson = JsonParse(reinterpret_cast<const json_char *>(m_pData + Start), m_Position - Start);
+					if(pJson == nullptr || pJson->type != json_string)
+					{
+						if(pJson != nullptr)
+							json_value_free(pJson);
+						return false;
+					}
+					*pValue = json_string_get(pJson);
+					json_value_free(pJson);
+					return true;
+				}
+				if(static_cast<unsigned char>(Character) < 0x20)
+					return false;
+			}
+			return false;
+		}
+
+		bool SkipComposite()
+		{
+			if(m_Position >= m_Length || (m_pData[m_Position] != '{' && m_pData[m_Position] != '['))
+				return false;
+			std::vector<char> vClosers;
+			vClosers.push_back(m_pData[m_Position++] == '{' ? '}' : ']');
+			bool InString = false;
+			bool Escaped = false;
+			while(m_Position < m_Length && !vClosers.empty())
+			{
+				const char Character = m_pData[m_Position++];
+				if(InString)
+				{
+					if(Escaped)
+						Escaped = false;
+					else if(Character == '\\')
+						Escaped = true;
+					else if(Character == '"')
+						InString = false;
+					else if(static_cast<unsigned char>(Character) < 0x20)
+						return false;
+					continue;
+				}
+				if(Character == '"')
+					InString = true;
+				else if(Character == '{')
+				{
+					if(vClosers.size() >= 128)
+						return false;
+					vClosers.push_back('}');
+				}
+				else if(Character == '[')
+				{
+					if(vClosers.size() >= 128)
+						return false;
+					vClosers.push_back(']');
+				}
+				else if(Character == '}' || Character == ']')
+				{
+					if(vClosers.back() != Character)
+						return false;
+					vClosers.pop_back();
+				}
+			}
+			return vClosers.empty() && !InString;
+		}
+
+		bool SkipValue()
+		{
+			SkipWhitespace();
+			if(m_Position >= m_Length)
+				return false;
+			if(m_pData[m_Position] == '"')
+				return ParseString(nullptr);
+			if(m_pData[m_Position] == '{' || m_pData[m_Position] == '[')
+				return SkipComposite();
+			const size_t Start = m_Position;
+			while(m_Position < m_Length && m_pData[m_Position] != ',' && m_pData[m_Position] != ']' && m_pData[m_Position] != '}' &&
+				m_pData[m_Position] != ' ' && m_pData[m_Position] != '\t' && m_pData[m_Position] != '\r' && m_pData[m_Position] != '\n')
+				++m_Position;
+			return m_Position > Start;
+		}
+
+		bool ParseSigned(int64_t *pValue)
+		{
+			SkipWhitespace();
+			std::string Text;
+			if(m_Position < m_Length && m_pData[m_Position] == '"')
+			{
+				if(!ParseString(&Text))
+					return false;
+			}
+			else
+			{
+				const size_t Start = m_Position;
+				while(m_Position < m_Length && (m_pData[m_Position] == '-' || (m_pData[m_Position] >= '0' && m_pData[m_Position] <= '9')))
+					++m_Position;
+				if(Start == m_Position)
+					return false;
+				Text.assign(m_pData + Start, m_Position - Start);
+			}
+			char *pEnd = nullptr;
+			errno = 0;
+			const long long Value = std::strtoll(Text.c_str(), &pEnd, 10);
+			if(errno != 0 || pEnd == Text.c_str() || *pEnd != '\0')
+				return false;
+			*pValue = static_cast<int64_t>(Value);
+			return true;
+		}
+
+		bool ParseUnsigned(uint64_t *pValue)
+		{
+			SkipWhitespace();
+			std::string Text;
+			if(m_Position < m_Length && m_pData[m_Position] == '"')
+			{
+				if(!ParseString(&Text))
+					return false;
+			}
+			else
+			{
+				const size_t Start = m_Position;
+				while(m_Position < m_Length && m_pData[m_Position] >= '0' && m_pData[m_Position] <= '9')
+					++m_Position;
+				if(Start == m_Position)
+					return false;
+				Text.assign(m_pData + Start, m_Position - Start);
+			}
+			char *pEnd = nullptr;
+			errno = 0;
+			const unsigned long long Value = std::strtoull(Text.c_str(), &pEnd, 10);
+			if(errno != 0 || pEnd == Text.c_str() || *pEnd != '\0')
+				return false;
+			*pValue = static_cast<uint64_t>(Value);
+			return true;
+		}
+
+		bool ParseInt(int *pValue)
+		{
+			int64_t Value = 0;
+			if(!ParseSigned(&Value) || Value < std::numeric_limits<int>::min() || Value > std::numeric_limits<int>::max())
+				return false;
+			*pValue = static_cast<int>(Value);
+			return true;
+		}
+
+		bool ParseParticipants(size_t *pCount)
+		{
+			SkipWhitespace();
+			if(m_Position >= m_Length || m_pData[m_Position++] != '[')
+				return false;
+			SkipWhitespace();
+			if(m_Position < m_Length && m_pData[m_Position] == ']')
+			{
+				++m_Position;
+				*pCount = 0;
+				return true;
+			}
+			size_t Count = 0;
+			while(m_Position < m_Length)
+			{
+				if(!SkipValue())
+					return false;
+				++Count;
+				if(Count > MAX_PARTICIPANTS)
+					return false;
+				SkipWhitespace();
+				if(m_Position < m_Length && m_pData[m_Position] == ']')
+				{
+					++m_Position;
+					*pCount = Count;
+					return true;
+				}
+				if(m_Position >= m_Length || m_pData[m_Position++] != ',')
+					return false;
+			}
+			return false;
+		}
+
+		bool ParseRun(SRunHistoryIndexEntry *pEntry)
+		{
+			SkipWhitespace();
+			const size_t Start = m_Position;
+			if(m_Position >= m_Length || m_pData[m_Position++] != '{')
+				return false;
+			SRunSnapshot &Summary = pEntry->m_Summary;
+			bool HasRunId = false, HasState = false, HasResult = false, HasRunStartedTick = false, HasMapStars = false;
+			bool HasActiveTicks = false, HasEndTick = false, HasFinishTime = false, HasSavedAt = false, HasParticipants = false;
+			SkipWhitespace();
+			if(m_Position < m_Length && m_pData[m_Position] == '}')
+				return false;
+			while(m_Position < m_Length)
+			{
+				std::string Key;
+				if(!ParseString(&Key))
+					return false;
+				SkipWhitespace();
+				if(m_Position >= m_Length || m_pData[m_Position++] != ':')
+					return false;
+				if(Key == "run_id")
+					HasRunId = ParseUnsigned(&Summary.m_RunId);
+				else if(Key == "run_uid")
+				{
+					if(!ParseString(&Summary.m_RunUid)) return false;
+				}
+				else if(Key == "server_name")
+				{
+					if(!ParseString(&Summary.m_Context.m_ServerName)) return false;
+				}
+				else if(Key == "map")
+				{
+					if(!ParseString(&Summary.m_Context.m_Map)) return false;
+				}
+				else if(Key == "map_difficulty")
+				{
+					if(!ParseString(&Summary.m_Context.m_MapDifficulty)) return false;
+				}
+				else if(Key == "map_stars")
+				{
+					if(!ParseInt(&Summary.m_Context.m_MapStars)) return false;
+					HasMapStars = true;
+				}
+				else if(Key == "tick_speed")
+				{
+					if(!ParseInt(&Summary.m_Context.m_TickSpeed)) return false;
+				}
+				else if(Key == "state")
+				{
+					std::string State;
+					if(!ParseString(&State)) return false;
+					Summary.m_State = AnalysisStateFromName(State.c_str());
+					HasState = std::strcmp(AnalysisStateName(Summary.m_State), State.c_str()) == 0;
+				}
+				else if(Key == "result")
+				{
+					std::string Result;
+					if(!ParseString(&Result)) return false;
+					Summary.m_Result = RunResultFromName(Result.c_str());
+					HasResult = std::strcmp(RunResultName(Summary.m_Result), Result.c_str()) == 0;
+				}
+				else if(Key == "run_started_tick")
+					HasRunStartedTick = ParseSigned(&Summary.m_RunStartedTick);
+				else if(Key == "active_analysis_ticks")
+					HasActiveTicks = ParseSigned(&Summary.m_ActiveAnalysisTicks);
+				else if(Key == "end_tick")
+					HasEndTick = ParseSigned(&Summary.m_EndTick);
+				else if(Key == "authoritative_finish_time_millis")
+					HasFinishTime = ParseInt(&Summary.m_AuthoritativeFinishTimeMillis);
+				else if(Key == "saved_at")
+					HasSavedAt = ParseSigned(&Summary.m_SavedAt);
+				else if(Key == "participants")
+					HasParticipants = ParseParticipants(&pEntry->m_ParticipantCount);
+				else if(!SkipValue())
+					return false;
+				if((Key == "run_id" && !HasRunId) || (Key == "state" && !HasState) || (Key == "result" && !HasResult) ||
+					(Key == "run_started_tick" && !HasRunStartedTick) || (Key == "active_analysis_ticks" && !HasActiveTicks) ||
+					(Key == "end_tick" && !HasEndTick) || (Key == "authoritative_finish_time_millis" && !HasFinishTime) ||
+					(Key == "saved_at" && !HasSavedAt) || (Key == "participants" && !HasParticipants))
+					return false;
+				SkipWhitespace();
+				if(m_Position < m_Length && m_pData[m_Position] == '}')
+				{
+					++m_Position;
+					pEntry->m_Offset = Start;
+					pEntry->m_Length = m_Position - Start;
+					if(!HasMapStars || Summary.m_Context.m_MapDifficulty.empty() || Summary.m_Context.m_MapStars < 0 || Summary.m_Context.m_MapStars > MAX_MAP_DIFFICULTY_STARS)
+						Summary.m_Context.m_MapStars = -1;
+					return HasRunId && Summary.m_RunId != 0 && HasState && HasResult && HasRunStartedTick && HasActiveTicks && HasSavedAt && HasParticipants;
+				}
+				if(m_Position >= m_Length || m_pData[m_Position++] != ',')
+					return false;
+				SkipWhitespace();
+			}
+			return false;
+		}
+
+	public:
+		CHistorySummaryScanner(const char *pData, size_t Length) :
+			m_pData(pData),
+			m_Length(Length)
+		{
+		}
+
+		bool Parse(std::vector<SRunHistoryIndexEntry> *pEntries, uint64_t *pRunsCloseOffset = nullptr)
+		{
+			if(pEntries == nullptr || m_pData == nullptr)
+				return false;
+			SkipWhitespace();
+			if(m_Position >= m_Length || m_pData[m_Position++] != '{')
+				return false;
+			bool HasRuns = false;
+			std::vector<SRunHistoryIndexEntry> vEntries;
+			SkipWhitespace();
+			while(m_Position < m_Length && m_pData[m_Position] != '}')
+			{
+				std::string Key;
+				if(!ParseString(&Key))
+					return false;
+				SkipWhitespace();
+				if(m_Position >= m_Length || m_pData[m_Position++] != ':')
+					return false;
+				if(Key == "runs")
+				{
+					if(HasRuns)
+						return false;
+					HasRuns = true;
+					SkipWhitespace();
+					if(m_Position >= m_Length || m_pData[m_Position++] != '[')
+						return false;
+					SkipWhitespace();
+					while(m_Position < m_Length && m_pData[m_Position] != ']')
+					{
+						SRunHistoryIndexEntry Entry;
+						if(!ParseRun(&Entry))
+							return false;
+						vEntries.push_back(std::move(Entry));
+						SkipWhitespace();
+						if(m_Position < m_Length && m_pData[m_Position] == ']')
+							break;
+						if(m_Position >= m_Length || m_pData[m_Position++] != ',')
+							return false;
+						SkipWhitespace();
+					}
+					if(m_Position >= m_Length || m_pData[m_Position++] != ']')
+						return false;
+					if(pRunsCloseOffset != nullptr)
+						*pRunsCloseOffset = m_Position - 1;
+				}
+				else if(!SkipValue())
+					return false;
+				SkipWhitespace();
+				if(m_Position < m_Length && m_pData[m_Position] == '}')
+					break;
+				if(m_Position >= m_Length || m_pData[m_Position++] != ',')
+					return false;
+				SkipWhitespace();
+			}
+			if(m_Position >= m_Length || m_pData[m_Position++] != '}' || !HasRuns)
+				return false;
+			SkipWhitespace();
+			if(m_Position != m_Length)
+				return false;
+			std::unordered_set<uint64_t> SeenRunIds;
+			for(const SRunHistoryIndexEntry &Entry : vEntries)
+				if(!SeenRunIds.insert(Entry.m_Summary.m_RunId).second)
+					return false;
+			*pEntries = std::move(vEntries);
+			return true;
+		}
+	};
+
+	static bool BuildHistoryIndexFromBuffer(const char *pData, size_t Length, std::vector<SRunHistoryIndexEntry> *pEntries, uint64_t *pRunsCloseOffset = nullptr)
+	{
+		CHistorySummaryScanner Scanner(pData, Length);
+		return Scanner.Parse(pEntries, pRunsCloseOffset);
+	}
+
+	bool CPersistence::BuildHistoryIndexFromJson(const char *pData, size_t Length, std::vector<SRunHistoryIndexEntry> *pEntries)
+	{
+		return BuildHistoryIndexFromBuffer(pData, Length, pEntries);
 	}
 
 	bool CPersistence::ReadActiveDocument(const void *pJson, void *pUser)
@@ -1630,15 +2292,31 @@ namespace AmfImpact
 		Writer.EndArray();
 		Writer.EndObject();
 		const std::string Data = Writer.GetOutputString();
-		return WriteAtomic(pStorage, HISTORY_FILE, HISTORY_TEMP_FILE, HISTORY_BACKUP_FILE, Data);
+		if(!WriteAtomic(pStorage, HISTORY_FILE, HISTORY_TEMP_FILE, HISTORY_BACKUP_FILE, Data))
+			return false;
+
+		std::vector<SRunHistoryIndexEntry> vEntries;
+		uint64_t RunsCloseOffset = 0;
+		if(BuildHistoryIndexFromBuffer(Data.data(), Data.size(), &vEntries, &RunsCloseOffset))
+		{
+			if(!WriteHistoryIndex(pStorage, "main", RunsCloseOffset, &vEntries))
+				log_warn("amf-impact", "saved run history but could not update its list index; it will be rebuilt on the next launch");
+		}
+		else
+			log_warn("amf-impact", "saved run history but could not rebuild its list index; it will be rebuilt on the next launch");
+		return true;
 	}
 
 	bool CPersistence::LoadHistory(IStorage *pStorage, std::vector<SRunSnapshot> *pHistory)
 	{
 		if(pStorage == nullptr || pHistory == nullptr)
 			return false;
-		const bool MainExists = pStorage->FileExists(HISTORY_FILE, IStorage::TYPE_SAVE);
-		const bool BackupExists = pStorage->FileExists(HISTORY_BACKUP_FILE, IStorage::TYPE_SAVE);
+		bool MainExists = false;
+		bool BackupExists = false;
+		{
+			MainExists = pStorage->FileExists(HISTORY_FILE, IStorage::TYPE_SAVE);
+			BackupExists = pStorage->FileExists(HISTORY_BACKUP_FILE, IStorage::TYPE_SAVE);
+		}
 		std::vector<SRunSnapshot> vHistory;
 		if(MainExists && ReadJson(pStorage, HISTORY_FILE, ReadHistoryDocument, &vHistory))
 		{
@@ -1659,7 +2337,561 @@ namespace AmfImpact
 		return false;
 	}
 
-	bool CPersistence::SaveActive(IStorage *pStorage, const SRunSnapshot &SnapshotData, uint64_t NextRunId, uint64_t NextEventId)
+	bool CPersistence::LoadOrBuildHistoryIndex(IStorage *pStorage, std::vector<SRunHistoryIndexEntry> *pEntries, bool *pRebuilt)
+	{
+		if(pRebuilt != nullptr)
+			*pRebuilt = false;
+		if(pStorage == nullptr || pEntries == nullptr)
+			return false;
+
+		SHistoryIndexDocument Cached;
+		const bool CacheParsed = ReadJson(pStorage, HISTORY_INDEX_FILE, ReadHistoryIndexDocument, &Cached);
+		if(CacheParsed)
+		{
+			const SHistoryFileFingerprint Main = HistoryFileFingerprint(pStorage, HISTORY_FILE);
+			const SHistoryFileFingerprint Backup = HistoryFileFingerprint(pStorage, HISTORY_BACKUP_FILE);
+			const bool FingerprintsMatch = Main.m_Valid && Backup.m_Valid &&
+				Main.m_Exists == Cached.m_MainExists && Main.m_Size == Cached.m_MainSize && Main.m_Modified == Cached.m_MainModified &&
+				Backup.m_Exists == Cached.m_BackupExists && Backup.m_Size == Cached.m_BackupSize && Backup.m_Modified == Cached.m_BackupModified;
+			const SHistoryFileFingerprint &Source = Cached.m_Source == "main" ? Main : Backup;
+			bool EntriesInRange = true;
+			for(const SRunHistoryIndexEntry &Entry : Cached.m_vEntries)
+				EntriesInRange &= Entry.m_Offset <= Source.m_Size && Entry.m_Length <= Source.m_Size - Entry.m_Offset;
+			const bool SourceMatches = (Cached.m_Source == "main" && Main.m_Exists) ||
+				(Cached.m_Source == "backup" && Backup.m_Exists) ||
+				(Cached.m_Source == "none" && !Main.m_Exists && !Backup.m_Exists);
+			const bool CloseOffsetInRange = Cached.m_Source == "none" ? Cached.m_RunsCloseOffset == 0 : Cached.m_RunsCloseOffset < Source.m_Size;
+			if(FingerprintsMatch && EntriesInRange && CloseOffsetInRange && SourceMatches && Source.m_Size == Cached.m_SourceSize && Source.m_Modified == Cached.m_SourceModified)
+			{
+				for(SRunHistoryIndexEntry &Entry : Cached.m_vEntries)
+					Entry.m_SourceIsBackup = Cached.m_Source == "backup";
+				*pEntries = std::move(Cached.m_vEntries);
+				return true;
+			}
+		}
+		if(pRebuilt != nullptr)
+			*pRebuilt = true;
+
+		const SHistoryFileFingerprint Main = HistoryFileFingerprint(pStorage, HISTORY_FILE);
+		const SHistoryFileFingerprint Backup = HistoryFileFingerprint(pStorage, HISTORY_BACKUP_FILE);
+		std::vector<SRunHistoryIndexEntry> vEntries;
+		std::string SourceName = "none";
+		uint64_t RunsCloseOffset = 0;
+		const auto TryBuild = [&](const char *pPath, const char *pSourceName, bool FromBackup, const SHistoryFileFingerprint &Fingerprint) {
+			if(!Fingerprint.m_Exists || !Fingerprint.m_Valid)
+				return false;
+			void *pData = nullptr;
+			unsigned Length = 0;
+			const bool ReadSucceeded = pStorage->ReadFile(pPath, IStorage::TYPE_SAVE, &pData, &Length) && pData != nullptr;
+			if(!ReadSucceeded)
+				return false;
+			std::vector<SRunHistoryIndexEntry> vCandidate;
+			uint64_t CandidateRunsCloseOffset = 0;
+			const bool Parsed = BuildHistoryIndexFromBuffer(static_cast<const char *>(pData), Length, &vCandidate, &CandidateRunsCloseOffset);
+			free(pData);
+			if(!Parsed)
+				return false;
+			for(SRunHistoryIndexEntry &Entry : vCandidate)
+				Entry.m_SourceIsBackup = FromBackup;
+			vEntries = std::move(vCandidate);
+			SourceName = pSourceName;
+			RunsCloseOffset = CandidateRunsCloseOffset;
+			return true;
+		};
+
+		bool Built = TryBuild(HISTORY_FILE, "main", false, Main);
+		if(!Built)
+			Built = TryBuild(HISTORY_BACKUP_FILE, "backup", true, Backup);
+		if(!Built && (Main.m_Exists || Backup.m_Exists))
+		{
+			log_warn("amf-impact", "could not rebuild run-history list index; source history was left unchanged");
+			return false;
+		}
+
+		if(!WriteHistoryIndex(pStorage, SourceName.c_str(), RunsCloseOffset, &vEntries))
+			log_warn("amf-impact", "could not persist run-history list index; it will be rebuilt on the next launch");
+		*pEntries = std::move(vEntries);
+		return true;
+	}
+
+	bool CPersistence::LoadHistoryRun(IStorage *pStorage, const SRunHistoryIndexEntry &Entry, SRunSnapshot *pSnapshot)
+	{
+		if(pStorage == nullptr || pSnapshot == nullptr || Entry.m_Length == 0 || Entry.m_Length > std::numeric_limits<unsigned>::max())
+			return false;
+		const char *pPath = Entry.m_SourceIsBackup ? HISTORY_BACKUP_FILE : HISTORY_FILE;
+		IOHANDLE File = pStorage->OpenFile(pPath, IOFLAG_READ, IStorage::TYPE_SAVE);
+		if(!File)
+			return false;
+		const int64_t FileLength = io_length(File);
+		if(FileLength < 0 || Entry.m_Offset > static_cast<uint64_t>(FileLength) || Entry.m_Length > static_cast<uint64_t>(FileLength) - Entry.m_Offset ||
+			io_seek(File, static_cast<int64_t>(Entry.m_Offset), EIoSeekOrigin::START) != 0)
+		{
+			io_close(File);
+			return false;
+		}
+		std::vector<char> vData(static_cast<size_t>(Entry.m_Length));
+		const unsigned Read = io_read(File, vData.data(), static_cast<unsigned>(vData.size()));
+		io_close(File);
+		if(Read != vData.size())
+			return false;
+		SHistoryRunLoad Load{Entry.m_Summary.m_RunId, pSnapshot};
+		return ParseJsonData(vData.data(), Read, ReadHistoryRunDocument, &Load);
+	}
+
+	static bool CopyIoRange(IOHANDLE Source, IOHANDLE Destination, uint64_t Length)
+	{
+		std::array<char, 64 * 1024> aBuffer{};
+		while(Length > 0)
+		{
+			const unsigned Requested = static_cast<unsigned>(std::min<uint64_t>(Length, aBuffer.size()));
+			const unsigned Read = io_read(Source, aBuffer.data(), Requested);
+			if(Read == 0 || io_write(Destination, aBuffer.data(), Read) != Read)
+				return false;
+			Length -= Read;
+		}
+		return io_error(Source) == 0 && io_error(Destination) == 0;
+	}
+
+	static bool FindPreviousRunSeparatorComma(IStorage *pStorage, uint64_t LowerBound, uint64_t BeforeOffset, uint64_t *pCommaOffset)
+	{
+		if(pStorage == nullptr || pCommaOffset == nullptr || LowerBound >= BeforeOffset || BeforeOffset > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
+			return false;
+		IOHANDLE File = pStorage->OpenFile("amf_impact/history.json", IOFLAG_READ, IStorage::TYPE_SAVE);
+		if(!File)
+			return false;
+		uint64_t Position = BeforeOffset;
+		std::array<char, 4096> aBuffer{};
+		while(Position > LowerBound)
+		{
+			const uint64_t BlockStart = std::max(LowerBound, Position - std::min<uint64_t>(Position - LowerBound, aBuffer.size()));
+			const unsigned BlockLength = static_cast<unsigned>(Position - BlockStart);
+			if(io_seek(File, static_cast<int64_t>(BlockStart), EIoSeekOrigin::START) != 0 || io_read(File, aBuffer.data(), BlockLength) != BlockLength)
+			{
+				io_close(File);
+				return false;
+			}
+			for(size_t Index = BlockLength; Index-- > 0;)
+			{
+				const char Character = aBuffer[Index];
+				if(Character == ' ' || Character == '\t' || Character == '\r' || Character == '\n')
+					continue;
+				if(Character == ',')
+				{
+					*pCommaOffset = BlockStart + Index;
+					io_close(File);
+					return true;
+				}
+				io_close(File);
+				return false;
+			}
+			Position = BlockStart;
+		}
+		io_close(File);
+		return false;
+	}
+
+	static bool RewriteHistoryRangeAtomic(IStorage *pStorage, uint64_t SourceSize, uint64_t RangeStart, uint64_t RangeEnd,
+		const std::string &Insertion, bool FromBackup)
+	{
+		if(pStorage == nullptr || RangeStart > RangeEnd || RangeEnd > SourceSize || SourceSize > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
+			return false;
+		const char *pSourcePath = FromBackup ? "amf_impact/history.json.bak" : "amf_impact/history.json";
+		IOHANDLE Source = pStorage->OpenFile(pSourcePath, IOFLAG_READ, IStorage::TYPE_SAVE);
+		if(!Source)
+			return false;
+		if(io_length(Source) != static_cast<int64_t>(SourceSize) || io_seek(Source, 0, EIoSeekOrigin::START) != 0 ||
+			!pStorage->CreateFolder("amf_impact", IStorage::TYPE_SAVE))
+		{
+			io_close(Source);
+			return false;
+		}
+		IOHANDLE Destination = pStorage->OpenFile("amf_impact/history.json.tmp", IOFLAG_WRITE, IStorage::TYPE_SAVE);
+		if(!Destination)
+		{
+			io_close(Source);
+			return false;
+		}
+		bool Succeeded = CopyIoRange(Source, Destination, RangeStart);
+		const bool PrefixCopied = Succeeded;
+		if(Succeeded && !Insertion.empty())
+			Succeeded = io_write(Destination, Insertion.data(), static_cast<unsigned>(Insertion.size())) == Insertion.size();
+		if(Succeeded && io_seek(Source, static_cast<int64_t>(RangeEnd), EIoSeekOrigin::START) != 0)
+			Succeeded = false;
+		if(Succeeded)
+			Succeeded = CopyIoRange(Source, Destination, SourceSize - RangeEnd);
+		const bool Synced = Succeeded && io_sync(Destination) == 0 && io_error(Destination) == 0;
+		const bool DestinationClosed = io_close(Destination) == 0;
+		const bool SourceClosed = io_close(Source) == 0;
+		if(!Synced || !DestinationClosed || !SourceClosed)
+		{
+			pStorage->RemoveFile("amf_impact/history.json.tmp", IStorage::TYPE_SAVE);
+			return false;
+		}
+		bool Committed = false;
+		if(!FromBackup)
+			Committed = CommitAtomicTemp(pStorage, "amf_impact/history.json", "amf_impact/history.json.tmp", "amf_impact/history.json.bak", nullptr);
+		else
+		{
+			// Keep the selected good backup intact during recovery. Quarantine an
+			// existing broken main file instead of rotating it over the only good copy.
+			// Preserve older quarantines and choose the first unused name for this one.
+			constexpr const char *pCorruptFileBase = "amf_impact/history.json.corrupt";
+			const bool HadMain = pStorage->FileExists("amf_impact/history.json", IStorage::TYPE_SAVE);
+			char aQuarantinedFile[64];
+			bool QuarantinedMain = !HadMain;
+			if(HadMain)
+			{
+				for(unsigned Suffix = 0; Suffix < 10000; ++Suffix)
+				{
+					if(Suffix == 0)
+						str_copy(aQuarantinedFile, pCorruptFileBase);
+					else
+						str_format(aQuarantinedFile, sizeof(aQuarantinedFile), "%s.%u", pCorruptFileBase, Suffix);
+					if(pStorage->FileExists(aQuarantinedFile, IStorage::TYPE_SAVE))
+						continue;
+					QuarantinedMain = pStorage->RenameFile("amf_impact/history.json", aQuarantinedFile, IStorage::TYPE_SAVE);
+					break;
+				}
+			}
+			if(QuarantinedMain)
+			{
+				Committed = pStorage->RenameFile("amf_impact/history.json.tmp", "amf_impact/history.json", IStorage::TYPE_SAVE);
+				if(!Committed && HadMain)
+				{
+					if(!pStorage->RenameFile(aQuarantinedFile, "amf_impact/history.json", IStorage::TYPE_SAVE))
+						log_error("amf-impact", "could not restore the quarantined history file after a failed backup recovery; the original backup remains intact");
+				}
+			}
+			if(!Committed)
+				pStorage->RemoveFile("amf_impact/history.json.tmp", IStorage::TYPE_SAVE);
+		}
+		return Committed;
+	}
+
+	bool CPersistence::ReadCurrentHistoryIndex(IStorage *pStorage, SHistoryIndexDocument *pIndex)
+	{
+		if(pIndex == nullptr || !LoadOrBuildHistoryIndex(pStorage, &pIndex->m_vEntries) ||
+			!ReadJson(pStorage, HISTORY_INDEX_FILE, ReadHistoryIndexDocument, pIndex))
+			return false;
+		const SHistoryFileFingerprint Main = HistoryFileFingerprint(pStorage, HISTORY_FILE);
+		const SHistoryFileFingerprint Backup = HistoryFileFingerprint(pStorage, HISTORY_BACKUP_FILE);
+		const bool FingerprintsMatch = Main.m_Valid && Backup.m_Valid &&
+			Main.m_Exists == pIndex->m_MainExists && Main.m_Size == pIndex->m_MainSize && Main.m_Modified == pIndex->m_MainModified &&
+			Backup.m_Exists == pIndex->m_BackupExists && Backup.m_Size == pIndex->m_BackupSize && Backup.m_Modified == pIndex->m_BackupModified;
+		const SHistoryFileFingerprint &Source = pIndex->m_Source == "main" ? Main : Backup;
+		const bool Current = FingerprintsMatch && (pIndex->m_Source == "main" || pIndex->m_Source == "backup") && Source.m_Exists &&
+			Source.m_Size == pIndex->m_SourceSize && Source.m_Modified == pIndex->m_SourceModified &&
+			pIndex->m_RunsCloseOffset < Source.m_Size;
+		return Current;
+	}
+
+	bool CPersistence::AppendHistoryRunAtomic(IStorage *pStorage, const SRunSnapshot &SnapshotData, std::vector<SRunHistoryIndexEntry> *pEntries)
+	{
+		if(pStorage == nullptr || pEntries == nullptr || SnapshotData.m_RunId == 0)
+			return false;
+		SHistoryIndexDocument Index;
+		if(!ReadCurrentHistoryIndex(pStorage, &Index))
+		{
+			// A genuinely new profile has no JSON source to splice into yet.
+			if(pStorage->FileExists(HISTORY_FILE, IStorage::TYPE_SAVE) || pStorage->FileExists(HISTORY_BACKUP_FILE, IStorage::TYPE_SAVE))
+				return false;
+			if(!SaveHistory(pStorage, {SnapshotData}))
+				return false;
+			return LoadOrBuildHistoryIndex(pStorage, pEntries);
+		}
+		if(std::any_of(Index.m_vEntries.begin(), Index.m_vEntries.end(), [&SnapshotData](const SRunHistoryIndexEntry &Entry) {
+			return Entry.m_Summary.m_RunId == SnapshotData.m_RunId;
+		}))
+		{
+			*pEntries = std::move(Index.m_vEntries);
+			return true;
+		}
+		if(Index.m_SourceSize > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) || Index.m_RunsCloseOffset >= Index.m_SourceSize)
+		{
+			return false;
+		}
+
+		CJsonStringWriter RunWriter;
+		WriteRun(RunWriter, SnapshotData);
+		const std::string SerializedRun = RunWriter.GetOutputString();
+		const size_t FirstRunByte = SerializedRun.find_first_not_of(" \t\r\n");
+		const size_t LastRunByte = SerializedRun.find_last_not_of(" \t\r\n");
+		const std::string RunJson = FirstRunByte == std::string::npos ? std::string{} : SerializedRun.substr(FirstRunByte, LastRunByte - FirstRunByte + 1);
+		if(RunJson.empty() || RunJson.front() != '{' || RunJson.back() != '}')
+		{
+			return false;
+		}
+		const bool HasPreviousRuns = !Index.m_vEntries.empty();
+		const std::string Insertion = (HasPreviousRuns ? "," : "") + RunJson;
+		const uint64_t NewRunOffset = Index.m_RunsCloseOffset + (HasPreviousRuns ? 1 : 0);
+		SRunHistoryIndexEntry NewEntry;
+		SRunSnapshot &Summary = NewEntry.m_Summary;
+		Summary.m_RunId = SnapshotData.m_RunId;
+		Summary.m_RunUid = SnapshotData.m_RunUid;
+		Summary.m_Context.m_ServerName = SnapshotData.m_Context.m_ServerName;
+		Summary.m_Context.m_Map = SnapshotData.m_Context.m_Map;
+		Summary.m_Context.m_MapDifficulty = SnapshotData.m_Context.m_MapDifficulty;
+		Summary.m_Context.m_MapStars = SnapshotData.m_Context.m_MapStars;
+		Summary.m_Context.m_TickSpeed = SnapshotData.m_Context.m_TickSpeed;
+		Summary.m_State = SnapshotData.m_State;
+		Summary.m_Result = SnapshotData.m_Result;
+		Summary.m_RunStartedTick = SnapshotData.m_RunStartedTick;
+		Summary.m_ActiveAnalysisTicks = SnapshotData.m_ActiveAnalysisTicks;
+		Summary.m_EndTick = SnapshotData.m_EndTick;
+		Summary.m_AuthoritativeFinishTimeMillis = SnapshotData.m_AuthoritativeFinishTimeMillis;
+		Summary.m_SavedAt = SnapshotData.m_SavedAt;
+		NewEntry.m_ParticipantCount = SnapshotData.m_vParticipants.size();
+		NewEntry.m_Offset = NewRunOffset;
+		NewEntry.m_Length = RunJson.size();
+		Index.m_vEntries.push_back(std::move(NewEntry));
+		const uint64_t NewCloseOffset = Index.m_RunsCloseOffset + Insertion.size();
+
+		const bool Profile = std::getenv("AMF_KILL_PROFILE") != nullptr;
+		const auto RewriteStart = Profile ? time_get_nanoseconds() : std::chrono::nanoseconds{};
+		const bool Rewritten = RewriteHistoryRangeAtomic(pStorage, Index.m_SourceSize, Index.m_RunsCloseOffset, Index.m_RunsCloseOffset, Insertion, Index.m_Source == "backup");
+		if(Profile)
+			log_info("amf-impact-profile", "scope=history-range-rewrite operation=append run_id=%llu source_bytes=%llu insertion_bytes=%zu success=%d duration_ms=%.3f",
+				static_cast<unsigned long long>(SnapshotData.m_RunId), static_cast<unsigned long long>(Index.m_SourceSize), Insertion.size(), Rewritten ? 1 : 0,
+				std::chrono::duration<double, std::milli>(time_get_nanoseconds() - RewriteStart).count());
+		if(!Rewritten)
+		{
+			return false;
+		}
+		*pEntries = std::move(Index.m_vEntries);
+		if(!WriteHistoryIndex(pStorage, "main", NewCloseOffset, pEntries))
+			log_warn("amf-impact", "appended run history but could not update its list index; it will be rebuilt on the next launch");
+		return true;
+	}
+
+	bool CPersistence::DeleteHistoryRunAtomic(IStorage *pStorage, uint64_t RunId, std::vector<SRunHistoryIndexEntry> *pEntries)
+	{
+		if(pStorage == nullptr || pEntries == nullptr || RunId == 0)
+			return false;
+		SHistoryIndexDocument Index;
+		if(!ReadCurrentHistoryIndex(pStorage, &Index))
+			return false;
+		const auto It = std::find_if(Index.m_vEntries.begin(), Index.m_vEntries.end(), [RunId](const SRunHistoryIndexEntry &Entry) {
+			return Entry.m_Summary.m_RunId == RunId;
+		});
+		if(It == Index.m_vEntries.end())
+			return false;
+		const size_t IndexOfEntry = static_cast<size_t>(It - Index.m_vEntries.begin());
+		uint64_t RangeStart = It->m_Offset;
+		uint64_t RangeEnd = It->m_Offset + It->m_Length;
+		if(Index.m_vEntries.size() > 1 && IndexOfEntry + 1 < Index.m_vEntries.size())
+			RangeEnd = Index.m_vEntries[IndexOfEntry + 1].m_Offset;
+		else if(Index.m_vEntries.size() > 1)
+		{
+			const uint64_t PreviousRunEnd = Index.m_vEntries[IndexOfEntry - 1].m_Offset + Index.m_vEntries[IndexOfEntry - 1].m_Length;
+			if(!FindPreviousRunSeparatorComma(pStorage, PreviousRunEnd, It->m_Offset, &RangeStart))
+				return false;
+		}
+		if(RangeStart > RangeEnd || RangeEnd > Index.m_RunsCloseOffset)
+			return false;
+		const uint64_t RemovedLength = RangeEnd - RangeStart;
+		if(!RemovedLength)
+			return false;
+		const bool Profile = std::getenv("AMF_KILL_PROFILE") != nullptr;
+		const auto RewriteStart = Profile ? time_get_nanoseconds() : std::chrono::nanoseconds{};
+		const bool Rewritten = RewriteHistoryRangeAtomic(pStorage, Index.m_SourceSize, RangeStart, RangeEnd, {}, Index.m_Source == "backup");
+		if(Profile)
+			log_info("amf-impact-profile", "scope=history-range-rewrite operation=delete run_id=%llu source_bytes=%llu removed_bytes=%llu success=%d duration_ms=%.3f",
+				static_cast<unsigned long long>(RunId), static_cast<unsigned long long>(Index.m_SourceSize), static_cast<unsigned long long>(RemovedLength), Rewritten ? 1 : 0,
+				std::chrono::duration<double, std::milli>(time_get_nanoseconds() - RewriteStart).count());
+		if(!Rewritten)
+			return false;
+		Index.m_vEntries.erase(Index.m_vEntries.begin() + IndexOfEntry);
+		for(SRunHistoryIndexEntry &Entry : Index.m_vEntries)
+		{
+			if(Entry.m_Offset >= RangeEnd)
+				Entry.m_Offset -= RemovedLength;
+			Entry.m_SourceIsBackup = false;
+		}
+		*pEntries = std::move(Index.m_vEntries);
+		if(!WriteHistoryIndex(pStorage, "main", Index.m_RunsCloseOffset - RemovedLength, pEntries))
+			log_warn("amf-impact", "deleted run history but could not update its list index; it will be rebuilt on the next launch");
+		return true;
+	}
+
+	static std::string PendingHistoryRunPath(uint64_t RunId, const char *pSuffix)
+	{
+		return "amf_impact/history-pending-run-" + std::to_string(RunId) + pSuffix;
+	}
+
+	static std::string PendingHistoryDeletePath(uint64_t RunId, const char *pSuffix)
+	{
+		return "amf_impact/history-pending-delete-" + std::to_string(RunId) + pSuffix;
+	}
+
+	static bool RemoveIfPresent(IStorage *pStorage, const std::string &Path)
+	{
+		return !pStorage->FileExists(Path.c_str(), IStorage::TYPE_SAVE) || pStorage->RemoveFile(Path.c_str(), IStorage::TYPE_SAVE);
+	}
+
+	struct SPendingHistoryRunLoad
+	{
+		uint64_t m_RunId;
+		SRunSnapshot *m_pSnapshot;
+	};
+
+	static bool ReadPendingHistoryRunDocument(const void *pJson, void *pUser)
+	{
+		if(pJson == nullptr || pUser == nullptr)
+			return false;
+		SPendingHistoryRunLoad *pLoad = static_cast<SPendingHistoryRunLoad *>(pUser);
+		return ReadRun(static_cast<const json_value *>(pJson), pLoad->m_pSnapshot) && pLoad->m_pSnapshot->m_RunId == pLoad->m_RunId;
+	}
+
+	struct SPendingHistoryDeleteLoad
+	{
+		uint64_t m_RunId;
+	};
+
+	static bool ReadPendingHistoryDeleteDocument(const void *pJson, void *pUser)
+	{
+		if(pJson == nullptr || pUser == nullptr)
+			return false;
+		const json_value *pRoot = static_cast<const json_value *>(pJson);
+		SPendingHistoryDeleteLoad *pLoad = static_cast<SPendingHistoryDeleteLoad *>(pUser);
+		return pRoot->type == json_object && ReadUint64(pRoot, "run_id", &pLoad->m_RunId) && pLoad->m_RunId != 0;
+	}
+
+	static int CollectPendingHistoryFile(const char *pName, int IsDirectory, int, void *pUser)
+	{
+		if(pName == nullptr || IsDirectory || pUser == nullptr)
+			return 0;
+		auto *pFiles = static_cast<std::vector<std::string> *>(pUser);
+		const std::string Name(pName);
+		if(Name.compare(0, 20, "history-pending-run-") == 0 || Name.compare(0, 23, "history-pending-delete-") == 0)
+			if(Name.size() > 5 && Name.compare(Name.size() - 5, 5, ".json") == 0)
+				pFiles->push_back(Name);
+		return 0;
+	}
+
+	static bool PendingHistoryFilenameRunId(const std::string &Filename, const char *pPrefix, uint64_t *pRunId)
+	{
+		if(pRunId == nullptr)
+			return false;
+		const size_t PrefixLength = std::strlen(pPrefix);
+		if(Filename.compare(0, PrefixLength, pPrefix) != 0 || Filename.size() <= PrefixLength + 5 ||
+			Filename.compare(Filename.size() - 5, 5, ".json") != 0)
+			return false;
+		const char *pBegin = Filename.data() + PrefixLength;
+		const char *pEnd = Filename.data() + Filename.size() - 5;
+		uint64_t RunId = 0;
+		const auto Parsed = std::from_chars(pBegin, pEnd, RunId);
+		if(Parsed.ec != std::errc{} || Parsed.ptr != pEnd || RunId == 0)
+			return false;
+		*pRunId = RunId;
+		return true;
+	}
+
+	bool CPersistence::SavePendingHistoryRun(IStorage *pStorage, const SRunSnapshot &SnapshotData)
+	{
+		if(pStorage == nullptr || SnapshotData.m_RunId == 0)
+			return false;
+		CJsonStringWriter Writer;
+		WriteRun(Writer, SnapshotData);
+		const std::string Data = Writer.GetOutputString();
+		const std::string Path = PendingHistoryRunPath(SnapshotData.m_RunId, ".json");
+		const std::string Temp = PendingHistoryRunPath(SnapshotData.m_RunId, ".tmp");
+		const std::string Backup = PendingHistoryRunPath(SnapshotData.m_RunId, ".bak");
+		return WriteAtomic(pStorage, Path.c_str(), Temp.c_str(), Backup.c_str(), Data);
+	}
+
+	bool CPersistence::LoadPendingHistoryRuns(IStorage *pStorage, std::vector<SRunSnapshot> *pSnapshots)
+	{
+		if(pStorage == nullptr || pSnapshots == nullptr)
+			return false;
+		std::vector<std::string> vFiles;
+		pStorage->ListDirectory(IStorage::TYPE_SAVE, "amf_impact", CollectPendingHistoryFile, &vFiles);
+		std::sort(vFiles.begin(), vFiles.end());
+		std::vector<SRunSnapshot> vLoaded;
+		for(const std::string &Filename : vFiles)
+		{
+			if(Filename.compare(0, 20, "history-pending-run-") != 0)
+				continue;
+			uint64_t RunId = 0;
+			if(!PendingHistoryFilenameRunId(Filename, "history-pending-run-", &RunId))
+				continue;
+			SRunSnapshot SnapshotData;
+			SPendingHistoryRunLoad Load{RunId, &SnapshotData};
+			const std::string Path = "amf_impact/" + Filename;
+			if(!ReadJson(pStorage, Path.c_str(), ReadPendingHistoryRunDocument, &Load))
+			{
+				log_warn("amf-impact", "could not read pending history snapshot %llu; leaving it in the recovery outbox", static_cast<unsigned long long>(RunId));
+				continue;
+			}
+			vLoaded.push_back(std::move(SnapshotData));
+		}
+		*pSnapshots = std::move(vLoaded);
+		return true;
+	}
+
+	bool CPersistence::RemovePendingHistoryRun(IStorage *pStorage, uint64_t RunId)
+	{
+		if(pStorage == nullptr || RunId == 0)
+			return false;
+		return RemoveIfPresent(pStorage, PendingHistoryRunPath(RunId, ".json")) &&
+			RemoveIfPresent(pStorage, PendingHistoryRunPath(RunId, ".tmp")) &&
+			RemoveIfPresent(pStorage, PendingHistoryRunPath(RunId, ".bak"));
+	}
+
+	bool CPersistence::SavePendingHistoryDelete(IStorage *pStorage, uint64_t RunId)
+	{
+		if(pStorage == nullptr || RunId == 0)
+			return false;
+		CJsonStringWriter Writer;
+		Writer.BeginObject();
+		Writer.WriteAttribute("run_id");
+		WriteUint64(Writer, RunId);
+		Writer.EndObject();
+		const std::string Data = Writer.GetOutputString();
+		const std::string Path = PendingHistoryDeletePath(RunId, ".json");
+		const std::string Temp = PendingHistoryDeletePath(RunId, ".tmp");
+		const std::string Backup = PendingHistoryDeletePath(RunId, ".bak");
+		return WriteAtomic(pStorage, Path.c_str(), Temp.c_str(), Backup.c_str(), Data);
+	}
+
+	bool CPersistence::LoadPendingHistoryDeletes(IStorage *pStorage, std::vector<uint64_t> *pRunIds)
+	{
+		if(pStorage == nullptr || pRunIds == nullptr)
+			return false;
+		std::vector<std::string> vFiles;
+		pStorage->ListDirectory(IStorage::TYPE_SAVE, "amf_impact", CollectPendingHistoryFile, &vFiles);
+		std::vector<uint64_t> vLoaded;
+		for(const std::string &Filename : vFiles)
+		{
+			if(Filename.compare(0, 23, "history-pending-delete-") != 0)
+				continue;
+			uint64_t RunId = 0;
+			if(!PendingHistoryFilenameRunId(Filename, "history-pending-delete-", &RunId))
+				continue;
+			SPendingHistoryDeleteLoad Load{0};
+			const std::string Path = "amf_impact/" + Filename;
+			if(!ReadJson(pStorage, Path.c_str(), ReadPendingHistoryDeleteDocument, &Load) || Load.m_RunId != RunId)
+			{
+				log_warn("amf-impact", "could not read pending history deletion %llu; leaving its tombstone for recovery", static_cast<unsigned long long>(RunId));
+				continue;
+			}
+			vLoaded.push_back(RunId);
+		}
+		std::sort(vLoaded.begin(), vLoaded.end());
+		vLoaded.erase(std::unique(vLoaded.begin(), vLoaded.end()), vLoaded.end());
+		*pRunIds = std::move(vLoaded);
+		return true;
+	}
+
+	bool CPersistence::RemovePendingHistoryDelete(IStorage *pStorage, uint64_t RunId)
+	{
+		if(pStorage == nullptr || RunId == 0)
+			return false;
+		return RemoveIfPresent(pStorage, PendingHistoryDeletePath(RunId, ".json")) &&
+			RemoveIfPresent(pStorage, PendingHistoryDeletePath(RunId, ".tmp")) &&
+			RemoveIfPresent(pStorage, PendingHistoryDeletePath(RunId, ".bak"));
+	}
+
+	bool CPersistence::SaveActive(IStorage *pStorage, const SRunSnapshot &SnapshotData, uint64_t NextRunId, uint64_t NextEventId, const char **ppFailureStage)
 	{
 		CJsonStringWriter Writer;
 		Writer.BeginObject();
@@ -1673,7 +2905,7 @@ namespace AmfImpact
 		WriteRun(Writer, SnapshotData);
 		Writer.EndObject();
 		const std::string Data = Writer.GetOutputString();
-		return WriteAtomic(pStorage, ACTIVE_FILE, ACTIVE_TEMP_FILE, ACTIVE_BACKUP_FILE, Data);
+		return WriteAtomic(pStorage, ACTIVE_FILE, ACTIVE_TEMP_FILE, ACTIVE_BACKUP_FILE, Data, ppFailureStage);
 	}
 
 	bool CPersistence::LoadActive(IStorage *pStorage, SRunSnapshot *pSnapshot, uint64_t *pNextRunId, uint64_t *pNextEventId)

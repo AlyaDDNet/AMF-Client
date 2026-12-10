@@ -22,6 +22,12 @@ Abort
 Add
 == Добавить
 
+Cursor as without stretch
+== Курсор без растяжения
+
+Element speed (-1 = global)
+== Скорость элемента (-1 = общая)
+
 Address
 == Адрес
 
@@ -777,6 +783,49 @@ Dummy copy
 
 Hammerfly dummy
 == Полёт с дамми
+
+Reset on switch
+== Сброс при переключении
+
+[BestClient]
+Admin Panel
+== Админ-панель
+
+[BestClient]
+Dummy pseudo
+== Псевдонажатие Dummy
+
+[BestClient]
+Reset on switch
+== Сброс при переключении
+
+[BestClient]
+Deepfly toggle
+== Deepfly вкл./выкл.
+
+[BestClient]
+45 deg bind
+== Бинд 45°
+
+[BestClient]
+Small sens bind
+== Малая сенса
+
+[BestClient]
+Left jump
+== Прыжок влево
+
+[BestClient]
+Right jump
+== Прыжок вправо
+
+[BestClient]
+Find teleport
+== Найти телепорт
+
+[BestClient]
+Find finish
+== Найти финиш
 
 Converse
 == Личный чат
@@ -2056,6 +2105,12 @@ Open the saves file
 Show FPS
 == Показывать FPS
 
+Display max FPS
+== Показывать максимальный FPS
+
+Shows the highest frame rate measured during each half-second interval instead of the average
+== Показывает максимальную частоту кадров за каждый интервал в полсекунды вместо средней
+
 Renders your frame rate in the top right
 == Отображает частоту кадров в правом верхнем углу
 
@@ -2114,6 +2169,8 @@ Name plates offset
 
 Show friend icon in name plates
 == Показывать иконку друга в именах
+Show friend icon in scoreboard
+== Показывать иконку друга в таблице очков
 
 Show client IDs on a separate line
 == Показывать ID клиента на отдельной линии
@@ -2676,39 +2733,60 @@ Off
 All
 == Все
 
+Hold Shift to be more precise.
+== Зажмите Shift для большей точности.
+
+Dummy is not connected
+== Дамми не подключён
+
 [Important alert message]
 Tap to dismiss…
-== Нажмите, чтобы отклонить…
+== Нажмите, чтобы закрыть…
 
 Initializing layers
-== Подготовка слоёв
+== Инициализация слоёв
 
 [Direct touch input]
 Relative aim
-== Относительный прицел
+== Относительное прицеливание
 
 [Predefined touch button behaviors]
 Joystick Relative Aim
-== Прицеливание по относительному положению джойстика
+== Относительное прицеливание на джойстике
 
 Virtual joystick which only aims and moves the mouse pointer relatively.
 == Виртуальный джойстик, который служит только для наведения и относительного перемещения указателя мыши.
 
 Credits
-== Благодарности
+== Авторы
+
+Teleport to cursor
+== Телепортация к курсору
+
+Teleport dummy to cursor
+== Телепортация дамми к курсору
+
+Practice
+== Режим практики
 
 [AntiPing: predict other players]
 Interact
-== Взаимодействовать
+== Взаимодействие
 
 Always predict frozen players
-== Всегда предсказывать замороженных игроков
+== Всегда предсказывать игроков во фризе
 
 No country flags match your filter criteria
-== Нет флагов, которые подходят под ваши критерии фильтрации.
+== Ни один флаг страны не подходит критериям ваших фильтров
 
 Join
 == Присоединиться
+
+not bound
+== 
+
+Show cursor
+== Показать курсор
 
 '%s' not bound.
 == '%s' не определено.
@@ -3200,6 +3278,9 @@ Hammer Mode:
 
 Hide for yourself
 == Скрыть для себя
+
+Hide above other players
+== Скрыть над другими
 
 Hide ghosts of frozen players
 == Скрывать призраков замороженных игроков
@@ -6155,6 +6236,9 @@ Spin speed
 == Скорость вращения
 Style the hook
 == Стилизовать крюк
+[AMF Client]
+Style the tip
+== Стилизовать кончик
 Suckers
 == Присоски
 Tentacle
@@ -6335,10 +6419,6 @@ Toggle the custom tint used for tune zones.
 == Включает пользовательскую окраску тюн-зон.
 
 [AMF Client]
-Standard
-== Стандартный
-
-[AMF Client]
 Red
 == Красный
 
@@ -6361,3 +6441,363 @@ White
 [AMF Client]
 Black
 == Чёрный
+
+[AMF Client]
+Miscellaneous
+== Разное
+
+[AMF Client]
+KoG.tw Player Statistics
+== KoG.tw — Статистика игрока
+
+[AMF Client]
+KoG.tw Player Search
+== Поиск игроков KoG.tw
+
+[AMF Client]
+The official KoG.tw player search opens in your browser.
+== Официальный поиск игроков KoG.tw откроется в браузере.
+
+[AMF Client]
+Opening the official KoG.tw player search...
+== Открываю официальный поиск игроков KoG.tw...
+
+[AMF Client]
+Cat Indicators
+== Индикаторы котика
+
+[AMF Client]
+Cat Style
+== Стиль котика
+
+[AMF Client Cat Style]
+Classic
+== Обычный
+
+[AMF Client Cat Style]
+Lunar
+== Лунный
+
+[AMF Client]
+Nickname
+== Никнейм
+
+[AMF Client]
+Enter a KoG.tw nickname
+== Введите никнейм KoG.tw
+
+[AMF Client]
+Search
+== Поиск
+
+[AMF Client]
+Searching KoG.tw...
+== Поиск на KoG.tw...
+
+[AMF Client]
+KoG.tw returned HTTP %d with a Cloudflare challenge.
+== KoG.tw вернул HTTP %d из-за проверки Cloudflare.
+
+[AMF Client]
+KoG.tw returned HTTP %d.
+== KoG.tw вернул HTTP %d.
+
+[AMF Client]
+KoG request failed due to a network error or timeout.
+== Ошибка сетевого запроса KoG или превышено время ожидания.
+
+[AMF Client]
+KoG returned an empty response.
+== KoG вернул пустой ответ.
+
+[AMF Client]
+KoG returned invalid JSON.
+== KoG вернул некорректный JSON.
+
+[AMF Client]
+KoG returned an HTML page instead of player data.
+== KoG вернул HTML-страницу вместо данных игрока.
+
+[AMF Client]
+KoG response is missing player data.
+== В ответе KoG отсутствуют данные игрока.
+
+[AMF Client]
+KoG returned no player records for this request.
+== KoG не вернул записи игроков для этого запроса.
+
+[AMF Client]
+KoG returned an unsupported player data format.
+== KoG вернул неподдерживаемый формат данных игрока.
+
+[AMF Client]
+No player profile was found for this nickname.
+== Игрок с таким никнеймом не найден.
+
+[AMF Client]
+KoG did not return a usable CSRF token.
+== KoG не вернул действительный CSRF-токен.
+
+[AMF Client]
+Could not prepare KoG session storage.
+== Не удалось подготовить хранилище сессии KoG.
+
+[AMF Client]
+Player
+== Игрок
+
+[AMF Client]
+Total points
+== Всего очков
+
+[AMF Client]
+Maps finished
+== Пройдено карт
+
+[AMF Client]
+Profile Overview
+== Обзор профиля
+
+[AMF Client]
+Rank
+== Место
+
+[AMF Client]
+Points
+== Очки
+
+[AMF Client]
+Season points
+== Очки сезона
+
+[AMF Client]
+Powers
+== Привилегии
+
+[AMF Client]
+Time played
+== Время в игре
+
+[AMF Client]
+Unfinished maps
+== Незавершённые карты
+
+[AMF Client]
+Tee
+== Тии
+
+[AMF Client]
+Body
+== Тело
+
+[AMF Client]
+Feet
+== Ноги
+
+[AMF Client]
+Map Categories
+== Категории карт
+
+[AMF Client]
+Easy
+== Лёгкая
+
+[AMF Client]
+Main
+== Основная
+
+[AMF Client]
+Hard
+== Сложная
+
+[AMF Client]
+Insane
+== Безумная
+
+[AMF Client]
+Extreme
+== Экстремальная
+
+[AMF Client]
+Solo
+== Соло
+
+[AMF Client]
+Moderate
+== Средняя
+
+[AMF Client]
+Recent Finishes
+== Последние финиши
+
+[AMF Client]
+Map
+== Карта
+
+[AMF Client]
+Date and time
+== Дата и время
+
+[AMF Client]
+Recent Teammates
+== Последние тиммейты
+
+[AMF Client]
+Teammate
+== Тиммейт
+
+[AMF Client]
+Shared finishes
+== Совместные финиши
+
+[AMF Client]
+Points History
+== История очков
+
+[AMF Client]
+Indicators
+== Индикаторы
+
+[AMF Client]
+Open HUD Editor
+== Открыть редактор HUD
+
+[AMF Client]
+KoG.tw player lookup and AMF indicators.
+== Поиск игроков KoG.tw и индикаторы AMF.
+
+[AMF Client]
+Hide
+== Скрыть
+
+[AMF Client]
+Show
+== Показать
+
+[AMF Client]
+Key Indicator
+== Индикатор клавиш
+[AMF Client]
+Show real hitbox
+== Показывать реальный хитбокс
+
+[AMF Client]
+Real hitbox dot color
+== Цвет точки хитбокса
+
+[AMF Client]
+Shows a small dot at the center of your real tee hitbox. This is visual only.
+== Показывает точку в центре реального хитбокса тии. Только визуальный эффект.
+
+[AMF Client]
+Smart AFK
+== Умный AFK
+
+[AMF Client]
+Conveniences
+== Удобства
+
+[AMF Client]
+Interface
+== Интерфейс
+
+[AMF Client]
+UI scale
+== Масштаб UI
+
+[AMF Client]
+Thunderstorm
+== Гроза
+
+[AMF Client]
+Lightning intensity
+== Интенсивность молний
+
+[AMF Client]
+Thunder sound
+== Звук грома
+
+[AMF Client]
+Tilt
+== Наклон
+
+[AMF Client]
+Uses the standard DDNet AFK threshold of 300 seconds; some servers may differ.
+== Использует стандартный порог AFK DDNet в 300 секунд; на некоторых серверах он может отличаться.
+
+[AMF Client]
+Shows how long other players have been AFK.
+== Показывает время AFK других игроков.
+
+[AMF Client]
+0.00-0.59 - Low
+== 0.00-0.59 - Низкий
+
+[AMF Client]
+0.60-1.00 - Medium
+== 0.60-1.00 - Средний
+
+[AMF Client]
+1.01-1.39 - Good
+== 1.01-1.39 - Хороший
+
+[AMF Client]
+1.40-1.60 - Excellent
+== 1.40-1.60 - Отличный
+
+[AMF Client]
+1.61-1.99 - Outstanding
+== 1.61-1.99 - Превосходный
+
+[AMF Client]
+2.00+ - Strong impact
+== 2.00+ - Сильное воздействие
+
+[AMF Client]
+0-40% - Poor
+== 0-40% - Плохая
+
+[AMF Client]
+41-59% - Good
+== 41-59% - Хорошая
+
+[AMF Client]
+60-75% - Excellent
+== 60-75% - Отличная
+
+[AMF Client]
+76-100% - Outstanding
+== 76-100% - Выдающаяся
+
+[AMF Client]
+< 0.00% - Terrible
+== < 0.00% - Ужасное
+
+[AMF Client]
+0.00-3.99% - Normal
+== 0.00-3.99% - Нормальное
+
+[AMF Client]
+4.00-5.99% - Good
+== 4.00-5.99% - Хорошее
+
+[AMF Client]
+6.00-10.00% - Excellent
+== 6.00-10.00% - Отличное
+
+[AMF Client]
+> 10.00% - Outstanding
+== > 10.00% - Выдающееся
+
+[AMF Client]
+Old
+== Старый
+
+[AMF Client]
+New
+== Новый
+
+[AMF Client]
+Advanced
+== Расширенный
+

@@ -51,12 +51,14 @@ class CUpdater : public IUpdater
 	char m_aLatestVersion[64];
 	char m_aArchiveName[128];
 	char m_aArchiveUrl[2048];
+	char m_aArchiveDigest[65];
 	char m_aArchivePath[IO_MAX_PATH_LENGTH];
 
 	void ResetTask() REQUIRES(!m_Lock);
 	void StartReleaseFetch() REQUIRES(!m_Lock);
 	void ParseReleaseTask() REQUIRES(!m_Lock);
 	void StartArchiveDownload() REQUIRES(!m_Lock);
+	void CleanupLegacyUpdater();
 	bool LaunchUpdaterAndQuit() REQUIRES(!m_Lock);
 	bool LaunchPortableInstallMigration() REQUIRES(!m_Lock);
 

@@ -91,6 +91,8 @@ namespace FontIcon
 	inline const char *const UNDO = "\uF2EA";
 	inline const char *const USER = "\uF007";
 	inline const char *const VIDEO = "\uF03D";
+	inline const char *const VOLUME_HIGH = "\uF028";
+	inline const char *const VOLUME_XMARK = "\uF6A9";
 	inline const char *const XMARK = "\uF00D";
 
 	// TClient icons retained from the current AMF presentation.

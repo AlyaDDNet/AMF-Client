@@ -208,17 +208,25 @@ TEST(HudLayout, CanonicalDefaultsAndPersistenceRoundTrips)
 
 	// Loading a pre-existing custom layout must keep its literal coordinates;
 	// changing the canonical default does not rewrite it at startup.
-	const std::string ExistingKillfeedLayout = "hud_layout_set 17 420.000 71.000 100 0 0 1711276032 1 0";
+	constexpr unsigned HighBitBackgroundColor = 0xF1234567U;
+	const std::string ExistingKillfeedLayout = "hud_layout_set 17 420.000 71.000 100 0 0 " + std::to_string(HighBitBackgroundColor) + " 1 0";
 	Context.Execute(ExistingKillfeedLayout);
 	const auto ExistingKillfeed = HudLayout::Get(HudLayout::MODULE_KILLFEED, HudLayout::CANVAS_WIDTH, HudLayout::CANVAS_HEIGHT);
 	EXPECT_FLOAT_EQ(ExistingKillfeed.m_X, 420.0f);
 	EXPECT_FLOAT_EQ(ExistingKillfeed.m_Y, 71.0f);
+	EXPECT_EQ(ExistingKillfeed.m_BackgroundColor, HighBitBackgroundColor);
 	EXPECT_TRUE(HudLayout::HasPositionOverride(HudLayout::MODULE_KILLFEED));
 	Context.m_ConfigManager.m_vLines.clear();
 	ASSERT_TRUE(Context.m_ConfigManager.SaveDomain(ConfigDomain::AMFHUDLAYOUT));
 	const std::string *pExistingKillfeedLine = FindLayoutLine(Context.m_ConfigManager, HudLayout::MODULE_KILLFEED);
 	ASSERT_NE(pExistingKillfeedLine, nullptr);
 	EXPECT_NE(pExistingKillfeedLine->find("hud_layout_set 17 420.000 71.000"), std::string::npos);
+	const std::string SavedKillfeedLine = *pExistingKillfeedLine;
+	EXPECT_NE(SavedKillfeedLine.find(std::to_string(HighBitBackgroundColor)), std::string::npos);
+	HudLayout::ResetSettings(HudLayout::MODULE_KILLFEED);
+	Context.Execute(SavedKillfeedLine);
+	const auto ReloadedKillfeed = HudLayout::Get(HudLayout::MODULE_KILLFEED, HudLayout::CANVAS_WIDTH, HudLayout::CANVAS_HEIGHT);
+	EXPECT_EQ(ReloadedKillfeed.m_BackgroundColor, HighBitBackgroundColor);
 
 	// A previously saved source-default row is also kept verbatim on ordinary
 	// load/save; adopting a new default is not a startup migration.

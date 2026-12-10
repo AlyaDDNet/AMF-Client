@@ -75,6 +75,8 @@ TEST(MusicPlayerArtwork, SameTrackThumbnailRefreshIsBoundedAndNewTracksRefreshIm
 	EXPECT_TRUE(AmfMusicPlayerArtwork::ShouldRefreshThumbnail("session|track-a", "session|track-a", FirstRead + 1000, FirstRead));
 	EXPECT_TRUE(AmfMusicPlayerArtwork::ShouldRefreshThumbnail("session|track-b", "session|track-a", FirstRead + 1, FirstRead));
 	EXPECT_TRUE(AmfMusicPlayerArtwork::ShouldRefreshThumbnail("session|track-a", "", FirstRead + 1, 0));
+	EXPECT_TRUE(AmfMusicPlayerArtwork::ShouldReuseCachedThumbnail("session|track-a", "session|track-a", "session|track-a", FirstRead + 500, FirstRead, false));
+	EXPECT_FALSE(AmfMusicPlayerArtwork::ShouldReuseCachedThumbnail("session|track-a", "session|track-a", "session|track-a", FirstRead + 500, FirstRead, true));
 }
 
 TEST(MusicPlayerArtwork, MissingThumbnailFallsBackAndLateThumbnailIsProcessed)
@@ -85,6 +87,35 @@ TEST(MusicPlayerArtwork, MissingThumbnailFallsBackAndLateThumbnailIsProcessed)
 	EXPECT_FALSE(AmfMusicPlayerArtwork::IsLoadable(false, false));
 	EXPECT_NE(NoArtworkKey, ArtworkKey);
 	EXPECT_TRUE(AmfMusicPlayerArtwork::ShouldProcessKey(ArtworkKey, NoArtworkKey, 100, 0));
+}
+
+TEST(MusicPlayerArtwork, MissingMediaPropertiesNeverRequestsThumbnailAndCanRetryLater)
+{
+	struct SMediaPropertiesFixture
+	{
+		bool m_Available;
+		int *m_pThumbnailReads;
+
+		explicit operator bool() const { return m_Available; }
+		int Thumbnail() const
+		{
+			++*m_pThumbnailReads;
+			return 1;
+		}
+	};
+
+	int ThumbnailReads = 0;
+	const SMediaPropertiesFixture Missing{false, &ThumbnailReads};
+	EXPECT_FALSE(AmfMusicPlayerArtwork::WithAvailableMediaProperties(Missing, [&](const auto &Properties) {
+		(void)Properties.Thumbnail();
+	}));
+	EXPECT_EQ(ThumbnailReads, 0);
+
+	const SMediaPropertiesFixture Available{true, &ThumbnailReads};
+	EXPECT_TRUE(AmfMusicPlayerArtwork::WithAvailableMediaProperties(Available, [&](const auto &Properties) {
+		(void)Properties.Thumbnail();
+	}));
+	EXPECT_EQ(ThumbnailReads, 1);
 }
 
 TEST(MusicPlayerArtwork, SameLengthArtworkRevisionInvalidatesCache)

@@ -19,6 +19,7 @@
 #include <game/client/projectile_data.h>
 #include <game/mapitems.h>
 
+#include <game/client/components/tclient/amf_pickup_visual_policy.h>
 
 void CItems::RenderProjectile(const CProjectileData *pCurrent, int ItemId, const CScreenRect &ScreenRect)
 {
@@ -88,6 +89,8 @@ void CItems::RenderProjectile(const CProjectileData *pCurrent, int ItemId, const
 	vec2 Pos = CalcPos(pCurrent->m_StartPos, pCurrent->m_StartVel, Curvature, Speed, Ct);
 	if(!ScreenRect.Inside(Pos))
 		return;
+	if(!GameClient()->OptimizerAllowRenderPos(Pos))
+		return;
 	vec2 PrevPos = CalcPos(pCurrent->m_StartPos, pCurrent->m_StartVel, Curvature, Speed, Ct - 0.001f);
 
 	float Alpha = 1.f;
@@ -134,15 +137,12 @@ void CItems::RenderPickup(const CNetObj_Pickup *pPrev, const CNetObj_Pickup *pCu
 	int QuadOffset = 2;
 	float IntraTick = IsPredicted ? Client()->PredIntraGameTick(g_Config.m_ClDummy) : Client()->IntraGameTick(g_Config.m_ClDummy);
 	vec2 Pos = mix(vec2(pPrev->m_X, pPrev->m_Y), vec2(pCurrent->m_X, pCurrent->m_Y), IntraTick);
-	if(pCurrent->m_Type == POWERUP_HEALTH)
+	if(!GameClient()->OptimizerAllowRenderPos(Pos))
+		return;
+	if(AmfPickupVisualPolicy::UsesHealthSprite(pCurrent->m_Type))
 	{
 		QuadOffset = m_PickupHealthOffset;
 		Graphics()->TextureSet(GameClient()->m_GameSkin.m_SpritePickupHealth);
-	}
-	else if(pCurrent->m_Type == POWERUP_FREEZE)
-	{
-		QuadOffset = m_PickupFreezeOffset;
-		Graphics()->TextureSet(GameClient()->m_GameSkin.m_SpritePickupFreeze);
 	}
 	else if(pCurrent->m_Type == POWERUP_ARMOR)
 	{
@@ -243,6 +243,8 @@ void CItems::RenderFlag(const CNetObj_Flag *pPrev, const CNetObj_Flag *pCurrent,
 				(pCurrent->m_Team == TEAM_BLUE && pPrevGameData->m_FlagCarrierBlue != pCurGameData->m_FlagCarrierBlue)))
 			Pos = vec2(pCurrent->m_X, pCurrent->m_Y);
 	}
+	if(!GameClient()->OptimizerAllowRenderPos(Pos))
+		return;
 
 	float Size = 42.0f;
 	int QuadOffset;
@@ -335,7 +337,14 @@ void CItems::RenderLaser(const CLaserData *pCurrent, bool IsPredicted)
 		TicksHead *= (((pCurrent->m_Subtype >> 1) % 3) * 4.0f) + 1;
 		TicksHead *= (pCurrent->m_Subtype & 1) ? -1 : 1;
 	}
+	if(!GameClient()->OptimizerAllowRenderPos((pCurrent->m_From + pCurrent->m_To) * 0.5f))
+		return;
 	RenderLaser(pCurrent->m_From, pCurrent->m_To, OuterColor, InnerColor, Ticks, TicksHead, Type);
+}
+
+void CItems::RenderLaserData(const CLaserData *pCurrent)
+{
+	RenderLaser(pCurrent, false);
 }
 
 void CItems::RenderLaser(vec2 From, vec2 Pos, ColorRGBA OuterColor, ColorRGBA InnerColor, float TicksBody, float TicksHead, int Type) const
@@ -515,20 +524,24 @@ void CItems::OnRender()
 				continue;
 			RenderLaser(&Data, true);
 		}
-		for(auto *pPickup = (CPickup *)PrevPredictedWorld.FindFirst(CGameWorld::ENTTYPE_PICKUP); pPickup; pPickup = (CPickup *)pPickup->NextEntity())
-		{
-			if(!IsSuper && pPickup->m_Layer == LAYER_SWITCH && pPickup->m_Number > 0 && pPickup->m_Number < (int)aSwitchers.size() && !aSwitchers[pPickup->m_Number].m_aStatus[SwitcherTeam] && BlinkingPickup)
-				continue;
+	}
 
-			if(pPickup->InDDNetTile())
+	if(UsePredicted || GameClient()->m_FastPractice.Active())
+	{
+		CGameWorld &PickupWorld = GameClient()->m_FastPractice.Active() ? GameClient()->m_FastPractice.PracticePrevWorld() : GameClient()->m_FastPrevPredictedWorld;
+		const auto &vSwitchers = GameClient()->m_FastPractice.Active() ? GameClient()->m_FastPractice.PracticeWorld().Switchers() : aSwitchers;
+		for(auto *pPickup = (CPickup *)PickupWorld.FindFirst(CGameWorld::ENTTYPE_PICKUP); pPickup; pPickup = (CPickup *)pPickup->NextEntity())
+		{
+			if(!IsSuper && pPickup->m_Layer == LAYER_SWITCH && pPickup->m_Number > 0 && pPickup->m_Number < (int)vSwitchers.size() && !vSwitchers[pPickup->m_Number].m_aStatus[SwitcherTeam] && BlinkingPickup)
+				continue;
+			if(!pPickup->InDDNetTile() && !GameClient()->m_FastPractice.Active())
+				continue;
+			if(auto *pPrev = (CPickup *)PickupWorld.GetEntity(pPickup->GetId(), CGameWorld::ENTTYPE_PICKUP))
 			{
-				if(auto *pPrev = (CPickup *)PrevPredictedWorld.GetEntity(pPickup->GetId(), CGameWorld::ENTTYPE_PICKUP))
-				{
-					CNetObj_Pickup Data, Prev;
-					pPickup->FillInfo(&Data);
-					pPrev->FillInfo(&Prev);
-					RenderPickup(&Prev, &Data, true, pPickup->Flags());
-				}
+				CNetObj_Pickup Data, Prev;
+				pPickup->FillInfo(&Data);
+				pPrev->FillInfo(&Prev);
+				RenderPickup(&Prev, &Data, true, pPickup->Flags());
 			}
 		}
 	}
@@ -568,6 +581,8 @@ void CItems::OnRender()
 		else if(Item.m_Type == NETOBJTYPE_PICKUP || Item.m_Type == NETOBJTYPE_DDNETPICKUP)
 		{
 			CPickupData Data = ExtractPickupInfo(Item.m_Type, pData, pEntEx);
+			if(GameClient()->m_FastPractice.Active() && GameClient()->m_FastPractice.HasPracticePickup(Data.m_Pos, Data.m_Type, Data.m_Subtype))
+				continue;
 			if(!ScreenRectPickup.Inside(Data.m_Pos))
 				continue;
 			bool Inactive = !IsSuper && Data.m_SwitchNumber > 0 && Data.m_SwitchNumber < (int)aSwitchers.size() && !aSwitchers[Data.m_SwitchNumber].m_aStatus[SwitcherTeam];
@@ -594,6 +609,8 @@ void CItems::OnRender()
 			}
 
 			CLaserData Data = ExtractLaserInfo(Item.m_Type, pData, &GameClient()->m_GameWorld, pEntEx);
+			if(Data.m_Type == LASERTYPE_DOOR && GameClient()->m_FastPractice.Active() && GameClient()->m_FastPractice.UsingMapDoors())
+				continue;
 			if(!IsLaserInside(Data))
 				continue;
 			bool Inactive = !IsSuper && Data.m_SwitchNumber > 0 && Data.m_SwitchNumber < (int)aSwitchers.size() && !aSwitchers[Data.m_SwitchNumber].m_aStatus[SwitcherTeam];

@@ -64,6 +64,10 @@ public:
 	void SkipByFileTime(bool SkipByFileTime) { m_SkipByFileTime = SkipByFileTime; }
 	void IpResolve(IPRESOLVE IpResolve) { m_IpResolve = IpResolve; }
 	void FailOnErrorStatus(bool FailOnErrorStatus) { m_FailOnErrorStatus = FailOnErrorStatus; }
+	// Permit plain HTTP for this request only. Requests use HTTPS by default.
+	void AllowHttp(bool Allow) { m_AllowHttp = Allow; }
+	void CookieFile(const char *pFilename);
+	void AllowCurlVerbose(bool Allow) { m_AllowCurlVerbose = Allow; }
 	// Download to memory only. Get the result via `Result*`.
 	void WriteToMemory();
 	// Download to filesystem and memory.
@@ -125,6 +129,8 @@ public:
 	const SHA256_DIGEST &ResultSha256() const;
 
 	int StatusCode() const;
+	const char *ResponseContentType() const { return m_aResponseContentType; }
+	const char *ResponseCfMitigated() const { return m_aResponseCfMitigated; }
 	std::optional<int64_t> ResultAgeSeconds() const;
 	std::optional<int64_t> ResultLastModified() const;
 
@@ -152,6 +158,8 @@ protected:
 	bool m_SkipByFileTime = true;
 	IPRESOLVE m_IpResolve = IPRESOLVE::WHATEVER;
 	bool m_FailOnErrorStatus = true;
+	bool m_AllowHttp = false;
+	bool m_AllowCurlVerbose = true;
 	bool m_ValidateBeforeOverwrite = false;
 	std::optional<SHA256_DIGEST> m_ExpectedSha256 = std::nullopt;
 	int64_t m_IfModifiedSince = -1;
@@ -161,6 +169,8 @@ protected:
 	SHA256_CTX m_ActualSha256Ctx;
 	uint64_t m_ResponseLength = 0;
 	int m_StatusCode = 0;
+	char m_aResponseContentType[128] = "";
+	char m_aResponseCfMitigated[64] = "";
 	std::optional<int64_t> m_ResultDate = std::nullopt;
 	std::optional<int64_t> m_ResultLastModified = std::nullopt;
 
@@ -176,6 +186,7 @@ protected:
 	char m_aDestAbsoluteTmp[IO_MAX_PATH_LENGTH] = "";
 	char m_aDestAbsolute[IO_MAX_PATH_LENGTH] = "";
 	char m_aDest[IO_MAX_PATH_LENGTH] = "";
+	char m_aCookieFile[IO_MAX_PATH_LENGTH] = "";
 
 	// Progress
 	std::atomic<double> m_Size = 0.0;

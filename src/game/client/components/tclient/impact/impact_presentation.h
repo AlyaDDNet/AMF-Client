@@ -38,12 +38,12 @@ namespace AmfImpact
 	};
 
 	inline constexpr std::array<const char *, 6> gs_aImpactTooltipText = {
-		"Воздействие",
-		"< 0.00% - Ужасное",
-		"0.00-3.99% - Нормальное",
-		"4.00-5.99% - Хорошее",
-		"6.00-10.00% - Отличное",
-		"> 10.00% - Выдающееся",
+		"Impact",
+		"< 0.00% - Terrible",
+		"0.00-3.99% - Normal",
+		"4.00-5.99% - Good",
+		"6.00-10.00% - Excellent",
+		"> 10.00% - Outstanding",
 	};
 
 	EImpactDisplayColor ClassifyImpactDisplayColor(double FinalImpact);

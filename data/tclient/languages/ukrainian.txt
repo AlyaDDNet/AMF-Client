@@ -979,8 +979,8 @@ About the project
 == Про проєкт
 
 [AMF Client Info]
-AMF Client 2.0 - Nova Edition is a custom client based on Best Client and DDNet 20.1. This foundation is extended with AMF Client features, interface and capabilities. AMF Client is owned by alya?. Artificial intelligence, including OpenAI Codex, is used to develop the client and write code.
-== AMF Client 2.0 - Nova Edition - користувацький клієнт, створений на базі Best Client і DDNet 20.1. На цій основі AMF Client додає власні функції, інтерфейс і можливості. AMF Client належить alya?. Під час розробки клієнта та написання коду використовується штучний інтелект OpenAI Codex.
+AMF Client 2.1 — Nova Edition is a custom client based on Best Client and DDNet 20.1. This foundation is extended with AMF Client features, interface and capabilities. AMF Client is owned by alya?. Artificial intelligence, including OpenAI Codex, is used to develop the client and write code.
+== AMF Client 2.1 — Nova Edition - користувацький клієнт, створений на базі Best Client і DDNet 20.1. На цій основі AMF Client додає власні функції, інтерфейс і можливості. AMF Client належить alya?. Під час розробки клієнта та написання коду використовується штучний інтелект OpenAI Codex.
 
 [AMF Client Info]
 Foundation: Best Client · Game base: DDNet 20.1 · Edition: Nova Edition
@@ -1088,6 +1088,12 @@ Smoothing
 Latency compensation
 == Компенсація затримки
 
+Input Debounce
+== Дебаунс введення
+
+Keeps short input taps that would otherwise fall between simulation ticks.
+== Зберігає короткі натискання, які інакше могли б не потрапити в ігровий тик.
+
 Interpolation
 == Інтерполяція
 
@@ -1140,6 +1146,22 @@ Right of nickname
 [AMF Client]
 Hide for yourself
 == Сховати для себе
+
+[AMF Client]
+Hide above other players
+== Приховати над іншими
+
+[AMF Client]
+Cat Style
+== Стиль котика
+
+[AMF Client Cat Style]
+Classic
+== Звичайний
+
+[AMF Client Cat Style]
+Lunar
+== Місячний
 
 [AMF Client]
 Preview
@@ -1246,6 +1268,14 @@ Enables smooth HUD/interface animations.
 [AMF Client]
 Adds smooth transitions to HUD elements, chat, notifications and menus.
 == Додає плавні переходи для елементів HUD, чату, сповіщень і меню.
+
+[AMF Client]
+Smart AFK
+== Розумний AFK
+
+[AMF Client]
+Uses the standard DDNet AFK threshold of 300 seconds; some servers may differ.
+== Використовує стандартний поріг AFK DDNet у 300 секунд; на деяких серверах він може відрізнятися.
 
 [AMF Client]
 Shows the AMF Client icon next to supported player names.
@@ -1555,20 +1585,12 @@ Smoothly shows text blocks without delaying typed characters.
 == Плавно показує текстові блоки, не затримуючи введення символів.
 
 [AMF Client]
-Adds a lightweight background dim behind animated containers.
-== Додає легке затемнення фону анімованих контейнерів.
-
-[AMF Client]
 Adds a small container offset when an element appears or disappears.
 == Додає невеликий зсув контейнера під час появи та зникнення.
 
 [AMF Client]
 Sets the base speed of interface animations.
 == Встановлює базову швидкість анімацій інтерфейсу.
-
-[AMF Client]
-Sets the strength of the animated container background dim.
-== Визначає силу затемнення фону анімованого контейнера.
 
 [AMF Client]
 Sets how far animated containers move.
@@ -1593,14 +1615,6 @@ Smoothly shows new chat messages.
 [AMF Client]
 Sets a new message animation duration; zero uses the base duration.
 == Встановлює тривалість появи нового повідомлення; нуль використовує загальну тривалість.
-
-[AMF Client]
-Backdrop dimming
-== Затемнення тла
-
-[AMF Client]
-Backdrop darkness
-== Сила затемнення
 
 [AMF Client]
 Smooth text caret
@@ -1641,10 +1655,6 @@ Adds smooth animations to the HUD, chat, menus, notifications and other interfac
 [AMF Client]
 Smoothly shows and hides the chat without delaying text input.
 == Плавно показує та приховує чат без затримки введення тексту.
-
-[AMF Client]
-Adds a lightweight dim behind animated containers.
-== Додає легке затемнення за анімованими контейнерами.
 
 [AMF Client]
 Adds a small container movement when it appears or disappears.
@@ -2432,6 +2442,10 @@ Gradient Strength
 == Сила градієнта
 
 [AMF Client]
+Gradient Animation Speed (0 = off)
+== Швидкість анімації градієнта (0 = вимк.)
+
+[AMF Client]
 Left
 == Ліворуч
 
@@ -2536,8 +2550,8 @@ Reverting in %d seconds
 == Повернення через %d с
 
 [AMF Client]
-This feature is blocked on this server
-== Ця функція заблокована на цьому сервері
+Unavailable while camera zoom is disabled
+== Недоступно, коли масштабування камери вимкнено
 
 [AMF Client]
 Mouse Indicator
@@ -3404,6 +3418,10 @@ Style the hook
 == Стилізувати гак
 
 [AMF Client]
+Style the tip
+== Стилізувати кінчик
+
+[AMF Client]
 Suckers
 == Присоски
 
@@ -3448,8 +3466,52 @@ Wall arcs
 == Електричні дуги на стіні
 
 [AMF Client]
+Display max FPS
+== Показувати максимальний FPS
+
+[AMF Client]
+Element speed (-1 = global)
+== Швидкість елемента (-1 = загальна)
+
+[AMF Client]
 Weather
 == Погода
+
+[AMF Client]
+Snow size
+== Розмір сніжинок
+
+[AMF Client]
+Snow speed
+== Швидкість снігу
+
+[AMF Client]
+Rain size
+== Розмір дощу
+
+[AMF Client]
+Rain speed
+== Швидкість дощу
+
+[AMF Client]
+Rain tilt
+== Нахил дощу
+
+[AMF Client]
+Firefly size
+== Розмір світлячків
+
+[AMF Client]
+Firefly speed
+== Швидкість світлячків
+
+[AMF Client]
+Dust size
+== Розмір пилу
+
+[AMF Client]
+Dust speed
+== Швидкість пилу
 
 [AMF Client]
 Weather type
@@ -3526,3 +3588,103 @@ Enable Nuke effects
 [AMF Client]
 Nuke size
 == Розмір ядерного вибуху
+
+[AMF Client]
+Cursor as without stretch
+== Курсор без розтягування
+
+[AMF Client]
+Website
+== Сайт
+
+[AMF Client]
+Official AMF Client website.
+== Офіційний вебсайт AMF Client.
+
+[AMF Client]
+Show real hitbox
+== Показувати реальний хітбокс
+
+[AMF Client]
+Real hitbox dot color
+== Колір точки хітбокса
+
+[AMF Client]
+Shows a small dot at the center of your real tee hitbox. This is visual only.
+== Показує точку в центрі реального хітбокса тії. Лише візуальний ефект.
+
+[AMF Client]
+0.00-0.59 - Low
+== 0.00-0.59 - Низький
+
+[AMF Client]
+0.60-1.00 - Medium
+== 0.60-1.00 - Середній
+
+[AMF Client]
+1.01-1.39 - Good
+== 1.01-1.39 - Хороший
+
+[AMF Client]
+1.40-1.60 - Excellent
+== 1.40-1.60 - Відмінний
+
+[AMF Client]
+1.61-1.99 - Outstanding
+== 1.61-1.99 - Чудовий
+
+[AMF Client]
+2.00+ - Strong impact
+== 2.00+ - Сильний вплив
+
+[AMF Client]
+0-40% - Poor
+== 0-40% - Погана
+
+[AMF Client]
+41-59% - Good
+== 41-59% - Хороша
+
+[AMF Client]
+60-75% - Excellent
+== 60-75% - Відмінна
+
+[AMF Client]
+76-100% - Outstanding
+== 76-100% - Видатна
+
+[AMF Client]
+< 0.00% - Terrible
+== < 0.00% - Жахливий
+
+[AMF Client]
+0.00-3.99% - Normal
+== 0.00-3.99% - Нормальний
+
+[AMF Client]
+4.00-5.99% - Good
+== 4.00-5.99% - Хороший
+
+[AMF Client]
+6.00-10.00% - Excellent
+== 6.00-10.00% - Відмінний
+
+[AMF Client]
+> 10.00% - Outstanding
+== > 10.00% - Видатний
+
+[AMF Client]
+Conveniences
+== Зручності
+
+[AMF Client]
+Interface
+== Інтерфейс
+
+[AMF Client]
+UI scale
+== Масштаб UI
+
+[AMF Client]
+Thunderstorm
+== Гроза

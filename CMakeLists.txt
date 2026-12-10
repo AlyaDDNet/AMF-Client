@@ -59,11 +59,19 @@ if(AMF_CLIENT_VERSION_LINE MATCHES "^#define AMF_CLIENT_VERSION \"([0-9]+)\\.([0
 else()
   message(FATAL_ERROR "Couldn't parse AMF_CLIENT_VERSION from src/game/version.h")
 endif()
+if(AMF_CLIENT_VERSION_MAJOR STREQUAL "2" AND AMF_CLIENT_VERSION_MINOR STREQUAL "1" AND AMF_CLIENT_VERSION_PATCH STREQUAL "0")
+  # The public 2.0.1 updater rejects packages whose manifest omits its legacy updater filename.
+  # This one bridge package carries the protected v2 binary under that compatibility name.
+  set(AMF_LEGACY_UPDATER_COMPATIBILITY_ALIAS TRUE)
+else()
+  set(AMF_LEGACY_UPDATER_COMPATIBILITY_ALIAS FALSE)
+endif()
 file(STRINGS src/game/version.h AMF_CLIENT_VERSION_DISPLAY_LINE
   LIMIT_COUNT 1
   REGEX "^#define AMF_CLIENT_VERSION_DISPLAY ")
-if(AMF_CLIENT_VERSION_DISPLAY_LINE MATCHES "^#define AMF_CLIENT_VERSION_DISPLAY \"(.+)\"$")
+if(AMF_CLIENT_VERSION_DISPLAY_LINE MATCHES "^#define AMF_CLIENT_VERSION_DISPLAY \"([^\"]+)\"$")
   set(AMF_CLIENT_VERSION_DISPLAY "AMF Client ${CMAKE_MATCH_1}")
+  string(REPLACE "\\u2014" "—" AMF_CLIENT_VERSION_DISPLAY "${AMF_CLIENT_VERSION_DISPLAY}")
 else()
   set(AMF_CLIENT_VERSION_DISPLAY "AMF Client ${AMF_CLIENT_VERSION_LABEL}")
 endif()
@@ -834,6 +842,7 @@ if(TARGET_OS STREQUAL "windows")
   list(APPEND PLATFORM_LIBS advapi32.lib) # Reg* and Crypt* functions
   list(APPEND PLATFORM_LIBS bcrypt.lib userenv.lib) # for Rust (https://github.com/rust-lang/rust/issues/91974)
   list(APPEND PLATFORM_LIBS ole32.lib) # CoInitialize(Ex)
+  list(APPEND PLATFORM_LIBS windowscodecs.lib) # WIC-based system app icon conversion
   list(APPEND PLATFORM_LIBS shell32.lib)
   list(APPEND PLATFORM_LIBS ntdll.lib) # https://github.com/ddnet/ddnet/issues/6725
   list(APPEND PLATFORM_LIBS uuid.lib) # FOLDERID_RoamingAppData
@@ -1240,6 +1249,7 @@ set(EXPECTED_DATA
   assets/entities/license.txt
   assets/game/game_06.png
   audio/amf_run_reset.wv
+  audio/amf_thunder.wv
   audio/foley_body_impact-01.wv
   audio/foley_body_impact-02.wv
   audio/foley_body_impact-03.wv
@@ -2095,6 +2105,7 @@ set(EXPECTED_DATA
 
 list(APPEND EXPECTED_DATA
   amfclient/amf_cat.png
+  amfclient/amf_cat_lunar.png
   amfclient/gui_settings.png
   amfclient/keystrokes/mouse.png
   amfclient/keystrokes/mouse_white.png
@@ -2763,6 +2774,7 @@ if(CLIENT)
     checksum.h
     client.cpp
     client.h
+    client_identity.h
     config_migrations.h
     demoedit.cpp
     demoedit.h
@@ -2804,7 +2816,9 @@ if(CLIENT)
     text.cpp
     updater.cpp
     updater.h
+    updater_archive_policy.h
     updater_launch_policy.h
+    updater_version_policy.h
     video.cpp
     video.h
     warning.cpp
@@ -2819,6 +2833,10 @@ if(CLIENT)
     component.h
     components/background.cpp
     components/background.h
+    components/bestclient/admin_panel.cpp
+    components/bestclient/admin_panel.h
+    components/bestclient/quick_binds.cpp
+    components/bestclient/quick_binds.h
     components/binds.cpp
     components/binds.h
     components/broadcast.cpp
@@ -2909,6 +2927,7 @@ if(CLIENT)
     components/player_render_state.h
     components/players.cpp
     components/players.h
+    components/smart_afk_timer.h
     components/race_demo.cpp
     components/race_demo.h
     components/scoreboard.cpp
@@ -2927,6 +2946,9 @@ if(CLIENT)
     components/tclient/amf_auto_margin.h
     components/tclient/amf_client_indicator.cpp
     components/tclient/amf_client_indicator.h
+    components/tclient/amf_client_indicator_policy.h
+    components/tclient/amf_font_policy.h
+    components/tclient/amf_kog_stats.h
     components/tclient/amf_gradient.cpp
     components/tclient/amf_gradient.h
     components/tclient/amf_hud_editor.cpp
@@ -3042,8 +3064,11 @@ if(CLIENT)
     components/tclient/music_player/music_player.cpp
     components/tclient/music_player/music_player.h
     components/tclient/music_player/music_player_artwork.h
+    components/tclient/music_player/music_player_controls.h
     components/tclient/music_player/music_player_lyrics.cpp
     components/tclient/music_player/music_player_lyrics.h
+    components/tclient/music_player/music_player_uia.cpp
+    components/tclient/music_player/music_player_uia.h
     components/tclient/music_player/media_decoder.cpp
     components/tclient/music_player/media_decoder.h
     components/tclient/music_player/visualizer/analyzer.cpp
@@ -3094,8 +3119,6 @@ if(CLIENT)
     components/tclient/translate.h
     components/tclient/warlist.cpp
     components/tclient/warlist.h
-    components/tooltips.cpp
-    components/tooltips.h
     components/touch_controls.cpp
     components/touch_controls.h
     components/voting.cpp
@@ -3139,6 +3162,8 @@ if(CLIENT)
     sixup_translate_snapshot.cpp
     skin.cpp
     skin.h
+    tooltips.cpp
+    tooltips.h
     smooth_ui.h
     ui.cpp
     ui.h
@@ -3410,7 +3435,7 @@ if(CLIENT)
     else()
       message(FATAL_ERROR "AMF Music Player requires cppwinrt.exe and Windows.winmd from Windows SDK ${AMF_WINDOWS_SDK_VERSION}.")
     endif()
-    target_link_libraries(game-client windowsapp runtimeobject)
+    target_link_libraries(game-client windowsapp runtimeobject uiautomationcore ole32 oleaut32 advapi32)
   endif()
 
   if(TARGET_OS STREQUAL "ios")
@@ -3472,8 +3497,8 @@ if(CLIENT)
 
   if(TARGET_OS STREQUAL "windows")
     set(VERSION_EXECUTABLE "AMF Client Updater")
-    set(VERSION_INTERNAL_NAME "amfclient-updater")
-    set(VERSION_ORIGINAL_FILENAME "amfclient-updater.exe")
+    set(VERSION_INTERNAL_NAME "amfclient-updater-v2")
+    set(VERSION_ORIGINAL_FILENAME "amfclient-updater-v2.exe")
     set(VERSION_COMPANY "AMF Client Team")
     set(VERSION_DISPLAY "${AMF_CLIENT_VERSION_DISPLAY}")
     set(VERSION_RESOURCE_MAJOR "${AMF_CLIENT_VERSION_MAJOR}")
@@ -3496,7 +3521,7 @@ if(CLIENT)
     )
     target_link_libraries(amfclient-updater shell32 ole32 oleaut32 shlwapi ${ZLIB_LIBRARIES})
     target_include_directories(amfclient-updater SYSTEM PRIVATE ${ZLIB_INCLUDE_DIRS})
-    set_property(TARGET amfclient-updater PROPERTY OUTPUT_NAME "amfclient-updater")
+    set_property(TARGET amfclient-updater PROPERTY OUTPUT_NAME "amfclient-updater-v2")
     list(APPEND TARGETS_OWN amfclient-updater)
     list(APPEND TARGETS_LINK amfclient-updater)
 
@@ -3890,7 +3915,11 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
   set_src(TESTS GLOB src/test
     # tidy-alphabetical-start
     aio_test.cpp
+    amf_client_identity_test.cpp
     amf_feature_port_test.cpp
+    amf_font_policy_test.cpp
+    amf_input_algorithms_test.cpp
+    amf_kog_stats_test.cpp
     amf_presence_test.cpp
     amf_process_priority_test.cpp
     amf_run_statistics_hold_test.cpp
@@ -3902,6 +3931,7 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     compression_test.cpp
     config_compat_test.cpp
     console_scrollbar_test.cpp
+    countryflags_test.cpp
     csv_test.cpp
     datafile_test.cpp
     dbg_test.cpp
@@ -3910,6 +3940,7 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     fs_test.cpp
     gameworld_test.cpp
     git_revision_test.cpp
+    glsl_shader_compiler_test.cpp
     hash_test.cpp
     hud_layout_test.cpp
     huffman_test.cpp
@@ -3926,7 +3957,9 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     mem_test.cpp
     moving_tiles_test.cpp
     music_player_artwork_test.cpp
+    music_player_controls_test.cpp
     music_player_lifecycle_test.cpp
+    music_player_uia_test.cpp
     mutes_test.cpp
     name_ban_test.cpp
     net_test.cpp
@@ -3934,6 +3967,7 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     network_test.cpp
     os_test.cpp
     packer_test.cpp
+    particles_timing_test.cpp
     prng_test.cpp
     raw_snapshot_adapter_test.cpp
     replace_words_test.cpp
@@ -3942,8 +3976,10 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     server_test.cpp
     serverbrowser_test.cpp
     serverinfo_test.cpp
+    smart_afk_timer_test.cpp
     snapshot_test.cpp
     sound_pack_policy_test.cpp
+    storage_path_test.cpp
     str_test.cpp
     swap_endian_test.cpp
     teehistorian_test.cpp
@@ -3963,6 +3999,7 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     # tidy-alphabetical-start
     src/engine/client/amf_config_compat.cpp
     src/engine/client/amf_config_compat.h
+    src/engine/client/backend/glsl_shader_compiler.cpp
     src/engine/client/blocklist_driver.cpp
     src/engine/client/blocklist_driver.h
     src/engine/client/config_migrations.h
@@ -3975,11 +4012,15 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     src/engine/client/sqlite.cpp
     src/game/client/components/asset_organizer.cpp
     src/game/client/components/asset_organizer.h
+    src/game/client/components/smart_afk_timer.h
     src/game/client/components/censor.cpp
     src/game/client/components/censor.h
     src/game/client/components/hud_layout.cpp
+    src/game/client/components/tclient/inputs.cpp
     src/game/client/components/tclient/music_player/media_decoder.cpp
     src/game/client/components/tclient/music_player/media_decoder.h
+    src/game/client/components/tclient/music_player/music_player_uia.cpp
+    src/game/client/components/tclient/music_player/music_player_uia.h
     src/game/client/components/tclient/impact/impact_checkpoint_policy.h
     src/game/client/components/tclient/impact/impact_episode_resolver.cpp
     src/game/client/components/tclient/impact/impact_event_ledger.cpp
@@ -4009,12 +4050,34 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     ${DEPS}
   )
   target_link_libraries(${TARGET_TESTRUNNER} ${PNG_LIBRARIES} ${GTEST_LIBRARIES} ${LIBS_SERVER})
+  if(WIN32)
+    target_compile_definitions(${TARGET_TESTRUNNER} PRIVATE CONF_TESTS)
+    target_link_libraries(${TARGET_TESTRUNNER} uiautomationcore ole32 oleaut32 advapi32)
+  endif()
   target_include_directories(${TARGET_TESTRUNNER} SYSTEM PRIVATE ${GTEST_INCLUDE_DIRS})
   if(VIDEORECORDER)
     target_link_libraries(${TARGET_TESTRUNNER} ${FFMPEG_LIBRARIES})
     target_include_directories(${TARGET_TESTRUNNER} SYSTEM PRIVATE ${FFMPEG_INCLUDE_DIRS})
   endif()
 
+  add_executable(lineinput_migration_testrunner EXCLUDE_FROM_ALL
+    src/test/test.cpp
+    src/test/lineinput_migration_test.cpp
+    src/game/client/lineinput.cpp
+    $<TARGET_OBJECTS:engine-shared>
+    $<TARGET_OBJECTS:game-shared>
+    $<TARGET_OBJECTS:rust-bridge-shared>
+    ${DEPS}
+  )
+  set_target_properties(lineinput_migration_testrunner PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+  )
+  target_include_directories(lineinput_migration_testrunner PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR} ${PROJECT_BINARY_DIR}/src)
+  target_include_directories(lineinput_migration_testrunner SYSTEM PRIVATE ${GTEST_INCLUDE_DIRS})
+  target_compile_definitions(lineinput_migration_testrunner PRIVATE $<$<CONFIG:Debug>:CONF_DEBUG>)
+  target_link_libraries(lineinput_migration_testrunner ${GTEST_LIBRARIES} ${LIBS})
   if(TARGET game-client)
     # Client prediction CGameWorld/CCharacter have the same C++ names as their
     # server counterparts, so exercise the real client path in an isolated
@@ -4035,6 +4098,7 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
       src/game/client/laser_data.cpp
       src/game/client/pickup_data.cpp
       src/game/client/projectile_data.cpp
+      src/game/client/components/tclient/music_player/music_player_uia.cpp
       ${PROJECT_BINARY_DIR}/src/generated/client_data.cpp
       ${DEPS}
       # tidy-alphabetical-start
@@ -4432,6 +4496,9 @@ else()
   endif()
   if(TARGET amfclient-updater)
     install(FILES "$<TARGET_FILE:amfclient-updater>" DESTINATION ${CPACK_PACKAGE_FILE_NAME} COMPONENT portable EXCLUDE_FROM_ALL RENAME amfclient-install-helper.exe)
+    if(AMF_LEGACY_UPDATER_COMPATIBILITY_ALIAS)
+      install(FILES "$<TARGET_FILE:amfclient-updater>" DESTINATION ${CPACK_PACKAGE_FILE_NAME} COMPONENT portable EXCLUDE_FROM_ALL RENAME amfclient-updater.exe)
+    endif()
   endif()
   install(DIRECTORY ${CPACK_DIRS} DESTINATION ${CPACK_PACKAGE_FILE_NAME} COMPONENT portable EXCLUDE_FROM_ALL)
   install(FILES ${CPACK_FILES} DESTINATION ${CPACK_PACKAGE_FILE_NAME} COMPONENT portable EXCLUDE_FROM_ALL)
@@ -4660,6 +4727,9 @@ foreach(ext zip tar.gz tar.xz)
 
   if(TARGET amfclient-updater)
     list(APPEND COPY_TARGET_COMMANDS COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:amfclient-updater> ${TMPDIR}/amfclient-install-helper.exe)
+    if(AMF_LEGACY_UPDATER_COMPATIBILITY_ALIAS)
+      list(APPEND COPY_TARGET_COMMANDS COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:amfclient-updater> ${TMPDIR}/amfclient-updater.exe)
+    endif()
     list(APPEND COPY_TARGET_COMMANDS COMMAND ${CMAKE_COMMAND} "-DAMF_MANIFEST_ROOT=${PROJECT_BINARY_DIR}/${TMPDIR}" -P ${PROJECT_BINARY_DIR}/amf_distribution_manifest.cmake)
   endif()
 
@@ -4724,7 +4794,7 @@ source_group_tree(src)
 
 if(ANTIBOT)
   # Allow the antibot library to use functions from the server binary.
-  add_cxx_compiler_flag_if_supported(OUR_FLAGS_LINK -rdynamic)
+  add_linker_flag_if_supported(OUR_FLAGS_LINK -rdynamic)
   set_own_rpath(game-server)
 endif()
 

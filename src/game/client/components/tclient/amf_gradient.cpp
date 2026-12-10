@@ -8,6 +8,7 @@
 #include <game/client/gameclient.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 
 namespace
@@ -171,6 +172,73 @@ bool NicknamesEnabled()
 	return g_Config.m_AmfGradientNicknames != 0;
 }
 
+std::uint64_t NicknameSettingsSignature()
+{
+	// Cached renderers use this to rebuild only when an existing nickname
+	// gradient setting changes, rather than recomputing name colors each frame.
+	const unsigned Enabled = (unsigned)g_Config.m_AmfGradientNicknames;
+	if(Enabled == 0)
+		return 0;
+
+	const unsigned Values[] = {
+		Enabled,
+		(unsigned)g_Config.m_AmfGradientNicknameSource,
+		(unsigned)g_Config.m_AmfGradientCustomSelf,
+		(unsigned)g_Config.m_AmfGradientShowPlayerCustom,
+		(unsigned)g_Config.m_AmfGradientColor1,
+		(unsigned)g_Config.m_AmfGradientColor2,
+		(unsigned)g_Config.m_AmfGradientPosition,
+		(unsigned)g_Config.m_AmfGradientStrength,
+		(unsigned)g_Config.m_AmfGradientNicknameAnimateSpeed,
+	};
+	std::uint64_t Signature = 14695981039346656037ull;
+	for(const unsigned Value : Values)
+	{
+		for(unsigned Shift = 0; Shift < 32; Shift += 8)
+		{
+			Signature ^= (Value >> Shift) & 0xffu;
+			Signature *= 1099511628211ull;
+		}
+	}
+	return Signature == 0 ? 1 : Signature;
+}
+
+ColorRGBA NicknameGradientBaseColor(int ClientId, CGameClient *pGameClient, const ColorRGBA &DefaultTextColor)
+{
+	ColorRGBA BaseColor = DefaultTextColor;
+	if(pGameClient == nullptr || ClientId < 0 || ClientId >= MAX_CLIENTS || !pGameClient->m_aClients[ClientId].m_Active)
+		return BaseColor;
+
+	if(g_Config.m_ClNamePlatesTeamcolors)
+	{
+		if(pGameClient->IsTeamPlay())
+		{
+			const int Team = pGameClient->m_aClients[ClientId].m_Team;
+			if(Team == TEAM_RED)
+				BaseColor = ColorRGBA(1.0f, 0.5f, 0.5f);
+			else if(Team == TEAM_BLUE)
+				BaseColor = ColorRGBA(0.7f, 0.7f, 1.0f);
+		}
+		else
+		{
+			const int Team = pGameClient->m_Teams.Team(ClientId);
+			if(Team)
+				BaseColor = pGameClient->GetDDTeamColor(Team, 0.75f);
+		}
+	}
+
+	if(g_Config.m_TcWarList)
+	{
+		const auto &WarData = pGameClient->m_WarList.GetWarData(ClientId);
+		if(WarData.m_WarName)
+			BaseColor = pGameClient->m_WarList.GetNameplateColor(ClientId);
+		else if(WarData.m_WarClan)
+			BaseColor = pGameClient->m_WarList.GetClanColor(ClientId);
+	}
+	BaseColor.a = DefaultTextColor.a;
+	return ResolveNameplateNicknameBaseColor(BaseColor, DefaultTextColor, NicknamesEnabled(), g_Config.m_AmfGradientNicknameSource);
+}
+
 void GetNicknameColors(int ClientId, CGameClient *pGameClient, const ColorRGBA &BaseColor, ColorRGBA &Left, ColorRGBA &Right)
 {
 	CNicknameGradientSource Source;
@@ -178,12 +246,24 @@ void GetNicknameColors(int ClientId, CGameClient *pGameClient, const ColorRGBA &
 	GetNicknameColors(Source, BaseColor, Left, Right);
 }
 
+CNicknameGradientSource CaptureNicknameGradientSource(int ClientId, CGameClient *pGameClient)
+{
+	CNicknameGradientSource Source;
+	PopulateNicknameGradientSource(Source, ClientId, pGameClient);
+	return Source;
+}
+
 void GetNicknameColors(const CNicknameGradientSource &Source, const ColorRGBA &BaseColor, ColorRGBA &Left, ColorRGBA &Right)
 {
 	CalculateNicknameColors(Source, BaseColor, Left, Right);
 }
 
-void AppendNicknameColorSplits(CTextCursor &Cursor, const char *pText, const CNicknameGradientSource &Source, const ColorRGBA &BaseColor)
+void AppendNicknameColorSplits(CTextCursor &Cursor, const char *pText, const CNicknameGradientSource &Source, const ColorRGBA &BaseColor, float AnimationPhase)
+{
+	AppendNicknameColorSplits(Cursor.m_vColorSplits, pText, Cursor.m_CharCount, Source, BaseColor, AnimationPhase);
+}
+
+void AppendNicknameColorSplits(std::vector<STextColorSplit> &vSplits, const char *pText, int ByteOffset, const CNicknameGradientSource &Source, const ColorRGBA &BaseColor, float AnimationPhase)
 {
 	if(!NicknamesEnabled() || pText == nullptr || pText[0] == '\0')
 		return;
@@ -197,29 +277,30 @@ void AppendNicknameColorSplits(CTextCursor &Cursor, const char *pText, const CNi
 	if(CharacterCount == 0)
 		return;
 
-	Cursor.m_vColorSplits.reserve(Cursor.m_vColorSplits.size() + CharacterCount);
+	vSplits.reserve(vSplits.size() + CharacterCount);
 	const char *pCurrent = pText;
 	for(size_t Character = 0; Character < CharacterCount; ++Character)
 	{
-		const int ByteOffset = (int)(pCurrent - pText);
+		const int NicknameByteOffset = (int)(pCurrent - pText);
 		const char *pPrevious = pCurrent;
 		str_utf8_decode(&pCurrent);
 		const int ByteLength = (int)(pCurrent - pPrevious);
-		const float Amount = CharacterCount == 1 ? 0.5f : (float)Character / (float)(CharacterCount - 1);
-		Cursor.m_vColorSplits.emplace_back(
-			Cursor.m_CharCount + ByteOffset,
+		const float Position = CharacterCount == 1 ? 0.5f : (float)Character / (float)(CharacterCount - 1);
+		const float Amount = AnimationPhase < 0.0f ? Position : AnimatedNicknameGradientAmount(Position, AnimationPhase);
+		vSplits.emplace_back(
+			ByteOffset + NicknameByteOffset,
 			ByteLength,
 			MixColor(Left, Right, Amount));
 	}
 }
 
-void AppendNicknameColorSplits(CTextCursor &Cursor, const char *pText, int ClientId, CGameClient *pGameClient, const ColorRGBA &BaseColor)
+void AppendNicknameColorSplits(CTextCursor &Cursor, const char *pText, int ClientId, CGameClient *pGameClient, const ColorRGBA &BaseColor, float AnimationPhase)
 {
 	if(!NicknamesEnabled() || pText == nullptr || pText[0] == '\0')
 		return;
 	CNicknameGradientSource Source;
 	PopulateNicknameGradientSource(Source, ClientId, pGameClient);
-	AppendNicknameColorSplits(Cursor, pText, Source, BaseColor);
+	AppendNicknameColorSplits(Cursor, pText, Source, BaseColor, AnimationPhase);
 }
 
 void GetBackgroundGradient(const ColorRGBA &BaseColor, ColorRGBA &TopLeft, ColorRGBA &TopRight, ColorRGBA &BottomLeft, ColorRGBA &BottomRight)

@@ -5,6 +5,7 @@
 
 #include <game/client/components/controls.h>
 #include <game/client/gameclient.h>
+#include <game/client/components/tclient/inputs.h>
 
 #include <cmath>
 
@@ -38,7 +39,7 @@ const CNetObj_PlayerInput &CCloudInput::Input(int Dummy) const
 	return m_aInput[Dummy];
 }
 
-bool CCloudInput::CheckNewInput(const CControls &Controls)
+bool CCloudInput::CheckNewInput(CControls &Controls)
 {
 	bool NewInput[2] = {};
 	for(int Dummy = 0; Dummy < NUM_DUMMIES; Dummy++)
@@ -46,11 +47,10 @@ bool CCloudInput::CheckNewInput(const CControls &Controls)
 		CNetObj_PlayerInput NextInput = Controls.m_aInputData[Dummy];
 		if(Dummy == g_Config.m_ClDummy)
 		{
-			NextInput.m_Direction = 0;
-			if(Controls.m_aInputDirectionLeft[Dummy] && !Controls.m_aInputDirectionRight[Dummy])
-				NextInput.m_Direction = -1;
-			if(!Controls.m_aInputDirectionLeft[Dummy] && Controls.m_aInputDirectionRight[Dummy])
-				NextInput.m_Direction = 1;
+			const bool LeftPressed = Controls.m_aInputDirectionLeft[Dummy] != 0;
+			const bool RightPressed = Controls.m_aInputDirectionRight[Dummy] != 0;
+			const int ResolvedDirection = Controls.ResolveMovementDirection(Dummy, LeftPressed, RightPressed, false);
+			NextInput.m_Direction = TClientInputs::CloudMovementDirection(LeftPressed, RightPressed, ResolvedDirection);
 		}
 
 		if(m_aInput[Dummy].m_Direction != NextInput.m_Direction)
@@ -84,21 +84,13 @@ void CCloudInput::ApplyOffset(const CGameClient &GameClient, int ClientId, int &
 {
 	if(!IsActive())
 		return;
-	if(!GameClient.IsFastInputLocalClient(ClientId) && (!g_Config.m_AmfCloudInputOthers || !GameClient.m_ReceivedPreInput))
-		return;
-
-	const float Offset = GameClient.IsFastInputLocalClient(ClientId) ? Amount() : (float)OthersTickOffset();
-	if(Offset <= 0.0f)
-		return;
-
-	const float TotalSmoothTick = (Tick - 1) + Intra + Offset;
-	Tick = (int)TotalSmoothTick + 1;
-	Intra = TotalSmoothTick - (int)TotalSmoothTick;
-	if(Intra < 0.0f && Tick > 0)
-	{
-		Tick -= 1;
-		Intra += 1.0f;
-	}
+	GameClient.m_CloudInputOthersState.ApplyOffset(
+		GameClient.IsFastInputLocalClient(ClientId),
+		g_Config.m_AmfCloudInputOthers != 0,
+		Amount(),
+		(float)OthersTickOffset(),
+		Tick,
+		Intra);
 }
 
 bool CCloudInput::TryGetPredPos(const CGameClient &GameClient, int ClientId, int Tick, float Intra, vec2 &OutPos) const

@@ -21,21 +21,21 @@
 namespace AmfImpact
 {
 	inline constexpr std::array<const char *, 7> gs_aRatingTooltipText = {
-		"Рейтинг",
-		"0.00-0.59 - Низкий",
-		"0.60-1.00 - Средний",
-		"1.01-1.39 - Хороший",
-		"1.40-1.60 - Отличный",
-		"1.61-1.99 - Превосходный",
-		"2.00+ - Сильное воздействие",
+		"Rating",
+		"0.00-0.59 - Low",
+		"0.60-1.00 - Medium",
+		"1.01-1.39 - Good",
+		"1.40-1.60 - Excellent",
+		"1.61-1.99 - Outstanding",
+		"2.00+ - Strong impact",
 	};
 
 	inline constexpr std::array<const char *, 5> gs_aStabilityTooltipText = {
-		"Стабильность",
-		"0-40% - Плохая",
-		"41-59% - Хорошая",
-		"60-75% - Отличная",
-		"76-100% - Выдающаяся",
+		"Stability",
+		"0-40% - Poor",
+		"41-59% - Good",
+		"60-75% - Excellent",
+		"76-100% - Outstanding",
 	};
 
 	inline CUIRect MakeStatisticTooltipHitRect(const CUIRect &TextArea, float MeasuredTextWidth, float FontSize)

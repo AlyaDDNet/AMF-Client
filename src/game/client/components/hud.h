@@ -11,6 +11,10 @@
 
 #include <game/client/component.h>
 #include <game/client/components/hud_layout.h>
+#include <game/client/components/tclient/amf_fps_display_policy.h>
+#include <game/client/render.h>
+
+#include <cstdint>
 
 struct SScoreInfo
 {
@@ -28,6 +32,9 @@ struct SScoreInfo
 		m_aScoreText[0] = 0;
 		m_aRankText[0] = 0;
 		m_aPlayerNameText[0] = 0;
+		m_PlayerNameClientId = -1;
+		m_PlayerNameGradientAnimated = false;
+		m_PlayerNameGradientLastPhase = -1.0f;
 		m_ScoreTextWidth = 0.f;
 		m_Initialized = false;
 	}
@@ -38,6 +45,9 @@ struct SScoreInfo
 	char m_aScoreText[16];
 	char m_aRankText[16];
 	char m_aPlayerNameText[MAX_NAME_LENGTH];
+	int m_PlayerNameClientId;
+	bool m_PlayerNameGradientAnimated;
+	float m_PlayerNameGradientLastPhase;
 	int m_RoundRectQuadContainerIndex;
 	STextContainerIndex m_OptionalNameTextContainerIndex;
 
@@ -62,7 +72,12 @@ class CHud : public CComponent
 
 	int m_HudQuadContainerIndex;
 	SScoreInfo m_aScoreInfo[2];
+	std::uint64_t m_ScoreNicknameGradientSettingsSignature = 0;
 	STextContainerIndex m_FPSTextContainerIndex;
+	AmfMaxFpsPolicy::SState m_MaxFpsState;
+	int m_LastFps = -1;
+	float m_LastFpsWidth = -1.0f;
+	float m_FastPracticeStatusWidth = -1.0f;
 	STextContainerIndex m_DDRaceEffectsTextContainerIndex;
 	STextContainerIndex m_PlayerAngleTextContainerIndex;
 	float m_PlayerPrevAngle;
@@ -78,6 +93,10 @@ class CHud : public CComponent
 	ESpeedChange m_aLastPlayerSpeedChange[2];
 	STextContainerIndex m_aPlayerPositionContainers[2];
 	float m_aPlayerPrevPosition[2];
+	int m_LastMovementInfoTick = -1;
+	CTeeRenderInfo m_CachedFreezeInfo;
+	std::uint64_t m_CachedFreezeSkinRevision = 0;
+	bool m_FreezeInfoInitialized = false;
 
 	void RenderCursor();
 
@@ -96,7 +115,7 @@ class CHud : public CComponent
 	void RenderDummyActions();
 	void RenderMovementInformation();
 
-	void UpdateMovementInformationTextContainer(STextContainerIndex &TextContainer, float FontSize, float Value, float &PrevValue);
+	void UpdateMovementInformationTextContainer(STextContainerIndex &TextContainer, float FontSize, float Value, float &PrevValue, bool AllowUpdate);
 	void RenderMovementInformationTextContainer(STextContainerIndex &TextContainer, const ColorRGBA &Color, float X, float Y);
 
 	class CMovementInformation

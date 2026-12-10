@@ -144,6 +144,14 @@ inline void ApplyFreshServerBrowserDefaults(CConfig &Config, bool ExistingBrowse
 	Config.m_BrFilterString[0] = '\0';
 	Config.m_BrFilterLogin = 0;
 }
+
+inline void MigrateLegacyTuneZoneStandard(CConfig &Config)
+{
+	// Preset 0 used to mean the unmodified DDNet tint. Keep its numeric value
+	// for old configs, but represent that choice with the existing enable flag.
+	if(Config.m_AmfTuneZoneColorPreset == 0)
+		Config.m_AmfTuneZoneColors = 0;
+}
 }
 
 #endif

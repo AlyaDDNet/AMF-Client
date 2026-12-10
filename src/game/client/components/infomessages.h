@@ -7,6 +7,8 @@
 #include <game/client/component.h>
 #include <game/client/components/hud_layout.h>
 #include <game/client/render.h>
+
+#include <cstdint>
 class CInfoMessages : public CComponent
 {
 	int m_SpriteQuadContainerIndex = -1;
@@ -32,10 +34,17 @@ class CInfoMessages : public CComponent
 
 		int m_aVictimIds[MAX_KILLMSG_TEAM_MEMBERS];
 		int m_VictimDDTeam;
+		bool m_VictimNameIsPlayer;
+		bool m_VictimNameGradientActive;
+		bool m_VictimNameGradientAnimated;
+		float m_VictimNameGradientLastPhase;
 		char m_aVictimName[64];
 		STextContainerIndex m_VictimTextContainerIndex;
 		std::shared_ptr<CManagedTeeRenderInfo> m_apVictimManagedTeeRenderInfos[MAX_KILLMSG_TEAM_MEMBERS];
 		int m_KillerId;
+		bool m_KillerNameGradientActive;
+		bool m_KillerNameGradientAnimated;
+		float m_KillerNameGradientLastPhase;
 		char m_aKillerName[64];
 		STextContainerIndex m_KillerTextContainerIndex;
 		std::shared_ptr<CManagedTeeRenderInfo> m_pKillerManagedTeeRenderInfo;
@@ -57,6 +66,8 @@ class CInfoMessages : public CComponent
 
 	CInfoMsg m_aInfoMsgs[MAX_INFOMSGS];
 	int m_InfoMsgCurrent;
+	std::uint64_t m_NicknameGradientSettingsSignature = 0;
+	bool m_NicknameGradientSettingsInitialized = false;
 	HudLayout::SModuleRect m_KillFeedBounds{};
 	HudLayout::SModuleRect m_KillFeedEditorBounds{};
 

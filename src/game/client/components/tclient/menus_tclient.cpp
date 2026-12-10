@@ -7,7 +7,9 @@
 
 #include <engine/font_icons.h>
 #include <engine/graphics.h>
+#include <engine/http.h>
 #include <engine/shared/config.h>
+#include <engine/shared/json.h>
 #include <engine/shared/linereader.h>
 #include <engine/shared/localization.h>
 #include <engine/shared/protocol7.h>
@@ -26,11 +28,13 @@
 #include <game/client/components/tclient/amf_features/run_statistics_badge.h>
 #include <game/client/components/tclient/amf_features/settings_policy.h>
 #include <game/client/components/tclient/amf_settings_search.h>
+#include <game/client/components/tclient/amf_kog_stats.h>
 #include <game/client/components/skins.h>
 #include <game/client/components/sounds.h>
 #include <game/client/components/tclient/bindchat.h>
 #include <game/client/components/tclient/bindwheel.h>
 #include <game/client/components/tclient/amf_gradient.h>
+#include <game/client/components/tclient/amf_font_policy.h>
 #include <game/client/components/tclient/amf_settings_tab_policy.h>
 #include <game/client/components/tclient/amf_features/ui_theme/style.h>
 #include <game/client/components/tclient/impact/impact_view.h>
@@ -55,6 +59,7 @@
 #include <cstdlib>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 enum
@@ -849,10 +854,8 @@ void ApplyRecommendedAmfAnimationPreset()
 	g_Config.m_AmfAnimStartMenu = 1;
 	g_Config.m_AmfAnimChatOpen = 1;
 	g_Config.m_AmfAnimText = 1;
-	g_Config.m_AmfAnimBlur = 0;
 	g_Config.m_AmfAnimSlide = 1;
 	g_Config.m_AmfAnimDuration = 220;
-	g_Config.m_AmfAnimBlurRadius = 2;
 	g_Config.m_AmfAnimSlideDistance = 4;
 	g_Config.m_AmfAnimSmoothCaret = 1;
 	g_Config.m_AmfAnimCaretSpeed = 75;
@@ -1413,12 +1416,20 @@ void CMenus::RenderAmfRunStatistics(CUIRect MainView)
 		const float TextWidth = TextRender()->TextWidth(FontSize, Text.c_str(), -1, -1.0f, 0, TextSizeProps);
 		return AmfImpact::MakeRatingTooltipHitRect(Area, TextWidth, CharacterHeight);
 	};
-	auto RegisterStatisticTooltip = [&](const void *pId, const CUIRect &NumberRect, const std::vector<STooltipColoredLine> &vLines) {
+	auto RegisterStatisticTooltip = [&](const void *pId, const CUIRect &NumberRect, std::vector<STooltipColoredLine> &vLines, const auto &vSourceText) {
 		if(Ui()->MouseHovered(&NumberRect))
+		{
+			for(size_t i = 0; i < vLines.size() && i < vSourceText.size(); ++i)
+			{
+				const char *pLocalizedText = TCLocalize(vSourceText[i], "AMF Client");
+				if(vLines[i].m_Text != pLocalizedText)
+					vLines[i].m_Text = pLocalizedText;
+			}
 			Ui()->SetHotItem(pId);
-		GameClient()->m_Tooltips.DoColoredToolTip(pId, &NumberRect, vLines, 9.5f);
+		}
+		Ui()->DoColoredToolTip(pId, &NumberRect, vLines, 9.5f);
 	};
-	static const std::vector<STooltipColoredLine> s_vRatingTooltipLines = {
+	static std::vector<STooltipColoredLine> s_vRatingTooltipLines = {
 		{AmfImpact::gs_aRatingTooltipText[0], ColorRGBA(0.88f, 0.92f, 0.98f, 1.0f)},
 		{AmfImpact::gs_aRatingTooltipText[1], AmfImpact::GetRatingFrameStyle(true, 0.50).m_Text},
 		{AmfImpact::gs_aRatingTooltipText[2], AmfImpact::GetRatingFrameStyle(true, 0.80).m_Text},
@@ -1427,14 +1438,14 @@ void CMenus::RenderAmfRunStatistics(CUIRect MainView)
 		{AmfImpact::gs_aRatingTooltipText[5], AmfImpact::GetRatingFrameStyle(true, 1.80).m_Text},
 		{AmfImpact::gs_aRatingTooltipText[6], AmfImpact::GetRatingFrameStyle(true, 2.00).m_Text},
 	};
-	static const std::vector<STooltipColoredLine> s_vStabilityTooltipLines = {
+	static std::vector<STooltipColoredLine> s_vStabilityTooltipLines = {
 		{AmfImpact::gs_aStabilityTooltipText[0], ColorRGBA(0.88f, 0.92f, 0.98f, 1.0f)},
 		{AmfImpact::gs_aStabilityTooltipText[1], AmfImpact::GetStabilityTextColor(true, 20.0)},
 		{AmfImpact::gs_aStabilityTooltipText[2], AmfImpact::GetStabilityTextColor(true, 50.0)},
 		{AmfImpact::gs_aStabilityTooltipText[3], AmfImpact::GetStabilityTextColor(true, 70.0)},
 		{AmfImpact::gs_aStabilityTooltipText[4], AmfImpact::GetStabilityTextColor(true, 90.0)},
 	};
-	static const std::vector<STooltipColoredLine> s_vImpactTooltipLines = {
+	static std::vector<STooltipColoredLine> s_vImpactTooltipLines = {
 		{AmfImpact::gs_aImpactTooltipText[0], ColorRGBA(0.88f, 0.92f, 0.98f, 1.0f)},
 		{AmfImpact::gs_aImpactTooltipText[1], AmfImpact::GetImpactDisplayColor(AmfImpact::EImpactDisplayColor::RED)},
 		{AmfImpact::gs_aImpactTooltipText[2], AmfImpact::GetImpactDisplayColor(AmfImpact::EImpactDisplayColor::WHITE)},
@@ -1574,7 +1585,7 @@ void CMenus::RenderAmfRunStatistics(CUIRect MainView)
 						const CUIRect RatingHitRect = MakeRatingTextHitRect(RatingLine, aValues[Column], 12.0f);
 						// m_Id is the first SParticipant member and aliases &Participant as a tooltip cache key.
 						// Use a distinct, stable member address so Stability registration cannot replace this rect.
-						RegisterStatisticTooltip(&Participant.m_Name, RatingHitRect, s_vRatingTooltipLines);
+						RegisterStatisticTooltip(&Participant.m_Name, RatingHitRect, s_vRatingTooltipLines, AmfImpact::gs_aRatingTooltipText);
 					}
 					const int FilledStars = AmfImpact::RatingStarCount(ScoreDisplay.m_Available, Participant.m_Score.m_Rating);
 					if(ScoreDisplay.m_Available && std::isfinite(Participant.m_Score.m_Rating))
@@ -1604,7 +1615,7 @@ void CMenus::RenderAmfRunStatistics(CUIRect MainView)
 					{
 						const float TextWidth = TextRender()->TextWidth(10.0f, aValues[Column].c_str());
 						const CUIRect ImpactHitRect = AmfImpact::MakeStatisticTooltipHitRect(Cell, TextWidth, 10.0f);
-						RegisterStatisticTooltip(&Participant.m_Score.m_Impact, ImpactHitRect, s_vImpactTooltipLines);
+						RegisterStatisticTooltip(&Participant.m_Score.m_Impact, ImpactHitRect, s_vImpactTooltipLines, AmfImpact::gs_aImpactTooltipText);
 					}
 				}
 				else if(DashboardStyle && Column == 7)
@@ -1615,7 +1626,7 @@ void CMenus::RenderAmfRunStatistics(CUIRect MainView)
 					if(ScoreDisplay.m_Available)
 					{
 						const CUIRect StabilityHitRect = MakeCenteredTextHitRect(Cell, aValues[Column], 11.0f);
-						RegisterStatisticTooltip(&Participant.m_Id, StabilityHitRect, s_vStabilityTooltipLines);
+						RegisterStatisticTooltip(&Participant.m_Id, StabilityHitRect, s_vStabilityTooltipLines, AmfImpact::gs_aStabilityTooltipText);
 					}
 				}
 				else
@@ -1856,7 +1867,7 @@ void CMenus::RenderAmfRunStatistics(CUIRect MainView)
 						if(MvpScoreDisplay.m_Available && pMvpParticipant != nullptr)
 						{
 							const CUIRect RatingHitRect = MakeCenteredTextHitRect(ValueWell, aValues[Index], 15.0f);
-							RegisterStatisticTooltip(&s_CentralRatingTooltipId, RatingHitRect, s_vRatingTooltipLines);
+							RegisterStatisticTooltip(&s_CentralRatingTooltipId, RatingHitRect, s_vRatingTooltipLines, AmfImpact::gs_aRatingTooltipText);
 						}
 					}
 					else
@@ -1873,12 +1884,12 @@ void CMenus::RenderAmfRunStatistics(CUIRect MainView)
 						{
 							const float TextWidth = TextRender()->TextWidth(MetricValueFontSize, aValues[Index].c_str());
 						const CUIRect ImpactHitRect = AmfImpact::MakeStatisticTooltipHitRect(ValueWell, TextWidth, MetricValueFontSize);
-						RegisterStatisticTooltip(&s_CentralImpactTooltipId, ImpactHitRect, s_vImpactTooltipLines);
+						RegisterStatisticTooltip(&s_CentralImpactTooltipId, ImpactHitRect, s_vImpactTooltipLines, AmfImpact::gs_aImpactTooltipText);
 					}
 					else if(Index == 2 && MvpScoreDisplay.m_Available && pMvpParticipant != nullptr)
 						{
 							const CUIRect StabilityHitRect = MakeCenteredTextHitRect(ValueWell, aValues[Index], 15.0f);
-							RegisterStatisticTooltip(&s_CentralStabilityTooltipId, StabilityHitRect, s_vStabilityTooltipLines);
+							RegisterStatisticTooltip(&s_CentralStabilityTooltipId, StabilityHitRect, s_vStabilityTooltipLines, AmfImpact::gs_aStabilityTooltipText);
 						}
 					}
 				}
@@ -1980,11 +1991,11 @@ void CMenus::RenderAmfRunStatistics(CUIRect MainView)
 			}
 	};
 
-	const auto &vStoredHistory = GameClient()->m_ImpactSystem.History();
+	const auto &vStoredHistory = GameClient()->m_ImpactSystem.HistoryIndex();
 #if defined(CONF_DEBUG)
 	AmfImpact::SRunSnapshot DebugHistoryPreview;
-	const bool PreviewRunIdAvailable = std::none_of(vStoredHistory.begin(), vStoredHistory.end(), [](const AmfImpact::SRunSnapshot &SnapshotData) {
-		return SnapshotData.m_RunId == AmfImpact::DEBUG_HISTORY_PREVIEW_RUN_ID;
+	const bool PreviewRunIdAvailable = std::none_of(vStoredHistory.begin(), vStoredHistory.end(), [](const AmfImpact::SRunHistoryIndexEntry &Entry) {
+		return Entry.m_Summary.m_RunId == AmfImpact::DEBUG_HISTORY_PREVIEW_RUN_ID;
 	});
 	const AmfImpact::SRunSnapshot *pDebugHistoryPreview = nullptr;
 	if(g_Config.m_ClImpactHistoryPreview != 0 && PreviewRunIdAvailable)
@@ -1996,24 +2007,16 @@ void CMenus::RenderAmfRunStatistics(CUIRect MainView)
 	const AmfImpact::SRunSnapshot *pDebugHistoryPreview = nullptr;
 #endif
 	const size_t HistoryCount = vStoredHistory.size() + (pDebugHistoryPreview != nullptr ? 1U : 0U);
-	const auto HistorySnapshotAt = [&](size_t Index) -> const AmfImpact::SRunSnapshot & {
-		if(Index < vStoredHistory.size())
-			return vStoredHistory[Index];
-		return *pDebugHistoryPreview;
-	};
 
 	if(m_AmfRunStatisticsDetail)
 	{
 		const AmfImpact::SRunSnapshot *pSelectedRun = nullptr;
-		for(size_t Index = 0; Index < HistoryCount; ++Index)
-		{
-			const AmfImpact::SRunSnapshot &SnapshotData = HistorySnapshotAt(Index);
-			if(SnapshotData.m_RunId == m_AmfImpactDetailRunId)
-			{
-				pSelectedRun = &SnapshotData;
-				break;
-			}
-		}
+#if defined(CONF_DEBUG)
+		if(pDebugHistoryPreview != nullptr && pDebugHistoryPreview->m_RunId == m_AmfImpactDetailRunId)
+			pSelectedRun = pDebugHistoryPreview;
+#endif
+		if(pSelectedRun == nullptr)
+			pSelectedRun = GameClient()->m_ImpactSystem.HistoryRun(m_AmfImpactDetailRunId);
 		if(pSelectedRun == nullptr)
 		{
 			m_AmfRunStatisticsDetail = false;
@@ -2031,7 +2034,6 @@ void CMenus::RenderAmfRunStatistics(CUIRect MainView)
 			const std::string Difficulty = AmfImpact::MapDifficultyDisplayName(pSelectedRun->m_Context);
 			const char *pMapName = pSelectedRun->m_Context.m_Map.empty() ? "—" : pSelectedRun->m_Context.m_Map.c_str();
 			const SRunStatusVisual ResultVisual = RunStatusVisual(pSelectedRun->m_Result);
-			GameClient()->m_ImpactSystem.LogDifficultyUiSource("HISTORY_DETAIL", pSelectedRun->m_RunId, pSelectedRun->m_Context, "SELECTED_HISTORY_ENTRY");
 			const AmfImpact::SImpactRunPresentation FinalPresentation = AmfImpact::BuildImpactRunPresentation(*pSelectedRun);
 			const AmfImpact::SParticipant *pMvpParticipant = FinalPresentation.m_HasMvp && FinalPresentation.m_MvpParticipantIndex < pSelectedRun->m_vParticipants.size() ?
 				&pSelectedRun->m_vParticipants[FinalPresentation.m_MvpParticipantIndex] : nullptr;
@@ -2071,7 +2073,6 @@ void CMenus::RenderAmfRunStatistics(CUIRect MainView)
 		std::string Difficulty = "—";
 		if(SupportedServer && pRun != nullptr)
 		{
-			GameClient()->m_ImpactSystem.LogDifficultyUiSource("CURRENT_ACTIVE_RUN", pRun->RunId(), pRun->Context(), "CURRENT_TAB_ACTIVE_RUN");
 			pStateText = TCLocalize(AmfImpact::RunStatusLocalizationKey(pRun->State(), TeamMemberCount, EligibleParticipantCount), "AMF Client");
 			pResultText = TCLocalize(AmfImpact::RunResultDisplayName(pRun->Result()), "AMF Client");
 			Participants = static_cast<int>(AmfImpact::ImpactStatisticsParticipantCount(pRun->Participants()));
@@ -2081,7 +2082,6 @@ void CMenus::RenderAmfRunStatistics(CUIRect MainView)
 		}
 		else if(pPendingRun != nullptr)
 		{
-			GameClient()->m_ImpactSystem.LogDifficultyUiSource("PENDING_SAVE_RUN", pPendingRun->m_RunId, pPendingRun->m_Context, "CURRENT_TAB_PENDING_RUN");
 			pStateText = TCLocalize("Partial statistics", "AMF Client");
 			pResultText = TCLocalize(AmfImpact::RunResultDisplayName(pPendingRun->m_Result), "AMF Client");
 			Participants = static_cast<int>(pPendingRun->m_vParticipants.size());
@@ -2196,7 +2196,12 @@ void CMenus::RenderAmfRunStatistics(CUIRect MainView)
 		const size_t FirstHistoryIndex = AmfImpact::HistoryViewStartIndex(HistoryCount, m_AmfImpactFullHistory);
 		s_vHistoryButtons.resize(HistoryCount);
 		s_vDeleteButtons.resize(HistoryCount);
-		if(HistoryCount == 0)
+		if(!GameClient()->m_ImpactSystem.HistoryIndexReady())
+		{
+			Ui()->DoLabel(&HistoryBody, TCLocalize("Run history unavailable", "AMF Client"), StandardFontSize, TEXTALIGN_ML);
+			HistoryContentHeight = LineSize;
+		}
+		else if(HistoryCount == 0)
 		{
 			Ui()->DoLabel(&HistoryBody, TCLocalize("No saved runs", "AMF Client"), StandardFontSize, TEXTALIGN_ML);
 			HistoryContentHeight = LineSize;
@@ -2227,7 +2232,19 @@ void CMenus::RenderAmfRunStatistics(CUIRect MainView)
 					HistoryContentHeight += HistoryEntryHeight + HistoryEntryGap;
 					continue;
 				}
-				const AmfImpact::SRunSnapshot &SnapshotData = HistorySnapshotAt(Index);
+				const AmfImpact::SRunSnapshot *pSummary = nullptr;
+				size_t ParticipantCount = 0;
+				if(Index < vStoredHistory.size())
+				{
+					pSummary = &vStoredHistory[Index].m_Summary;
+					ParticipantCount = vStoredHistory[Index].m_ParticipantCount;
+				}
+				else
+				{
+					pSummary = pDebugHistoryPreview;
+					ParticipantCount = pDebugHistoryPreview->m_vParticipants.size();
+				}
+				const AmfImpact::SRunSnapshot &SnapshotData = *pSummary;
 				const ColorRGBA ResultAccent = SnapshotData.m_Result == AmfImpact::ERunResult::FINISHED ?
 					ColorRGBA(0.24f, 0.78f, 0.57f, 0.95f) : ColorRGBA(0.91f, 0.37f, 0.39f, 0.95f);
 				DrawAmfGlassPanel(Entry,
@@ -2238,14 +2255,13 @@ void CMenus::RenderAmfRunStatistics(CUIRect MainView)
 				const float DeleteButtonWidth = std::clamp(TextRender()->TextWidth(8.2f, TCLocalize("Delete", "AMF Client")) + 23.0f, 54.0f, 72.0f);
 				const float ActionWidth = std::min(EntryContent.w, DeleteButtonWidth + 4.0f);
 				EntryContent.VSplitRight(ActionWidth, &EntryText, &ActionGroup);
-				GameClient()->m_ImpactSystem.LogDifficultyUiSource("HISTORY_ROW", SnapshotData.m_RunId, SnapshotData.m_Context, "HISTORY_LIST_ENTRY");
 				char aDateTime[64], aDuration[64], aParticipants[32];
 				char aStars[32];
 				// Keep stored timestamps at full precision, but show history entries as a
 				// compact time-of-day. Run duration below intentionally remains precise.
 				str_timestamp_ex(SnapshotData.m_SavedAt, aDateTime, sizeof(aDateTime), "%Y-%m-%d %H:%M");
 				str_time(ImpactSnapshotDurationCentiseconds(SnapshotData), ETimeFormat::DAYS, aDuration, sizeof(aDuration));
-				str_format(aParticipants, sizeof(aParticipants), "%d", static_cast<int>(SnapshotData.m_vParticipants.size()));
+				str_format(aParticipants, sizeof(aParticipants), "%d", static_cast<int>(ParticipantCount));
 				if(SnapshotData.m_Context.m_MapStars > 0 && SnapshotData.m_Context.m_MapStars <= AmfImpact::MAX_MAP_DIFFICULTY_STARS)
 				{
 					std::string Stars;
@@ -2545,6 +2561,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 {
 	if(m_AmfSettingsSearchTemporaryPage != m_AmfSettingsPage)
 		m_AmfSettingsPage = AmfSettingsTabPolicy::ResolvePage(g_Config.m_TcTClientSettingsTabs, m_AmfSettingsPage);
+	g_Config.m_UiSettingsAmfTab = m_AmfSettingsPage;
 	if(m_AmfRunStatisticsOpen)
 	{
 		RenderAmfRunStatistics(MainView);
@@ -2557,12 +2574,12 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 	static int s_AmfPageTransitionDirection = 0;
 	if(s_LastAmfClientPage != m_AmfSettingsPage)
 	{
-		s_AmfPageTransitionDirection = m_AmfSettingsPage > s_LastAmfClientPage ? -1 : 1;
+		s_AmfPageTransitionDirection = AmfSettingsTabPolicy::DisplayIndexForPage(m_AmfSettingsPage) > AmfSettingsTabPolicy::DisplayIndexForPage(s_LastAmfClientPage) ? -1 : 1;
 		s_AmfPageTransition = 0.0f;
 		s_LastAmfClientPage = m_AmfSettingsPage;
 	}
-	static CButtonContainer s_aAmfPageTabs[3];
-	static SUIAnimator s_aAmfPageAnimators[3] = {};
+	static CButtonContainer s_aAmfPageTabs[4];
+	static SUIAnimator s_aAmfPageAnimators[4] = {};
 	static bool s_AmfPageAnimatorsInitialized = false;
 	const bool SmoothHudWindowActive = Kernel()->RequestInterface<IEngineGraphics>()->WindowActive();
 	if(!s_AmfPageAnimatorsInitialized)
@@ -2588,14 +2605,19 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 	const char *apAmfPageNames[] = {
 		TCLocalize("General", "AMF Client"),
 		TCLocalize("Visual", "AMF Client"),
-		TCLocalize("Information", "AMF Client")};
+		TCLocalize("Information", "AMF Client"),
+		TCLocalize("Miscellaneous", "AMF Client")};
 	const char *apAmfPageTooltips[] = {
 		TCLocalize("Controls AMF input and prediction features.", "AMF Client"),
 		TCLocalize("Controls AMF visual features.", "AMF Client"),
-		TCLocalize("Shows AMF Client information and links.", "AMF Client")};
+		TCLocalize("Shows AMF Client information and links.", "AMF Client"),
+		TCLocalize("KoG.tw player lookup and AMF indicators.", "AMF Client")};
 	int VisibleTabCount = 0;
-	for(int Page = AmfSettingsTabPolicy::PAGE_GENERAL; Page <= AmfSettingsTabPolicy::PAGE_INFORMATION; ++Page)
+	for(int DisplayIndex = 0; DisplayIndex < AmfSettingsTabPolicy::PAGE_COUNT; ++DisplayIndex)
+	{
+		const int Page = AmfSettingsTabPolicy::PageForDisplayIndex(DisplayIndex);
 		VisibleTabCount += !AmfSettingsTabPolicy::IsHidden(g_Config.m_TcTClientSettingsTabs, Page) || Page == m_AmfSettingsSearchTemporaryPage;
+	}
 	const float TabWidth = TabBar.w / VisibleTabCount;
 	Ui()->ClipEnable(&TabBarClip);
 	const auto SelectAmfPage = [&](int Page) {
@@ -2603,21 +2625,23 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		m_AmfSettingsSearchTemporaryPage = -1;
 		if(Page == m_AmfSettingsPage)
 			return;
-		s_AmfPageTransitionDirection = Page > m_AmfSettingsPage ? -1 : 1;
+		s_AmfPageTransitionDirection = AmfSettingsTabPolicy::DisplayIndexForPage(Page) > AmfSettingsTabPolicy::DisplayIndexForPage(m_AmfSettingsPage) ? -1 : 1;
 		m_AmfSettingsPage = Page; // Logical page/input changes immediately.
+		g_Config.m_UiSettingsAmfTab = Page;
 		s_LastAmfClientPage = Page;
 		s_AmfPageTransition = g_Config.m_AmfSmoothHud && SmoothHudWindowActive && g_Config.m_AmfAnimMenu ? 0.0f : 1.0f;
 	};
 	int VisibleTabIndex = 0;
-	for(int Page = AmfSettingsTabPolicy::PAGE_GENERAL; Page <= AmfSettingsTabPolicy::PAGE_INFORMATION; ++Page)
+	for(int DisplayIndex = 0; DisplayIndex < AmfSettingsTabPolicy::PAGE_COUNT; ++DisplayIndex)
 	{
+		const int Page = AmfSettingsTabPolicy::PageForDisplayIndex(DisplayIndex);
 		if(AmfSettingsTabPolicy::IsHidden(g_Config.m_TcTClientSettingsTabs, Page) && Page != m_AmfSettingsSearchTemporaryPage)
 			continue;
 		TabBar.VSplitLeft(VisibleTabIndex + 1 == VisibleTabCount ? TabBar.w : TabWidth, &AmfTab, &TabBar);
 		const int Corners = VisibleTabIndex == 0 ? IGraphics::CORNER_L : VisibleTabIndex + 1 == VisibleTabCount ? IGraphics::CORNER_R : IGraphics::CORNER_NONE;
 		if(DoButton_MenuTab(&s_aAmfPageTabs[Page], apAmfPageNames[Page], m_AmfSettingsPage == Page, &AmfTab, Corners, g_Config.m_AmfSmoothHud && SmoothHudWindowActive && g_Config.m_AmfAnimMenu ? &s_aAmfPageAnimators[Page] : nullptr, nullptr, nullptr, nullptr, 4.0f))
 			SelectAmfPage(Page);
-		GameClient()->m_Tooltips.DoToolTip(&s_aAmfPageTabs[Page], &AmfTab, apAmfPageTooltips[Page]);
+		Ui()->DoToolTip(&s_aAmfPageTabs[Page], &AmfTab, apAmfPageTooltips[Page]);
 		++VisibleTabIndex;
 	}
 	Ui()->ClipDisable();
@@ -2678,12 +2702,12 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			s_LastNonOffMode = InputsMode;
 		const int DisplayedInputsMode = InputsEnabled ? InputsMode : s_LastNonOffMode;
 		const bool InputsBestMode = DisplayedInputsMode == AMF_INPUTS_BEST;
-		const float InputModeDetailRows = InputsBestMode ? 6.0f : 2.0f;
+		const bool InputsSalatikMode = DisplayedInputsMode == AMF_INPUTS_SALATIK;
+		const float InputModeDetailRows = InputsBestMode ? 7.0f : InputsSalatikMode ? 5.0f : 3.0f;
 		constexpr float BaseCardHeight = 2.0f * 8.0f + HeadlineHeight + MarginExtraSmall + LineSize;
 		// The input selector and three shared rows use MarginExtraSmall, while
-		// every mode-specific row is preceded by MarginSmall. Reserve the actual
-		// content height so the final Auto Margin label (including descenders)
-		// remains inside both the card and its animated clip.
+		// every mode-specific row, including Input Debounce, is preceded by
+		// MarginSmall. Reserve the actual content height for the animated clip.
 		constexpr float InputCommonDetailRows = 4.0f;
 		const float FullInputDetailsHeight =
 			InputCommonDetailRows * (MarginExtraSmall + LineSize) +
@@ -2703,7 +2727,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		AmfUiTheme::DrawUiBlock(&Card, IGraphics::CORNER_ALL, 8.0f);
 		Card.Margin(8.0f, &CardContent);
 		const auto DoAmfTooltip = [&](const void *pId, const CUIRect *pRect, const char *pText) {
-			GameClient()->m_Tooltips.DoToolTip(pId, pRect, TCLocalize(pText, "AMF Client"));
+			Ui()->DoToolTip(pId, pRect, TCLocalize(pText, "AMF Client"));
 		};
 		auto BeginGeneralFeatureCard = [&](CUIRect &Column, const char *pTitle, float Rows, CButtonContainer *pHeaderButton = nullptr, bool HeaderButtonEnabled = false, const char *pHeaderTooltip = nullptr) {
 			CUIRect FeatureCard, FeatureContent;
@@ -2717,8 +2741,8 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 				CUIRect TitleLabel, HeaderButton;
 				Label.VSplitRight(LineSize + 8.0f, &TitleLabel, &HeaderButton);
 				const bool HeaderButtonClicked = Ui()->DoButton_FontIcon(pHeaderButton, FontIcon::ARROW_UP_RIGHT_FROM_SQUARE, HeaderButtonEnabled ? 0 : -1, &HeaderButton, BUTTONFLAG_LEFT);
-				GameClient()->m_Tooltips.DoToolTip(pHeaderButton, &HeaderButton, TCLocalize(pHeaderTooltip, "AMF Client"));
-				GameClient()->m_Tooltips.SetFadeTime(pHeaderButton, 0.0f);
+				Ui()->DoToolTip(pHeaderButton, &HeaderButton, TCLocalize(pHeaderTooltip, "AMF Client"));
+				Ui()->SetTooltipFadeTime(pHeaderButton, 0.0f);
 				Ui()->DoLabel(&TitleLabel, TCLocalize(pTitle, "AMF Client"), HeadlineFontSize, TEXTALIGN_ML);
 				if(HeaderButtonClicked && HeaderButtonEnabled)
 					OpenAmfHudEditor();
@@ -2916,22 +2940,24 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			Ui()->DoLabel(&InputModeLabel, TCLocalize("Input"), 12.0f, TEXTALIGN_ML);
 			// Localize every frame so a language switch is immediate, while avoiding
 			// the dynamic vector assignment formerly done for this render path.
-			static constexpr std::array<int, 8> s_aInputModeValues = {
+			static constexpr std::array<int, 9> s_aInputModeValues = {
 				AMF_INPUTS_FAST,
 				AMF_INPUTS_BEST,
 				AMF_INPUTS_SAIKO,
 				AMF_INPUTS_SAIKO_PLUS,
 				AMF_INPUTS_DELTA,
 				AMF_INPUTS_F,
+				AMF_INPUTS_SALATIK,
 				AMF_INPUTS_MEOW,
 				AMF_INPUTS_CLOUD};
-			std::array<const char *, 8> aInputModeNames = {
+			std::array<const char *, 9> aInputModeNames = {
 				TCLocalize("Fast"),
 				TCLocalize("Best"),
 				TCLocalize("Saiko"),
 				TCLocalize("Saiko+", "AMF Client"),
 				TCLocalize("Delta"),
 				TCLocalize("F"),
+				TCLocalize("Salatik Input", "AMF Client"),
 				TCLocalize("Meow Input", "AMF Client"),
 				TCLocalize("Cloud Input", "AMF Client")};
 			auto InputModeIndex = [&](int Mode) {
@@ -2962,6 +2988,19 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 				ReadOnlyDropDown.Margin(5.0f, &ReadOnlyDropDown);
 				const int DisplayedIndex = InputModeIndex(DisplayedInputsMode);
 				Ui()->DoLabel(&ReadOnlyDropDown, aInputModeNames[DisplayedIndex], 12.0f, TEXTALIGN_ML);
+			}
+			int *pInputDebounce = nullptr;
+			switch(DisplayedInputsMode)
+			{
+			case AMF_INPUTS_FAST: pInputDebounce = &g_Config.m_AmfInputDebounceFast; break;
+			case AMF_INPUTS_BEST: pInputDebounce = &g_Config.m_AmfInputDebounceBest; break;
+			case AMF_INPUTS_SAIKO: pInputDebounce = &g_Config.m_AmfInputDebounceSaiko; break;
+			case AMF_INPUTS_SAIKO_PLUS: pInputDebounce = &g_Config.m_AmfInputDebounceSaikoPlus; break;
+			case AMF_INPUTS_DELTA: pInputDebounce = &g_Config.m_AmfInputDebounceDelta; break;
+			case AMF_INPUTS_F: pInputDebounce = &g_Config.m_AmfInputDebounceF; break;
+			case AMF_INPUTS_SALATIK: pInputDebounce = &g_Config.m_AmfInputDebounceSalatik; break;
+			case AMF_INPUTS_MEOW: pInputDebounce = &g_Config.m_AmfInputDebounceMeow; break;
+			case AMF_INPUTS_CLOUD: pInputDebounce = &g_Config.m_AmfInputDebounceCloud; break;
 			}
 
 			auto DoTickAmountSlider = [&](int *pValue, const CUIRect *pRect, const char *pLabel, int Min, int Max, int Scale = 100) {
@@ -3040,6 +3079,24 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_AmfBestInputOthers, TCLocalize("Best input others"), &g_Config.m_AmfBestInputOthers, &ContentRow, LineSize);
 			DoAmfTooltip(&g_Config.m_AmfBestInputOthers, &ContentRow, "Applies Best Input prediction to other tees.");
 		}
+		else if(DisplayedInputsMode == AMF_INPUTS_SALATIK)
+		{
+			CardContent.HSplitTop(MarginSmall, nullptr, &CardContent);
+			CardContent.HSplitTop(LineSize, &Button, &CardContent);
+			DoTickAmountSlider(&g_Config.m_AmfSalatikInputOffset, &Button, TCLocalize("Prediction offset"), 0, 1000, 100);
+			CardContent.HSplitTop(MarginSmall, nullptr, &CardContent);
+			CardContent.HSplitTop(LineSize, &Button, &CardContent);
+			Ui()->DoScrollbarOption(&g_Config.m_AmfSalatikInputSmoothing, &g_Config.m_AmfSalatikInputSmoothing, &Button, TCLocalize("Smoothing"), 0, 100, &CUi::ms_LinearScrollbarScale, 0, "%");
+			DoAmfTooltip(&g_Config.m_AmfSalatikInputSmoothing, &Button, "Controls visual smoothing for Salatik Input.");
+			CardContent.HSplitTop(MarginSmall, nullptr, &CardContent);
+			CardContent.HSplitTop(LineSize, &Button, &CardContent);
+			Ui()->DoScrollbarOption(&g_Config.m_AmfSalatikInputLatencyComp, &g_Config.m_AmfSalatikInputLatencyComp, &Button, TCLocalize("Latency compensation"), 0, 50, &CUi::ms_LinearScrollbarScale, 0, "%");
+			DoAmfTooltip(&g_Config.m_AmfSalatikInputLatencyComp, &Button, "Compensates a small part of network latency.");
+			CardContent.HSplitTop(MarginSmall, nullptr, &CardContent);
+			CardContent.HSplitTop(LineSize, &ContentRow, &CardContent);
+			DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_AmfSalatikInputOthers, TCLocalize("Salatik Input others", "AMF Client"), &g_Config.m_AmfSalatikInputOthers, &ContentRow, LineSize);
+			DoAmfTooltip(&g_Config.m_AmfSalatikInputOthers, &ContentRow, "Applies Salatik Input prediction to other tees.");
+		}
 		else if(DisplayedInputsMode == AMF_INPUTS_SAIKO)
 		{
 			CardContent.HSplitTop(MarginSmall, nullptr, &CardContent);
@@ -3117,6 +3174,10 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		SLabelProperties AutoMarginProps;
 		AutoMarginProps.SetColor((g_Config.m_AmfAutoMargin ? ColorRGBA(0.68f, 0.78f, 0.95f, 1.0f) : ColorRGBA(0.58f, 0.62f, 0.72f, 1.0f)).WithMultipliedAlpha(InputDetailsProgress));
 		Ui()->DoLabel(&Label, aAutoMargin, 11.0f, TEXTALIGN_ML, AutoMarginProps);
+		CardContent.HSplitTop(MarginSmall, nullptr, &CardContent);
+		CardContent.HSplitTop(LineSize, &ContentRow, &CardContent);
+		if(pInputDebounce)
+			DoButton_CheckBoxAutoVMarginAndSet(pInputDebounce, TCLocalize("Input Debounce", "AMF Client"), pInputDebounce, &ContentRow, LineSize);
 
 		if(!InputDetailsInteractive)
 		{
@@ -3177,7 +3238,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 				SnapTapSettingsDuration,
 				AnimateSnapTapSettings);
 		}
-		GameClient()->m_Tooltips.DoToolTip(&g_Config.m_AmfSnapTap, &ContentRow, TCLocalize("Prioritizes the most recently pressed direction when Left and Right are held together.", "AMF Client"));
+		Ui()->DoToolTip(&g_Config.m_AmfSnapTap, &ContentRow, TCLocalize("Prioritizes the most recently pressed direction when Left and Right are held together.", "AMF Client"));
 
 		if(SnapTapSettingsVisible)
 		{
@@ -3309,7 +3370,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			g_Config.m_AmfHighPriority ^= 1;
 			GameClient()->ApplyAmfProcessPriority();
 		}
-		GameClient()->m_Tooltips.DoToolTip(
+		Ui()->DoToolTip(
 			&s_AmfHighPriorityButton,
 			&Button,
 			TCLocalize("Sets only the AMF Client process to Windows High priority while enabled.", "AMF Client"));
@@ -3327,7 +3388,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			g_Config.m_AmfDiscordLowPriority ^= 1;
 			GameClient()->ApplyAmfProcessPrioritySettings();
 		}
-		GameClient()->m_Tooltips.DoToolTip(
+		Ui()->DoToolTip(
 			&s_AmfDiscordLowPriorityButton,
 			&Button,
 			TCLocalize("Sets only Discord.exe processes to Windows Low priority while enabled.", "AMF Client"));
@@ -3345,7 +3406,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			g_Config.m_AmfSpotifySoundCloudLowPriority ^= 1;
 			GameClient()->ApplyAmfProcessPrioritySettings();
 		}
-		GameClient()->m_Tooltips.DoToolTip(
+		Ui()->DoToolTip(
 			&s_AmfSpotifySoundCloudLowPriorityButton,
 			&Button,
 			TCLocalize("Sets Spotify.exe and the SoundCloud desktop app to Windows Low priority while enabled.", "AMF Client"));
@@ -3534,7 +3595,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		StatisticsCardContent.HSplitTop(LineSize, &Button, &StatisticsCardContent);
 		static CButtonContainer s_AmfImpactStatisticsAccessButton;
 		const bool StatisticsToggleChanged = DoButton_CheckBoxAutoVMarginAndSet(&s_AmfImpactStatisticsAccessButton, TCLocalize("Enable Run Statistics", "AMF Client"), &g_Config.m_AmfImpactStatisticsAccess, &Button, LineSize);
-		GameClient()->m_Tooltips.DoToolTip(&s_AmfImpactStatisticsAccessButton, &Button, TCLocalize("Enables local Run Statistics collection and its UI. A run must be enabled before START.", "AMF Client"));
+		Ui()->DoToolTip(&s_AmfImpactStatisticsAccessButton, &Button, TCLocalize("Enables local Run Statistics collection and its UI. A run must be enabled before START.", "AMF Client"));
 		if(StatisticsToggleChanged)
 		{
 			StatisticsButtonProgress = s_StatisticsButtonSection.Update(
@@ -3673,7 +3734,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			OpenAmfHudEditor();
 		}
 		const bool CanOpenHudEditor = Client()->State() == IClient::STATE_ONLINE || Client()->State() == IClient::STATE_DEMOPLAYBACK;
-		GameClient()->m_Tooltips.DoToolTip(
+		Ui()->DoToolTip(
 			&s_AmfVisualsHudEditorButton,
 			&HudEditorButton,
 			CanOpenHudEditor ? TCLocalize("Drag, scale, reset and save the position of AMF HUD elements.", "AMF Client") : TCLocalize("Connect to a server first to open the HUD Editor.", "AMF Client"));
@@ -3724,7 +3785,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		const float FullAnimationSectionHeight =
 			HeadlineHeight + MarginSmall +
 			AnimationGroupHeadingHeight + 2.0f * AnimationRowHeight + MarginSmall +
-			AnimationGroupHeadingHeight + 12.0f * AnimationRowHeight + MarginSmall +
+			AnimationGroupHeadingHeight + 10.0f * AnimationRowHeight + MarginSmall +
 			AnimationGroupHeadingHeight + 4.0f * AnimationRowHeight + LineSize +
 			(ShowAnimationSettingsResetNotice ? LineSize : 0.0f);
 		const auto ShouldAnimateSmoothHudSection = [&]() {
@@ -3749,12 +3810,15 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			const float SelectorHeight = SelectorVisible ?
 				std::round(FullSelectorHeight * SelectorProgress / UiPixelSize) * UiPixelSize :
 				0.0f;
-			const float TuneZoneColorCardHeight = VisualCardPadding * 2.0f + LineSize + SelectorHeight;
+			const float TuneZoneColorCardHeight = VisualCardPadding * 2.0f + HeadlineHeight + MarginSmall + LineSize + MarginSmall + SelectorHeight;
 			CUIRect CardContent = BeginVisualCard(VisualRightColumn, TuneZoneColorCardHeight);
+			CardContent.HSplitTop(HeadlineHeight, &Label, &CardContent);
+			Ui()->DoLabel(&Label, TCLocalize("Custom Tune Zone Colors", "AMF Client"), HeadlineFontSize, TEXTALIGN_ML);
+			CardContent.HSplitTop(MarginSmall, nullptr, &CardContent);
 			CardContent.HSplitTop(LineSize, &Button, &CardContent);
 			if(DoButton_CheckBoxAutoVMarginAndSet(
 				&s_TuneZoneColorsEnabledButton,
-				TCLocalize("Custom Tune Zone Colors", "AMF Client"),
+				TCLocalize("Enable", "AMF Client"),
 				&g_Config.m_AmfTuneZoneColors,
 				&Button,
 				LineSize))
@@ -3766,10 +3830,11 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 					DependentSettingsDuration,
 					AnimateDependentSettings);
 			}
-			GameClient()->m_Tooltips.DoToolTip(
+			Ui()->DoToolTip(
 				&s_TuneZoneColorsEnabledButton,
 				&Button,
 				TCLocalize("Toggle the custom tint used for tune zones.", "AMF Client"));
+			CardContent.HSplitTop(MarginSmall, nullptr, &CardContent);
 
 			if(SelectorVisible)
 			{
@@ -3787,8 +3852,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 				SelectorContent.HSplitTop(MarginExtraSmall, nullptr, &SelectorContent);
 				SelectorContent.HSplitTop(LineSize, &Button, &SelectorContent);
 
-				const char *apPresetNames[TuneZoneColor::PRESET_COUNT] = {
-					TCLocalize("Standard", "AMF Client"),
+				const char *apPresetNames[TuneZoneColor::VISIBLE_PRESET_COUNT] = {
 					TCLocalize("Red", "AMF Client"),
 					TCLocalize("Green", "AMF Client"),
 					TCLocalize("Purple", "AMF Client"),
@@ -3796,25 +3860,26 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 					TCLocalize("White", "AMF Client"),
 					TCLocalize("Black", "AMF Client")};
 				const int CurrentPreset = TuneZoneColor::NormalizePreset(g_Config.m_AmfTuneZoneColorPreset);
+				const int CurrentSelection = TuneZoneColor::VisibleIndexFromPreset(CurrentPreset);
 				static CUi::SDropDownState s_TuneZoneColorDropDownState;
 				static CScrollRegion s_TuneZoneColorDropDownScrollRegion;
 				s_TuneZoneColorDropDownState.m_SelectionPopupContext.m_pScrollRegion = &s_TuneZoneColorDropDownScrollRegion;
 				const bool SelectorInteractive = s_TuneZoneSelectorSection.AcceptsInput();
 				if(SelectorInteractive)
 				{
-					const int SelectedPreset = Ui()->DoDropDown(
+					const int SelectedIndex = Ui()->DoDropDown(
 						&Button,
-						CurrentPreset,
+						CurrentSelection,
 						apPresetNames,
 						(int)std::size(apPresetNames),
 						s_TuneZoneColorDropDownState);
-					if(SelectedPreset != CurrentPreset)
-						GameClient()->m_MapImages.SetTuneZoneColorPreset(SelectedPreset);
+					if(SelectedIndex != CurrentSelection)
+						GameClient()->m_MapImages.SetTuneZoneColorPreset(TuneZoneColor::PresetFromVisibleIndex(SelectedIndex));
 				}
 				else
 				{
 					Button.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.25f * SelectorProgress), IGraphics::CORNER_ALL, 4.0f);
-					Ui()->DoLabel(&Button, apPresetNames[CurrentPreset], 12.0f, TEXTALIGN_MC);
+					Ui()->DoLabel(&Button, apPresetNames[CurrentSelection], 12.0f, TEXTALIGN_MC);
 				}
 
 				TextRender()->TextColor(OldTextColor);
@@ -3829,14 +3894,18 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			AnimateSmoothHudSection);
 		const bool AnimationSettingsVisible = s_AnimationSettingsSection.IsVisible();
 		const float AnimationSectionHeight = AnimationSettingsVisible ? std::round(FullAnimationSectionHeight * AnimationSectionProgress / UiPixelSize) * UiPixelSize : 0.0f;
-		const float SmoothHudCardHeight = VisualCardPadding * 2.0f + LineSize + (AnimationSettingsVisible ? MarginSmall * AnimationSectionProgress + AnimationSectionHeight : 0.0f);
+		const float SmoothHudCardHeight = VisualCardPadding * 2.0f + HeadlineHeight + MarginSmall + LineSize + MarginSmall +
+		(AnimationSettingsVisible ? MarginSmall * AnimationSectionProgress + AnimationSectionHeight : 0.0f);
 		Content = BeginVisualCard(VisualLeftColumn, SmoothHudCardHeight);
+		Content.HSplitTop(HeadlineHeight, &Label, &Content);
+		Ui()->DoLabel(&Label, TCLocalize("Smooth HUD", "AMF Client"), 18.0f, TEXTALIGN_ML);
+		Content.HSplitTop(MarginSmall, nullptr, &Content);
 		Content.HSplitTop(LineSize, &Button, &Content);
 		static CButtonContainer s_AmfSmoothHudButton;
 		const bool SmoothHudWasEnabled = g_Config.m_AmfSmoothHud != 0;
 		const bool SmoothHudChanged = DoButton_CheckBoxAutoVMarginAndSet(
 			&s_AmfSmoothHudButton,
-			TCLocalize("Smooth HUD", "AMF Client"),
+			TCLocalize("Enable", "AMF Client"),
 			&g_Config.m_AmfSmoothHud,
 			&Button,
 			LineSize);
@@ -3852,7 +3921,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 				g_Config.m_AmfAnimPresetInitialized = 1;
 			}
 		}
-		GameClient()->m_Tooltips.DoToolTip(
+		Ui()->DoToolTip(
 			&s_AmfSmoothHudButton,
 			&Button,
 			TCLocalize("Enables smooth HUD/interface animations.", "AMF Client"));
@@ -3876,7 +3945,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 
 			const auto DoAnimationTooltip = [&](const void *pId, const CUIRect *pRect, const char *pText) {
 				if(AnimationControlsInteractive)
-					GameClient()->m_Tooltips.DoToolTip(pId, pRect, TCLocalize(pText, "AMF Client"));
+					Ui()->DoToolTip(pId, pRect, TCLocalize(pText, "AMF Client"));
 			};
 			auto DoAnimationCheck = [&](int *pValue, const char *pTitle, const char *pTooltip) {
 				CUIRect Row;
@@ -3953,10 +4022,8 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			DoGroupTitle("Chat animations");
 			DoAnimationCheck(&g_Config.m_AmfAnimChatOpen, "Chat opening animation", "Smoothly shows and hides the chat without delaying text input.");
 			DoAnimationCheck(&g_Config.m_AmfAnimText, "Animate text", "Smoothly shows text blocks without delaying typed characters.");
-			DoAnimationCheck(&g_Config.m_AmfAnimBlur, "Backdrop dimming", "Adds a lightweight dim behind animated containers.");
 			DoAnimationCheck(&g_Config.m_AmfAnimSlide, "Slide effect", "Adds a small container movement when it appears or disappears.");
 			DoAnimationSlider(&g_Config.m_AmfAnimDuration, "Duration", "Sets the base speed of interface animations.", 40, 400, " ms");
-			DoAnimationSlider(&g_Config.m_AmfAnimBlurRadius, "Backdrop darkness", "Sets the strength of the animated container background dim.", 0, 12, "");
 			DoAnimationSlider(&g_Config.m_AmfAnimSlideDistance, "Slide distance", "Sets how far animated containers move.", 0, 12, " px");
 			DoAnimationCheck(&g_Config.m_AmfAnimSmoothCaret, "Smooth text caret", "Smoothly moves only the text caret and does not affect the DDNet mouse cursor.");
 			DoAnimationSlider(&g_Config.m_AmfAnimCaretSpeed, "Text caret speed", "Sets the visual approach speed of the text caret.", 10, 100, "%");
@@ -3998,7 +4065,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		// Reserve Aspect Ratio at the top, then place Enhanced Weapons second.
 		// TakeCard owns the vertical progression and shared gap; the feature helper
 		// appends the remaining right-column cards afterward.
-		const bool AspectBlocked = GameClient()->IsAspectRatioBlockedByFng();
+		const bool AspectBlocked = GameClient()->IsAspectRatioBlocked();
 		const int AspectMode = g_Config.m_AmfCustomAspectRatioMode >= 0 ?
 			g_Config.m_AmfCustomAspectRatioMode : (g_Config.m_AmfCustomAspectRatio > 0 ? 1 : 0);
 		const bool AspectCustomMode = AspectMode == 2 || m_AspectCustomEditPending;
@@ -4006,7 +4073,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		const float AspectBlockedHeight = AspectBlocked ? (MarginSmall + LineSize) : 0.0f;
 		const float AspectSummaryHeight = LineSize;
 		const float AspectCardHeight = VisualCardPadding * 2.0f +
-			LineSize + MarginSmall + LineSize + MarginSmall + LineSize +
+			LineSize + MarginSmall + LineSize + MarginSmall + LineSize + MarginSmall + LineSize +
 			AspectCustomHeight + MarginSmall + AspectSummaryHeight + AspectBlockedHeight;
 		CUIRect AspectCardRect;
 		if(HasTwoVisualColumns)
@@ -4021,148 +4088,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		}
 		if(!HasTwoVisualColumns)
 			VisualLeftColumn = VisualRightColumn;
-		static CButtonContainer s_AmfClientIndicatorButton;
-		static bool s_IndicatorSettingsAutoScrollRequested = false;
-		// Update the section once before handling the parent click. This preserves
-		// the previous target for the current frame; otherwise a first click on an
-		// uninitialized section would make it snap directly to its open state.
-		static CSmoothUiSectionAnimation s_IndicatorSettingsSection;
-		float IndicatorSettingsProgress = s_IndicatorSettingsSection.Update(
-			g_Config.m_AmfClientIndicator != 0,
-			Client()->RenderFrameTime(),
-			DependentSettingsDuration,
-			AnimateDependentSettings);
-		constexpr float FullIndicatorSettingsHeight = MarginExtraSmall + LineSize + MarginSmall + LineSize + MarginExtraSmall + 52.0f;
-		const bool IndicatorSettingsVisible = s_IndicatorSettingsSection.IsVisible();
-		const float IndicatorSettingsHeight = IndicatorSettingsVisible ? std::round(FullIndicatorSettingsHeight * IndicatorSettingsProgress / UiPixelSize) * UiPixelSize : 0.0f;
-		const float IndicatorCardHeight = VisualCardPadding * 2.0f + LineSize + IndicatorSettingsHeight;
-		Content = BeginVisualCard(VisualLeftColumn, IndicatorCardHeight);
-		Content.HSplitTop(LineSize, &Button, &Content);
-		const CUIRect IndicatorToggleRow = Button;
-		if(DoButton_CheckBoxAutoVMarginAndSet(
-			&s_AmfClientIndicatorButton,
-			TCLocalize("Show AMF Client Indicator", "AMF Client"),
-			&g_Config.m_AmfClientIndicator,
-			&Button,
-			LineSize))
-		{
-			// Switch the target immediately but deliberately advance it by no time
-			// in the click frame. The visual section then expands from zero on the
-			// following frames, exactly like the Input settings section.
-			IndicatorSettingsProgress = s_IndicatorSettingsSection.Update(
-				g_Config.m_AmfClientIndicator != 0,
-				0.0f,
-				DependentSettingsDuration,
-				AnimateDependentSettings);
-			if(g_Config.m_AmfClientIndicator)
-				s_IndicatorSettingsAutoScrollRequested = true;
-		}
-		GameClient()->m_Tooltips.DoToolTip(
-			&s_AmfClientIndicatorButton,
-			&Button,
-			TCLocalize("Shows the AMF Client icon next to supported player names.", "AMF Client"));
-
-		if(IndicatorSettingsVisible)
-		{
-			CUIRect IndicatorSettingsClip;
-			Content.HSplitTop(IndicatorSettingsHeight, &IndicatorSettingsClip, &Content);
-			CUIRect IndicatorSettingsContent = IndicatorSettingsClip;
-			IndicatorSettingsContent.h = FullIndicatorSettingsHeight;
-			IndicatorSettingsContent.y += std::round((1.0f - IndicatorSettingsProgress) * 3.0f / UiPixelSize) * UiPixelSize;
-			Ui()->ClipEnable(&IndicatorSettingsClip);
-			const ColorRGBA OldTextColor = TextRender()->GetTextColor();
-			const ColorRGBA OldOutlineColor = TextRender()->GetTextOutlineColor();
-			TextRender()->TextColor(OldTextColor.WithMultipliedAlpha(IndicatorSettingsProgress));
-			TextRender()->TextOutlineColor(OldOutlineColor.WithMultipliedAlpha(IndicatorSettingsProgress));
-			const bool IndicatorSettingsInteractive = s_IndicatorSettingsSection.AcceptsInput();
-
-			IndicatorSettingsContent.HSplitTop(MarginExtraSmall, nullptr, &IndicatorSettingsContent);
-			IndicatorSettingsContent.HSplitTop(LineSize, &Button, &IndicatorSettingsContent);
-			CUIRect PositionLabel, PositionDropDown;
-			Button.VSplitLeft(std::min(175.0f, Button.w * 0.45f), &PositionLabel, &PositionDropDown);
-			Ui()->DoLabel(&PositionLabel, TCLocalize("Indicator position", "AMF Client"), 12.0f, TEXTALIGN_ML);
-			std::array<const char *, 3> aIndicatorPositionNames = {
-				TCLocalize("Left of nickname", "AMF Client"),
-				TCLocalize("Right of nickname", "AMF Client"),
-				TCLocalize("Hide for yourself", "AMF Client")};
-			static CUi::SDropDownState s_IndicatorPositionDropDownState;
-			static CScrollRegion s_IndicatorPositionDropDownScrollRegion;
-			s_IndicatorPositionDropDownState.m_SelectionPopupContext.m_pScrollRegion = &s_IndicatorPositionDropDownScrollRegion;
-			if(IndicatorSettingsInteractive)
-			{
-				g_Config.m_AmfClientIndicatorPosition = Ui()->DoDropDown(
-					&PositionDropDown,
-					g_Config.m_AmfClientIndicatorPosition,
-					aIndicatorPositionNames.data(),
-					aIndicatorPositionNames.size(),
-					s_IndicatorPositionDropDownState);
-				GameClient()->m_Tooltips.DoToolTip(
-					&s_IndicatorPositionDropDownState.m_ButtonContainer,
-					&Button,
-					TCLocalize("Choose where the indicator appears next to the nickname.", "AMF Client"));
-			}
-			else
-			{
-				PositionDropDown.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.25f * IndicatorSettingsProgress), IGraphics::CORNER_ALL, 4.0f);
-				CUIRect ReadOnlyDropDown = PositionDropDown;
-				ReadOnlyDropDown.Margin(5.0f, &ReadOnlyDropDown);
-				const int Position = std::clamp(g_Config.m_AmfClientIndicatorPosition, 0, (int)aIndicatorPositionNames.size() - 1);
-				Ui()->DoLabel(&ReadOnlyDropDown, aIndicatorPositionNames[Position], 12.0f, TEXTALIGN_ML);
-			}
-
-			IndicatorSettingsContent.HSplitTop(MarginSmall, nullptr, &IndicatorSettingsContent);
-			IndicatorSettingsContent.HSplitTop(LineSize, &Label, &IndicatorSettingsContent);
-			Ui()->DoLabel(&Label, TCLocalize("Preview", "AMF Client"), 12.0f, TEXTALIGN_ML);
-			IndicatorSettingsContent.HSplitTop(MarginExtraSmall, nullptr, &IndicatorSettingsContent);
-			CUIRect Preview;
-			IndicatorSettingsContent.HSplitTop(52.0f, &Preview, &IndicatorSettingsContent);
-			Preview.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.25f * IndicatorSettingsProgress), IGraphics::CORNER_ALL, 7.0f);
-			constexpr const char *pPreviewName = "alya?";
-			const float PreviewFontSize = 18.0f;
-			const float PreviewIconHeight = 32.0f;
-			const float PreviewIconWidth = PreviewIconHeight * (327.0f / 287.0f);
-			const float PreviewSpacing = 6.0f;
-			const float PreviewNameWidth = TextRender()->TextWidth(PreviewFontSize, pPreviewName);
-			CUIRect PreviewName = {
-				Preview.x + (Preview.w - PreviewNameWidth) / 2.0f,
-				Preview.y,
-				PreviewNameWidth,
-				Preview.h};
-			CUIRect PreviewIcon = {
-				PreviewName.x,
-				Preview.y + (Preview.h - PreviewIconHeight) / 2.0f,
-				PreviewIconWidth,
-				PreviewIconHeight};
-			if(g_Config.m_AmfClientIndicator && g_Config.m_AmfClientIndicatorPosition == 0)
-			{
-				PreviewIcon.x = PreviewName.x - PreviewSpacing - PreviewIconWidth;
-				GameClient()->m_AmfClientIndicator.RenderIcon(PreviewIcon, IndicatorSettingsProgress);
-			}
-			else if(g_Config.m_AmfClientIndicator && g_Config.m_AmfClientIndicatorPosition == 1)
-			{
-				PreviewIcon.x = PreviewName.x + PreviewNameWidth + PreviewSpacing;
-				GameClient()->m_AmfClientIndicator.RenderIcon(PreviewIcon, IndicatorSettingsProgress);
-			}
-			Ui()->DoLabel(&PreviewName, pPreviewName, PreviewFontSize, TEXTALIGN_ML);
-
-			TextRender()->TextColor(OldTextColor);
-			TextRender()->TextOutlineColor(OldOutlineColor);
-			Ui()->ClipDisable();
-		}
-		if(s_IndicatorSettingsAutoScrollRequested)
-		{
-			if(Input()->KeyPress(KEY_MOUSE_WHEEL_UP) || Input()->KeyPress(KEY_MOUSE_WHEEL_DOWN))
-				s_IndicatorSettingsAutoScrollRequested = false;
-			else if(IndicatorSettingsProgress >= 0.60f)
-			{
-				CUIRect IndicatorRevealRect = IndicatorToggleRow;
-				IndicatorRevealRect.h += MarginExtraSmall + LineSize * 1.5f;
-				m_AmfVisualScrollRegion.AddRect(IndicatorRevealRect);
-				m_AmfVisualScrollRegion.ScrollHereAnimated(CScrollRegion::SCROLLHERE_KEEP_IN_VIEW, 0.18f);
-				s_IndicatorSettingsAutoScrollRequested = false;
-			}
-		}
-
+		// Cat Indicator settings live on the Miscellaneous page; Key and Mouse controls stay in Visuals.
 		if(!HasTwoVisualColumns)
 		{
 			VisualRightColumn = VisualLeftColumn;
@@ -4186,7 +4112,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			{
 				OpenAmfHudEditor();
 			}
-			GameClient()->m_Tooltips.DoToolTip(
+			Ui()->DoToolTip(
 				pButtonContainer,
 				&HudEditorButton,
 				CanOpenHudEditor ? TCLocalize("Drag, scale, reset and save the position of AMF HUD elements.", "AMF Client") : TCLocalize("Connect to a server first to open the HUD Editor.", "AMF Client"));
@@ -4283,6 +4209,12 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			if(!m_AspectCustomEditPending)
 				GameClient()->m_TClient.SetForcedAspect();
 		}
+		AspectCardContent.HSplitTop(MarginSmall, nullptr, &AspectCardContent);
+		CUIRect NativeCursorRow;
+		AspectCardContent.HSplitTop(LineSize, &NativeCursorRow, &AspectCardContent);
+		AmfSettingsSearch::DrawItemHighlight(&g_Config.m_AmfCustomAspectRatioCursorNative, &NativeCursorRow);
+		DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_AmfCustomAspectRatioCursorNative,
+			TCLocalize("Cursor as without stretch", "AMF Client"), &g_Config.m_AmfCustomAspectRatioCursorNative, &NativeCursorRow, LineSize);
 
 		static CLineInputNumber s_AmfAspectNumeratorInput;
 		static CLineInputNumber s_AmfAspectDenominatorInput;
@@ -4370,7 +4302,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			AspectCardContent.HSplitTop(LineSize, &Label, &AspectCardContent);
 			SLabelProperties BlockedProperties;
 			BlockedProperties.SetColor(ColorRGBA(1.0f, 0.4f, 0.4f, 1.0f));
-			Ui()->DoLabel(&Label, TCLocalize("This feature is blocked on this server", "AMF Client"), 11.0f, TEXTALIGN_ML, BlockedProperties);
+			Ui()->DoLabel(&Label, TCLocalize("Unavailable while camera zoom is disabled", "AMF Client"), 11.0f, TEXTALIGN_ML, BlockedProperties);
 		}
 		const bool KeyIndicatorEnabled = g_Config.m_AmfKeyIndicator != 0;
 		auto RenderKeyIndicatorCard = [&]() {
@@ -4388,12 +4320,15 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		const float KeyIndicatorSettingsHeight = KeyIndicatorSettingsVisible ?
 			std::round(FullKeyIndicatorSettingsHeight * KeyIndicatorSettingsProgress / UiPixelSize) * UiPixelSize :
 			0.0f;
-		const float KeyIndicatorCardHeight = VisualCardPadding * 2.0f + LineSize + KeyIndicatorSettingsHeight;
+		const float KeyIndicatorCardHeight = VisualCardPadding * 2.0f + HeadlineHeight + MarginSmall + LineSize + MarginSmall + KeyIndicatorSettingsHeight;
 		Content = BeginVisualCard(VisualRightColumn, KeyIndicatorCardHeight);
+		Content.HSplitTop(HeadlineHeight, &Label, &Content);
+		Ui()->DoLabel(&Label, TCLocalize("Key Indicator", "AMF Client"), HeadlineFontSize, TEXTALIGN_ML);
+		Content.HSplitTop(MarginSmall, nullptr, &Content);
 		Content.HSplitTop(LineSize, &Button, &Content);
 		if(DoButton_CheckBoxAutoVMarginAndSet(
 			&s_AmfKeyIndicatorButton,
-			TCLocalize("Enable Key Indicator", "AMF Client"),
+			TCLocalize("Enable", "AMF Client"),
 			&g_Config.m_AmfKeyIndicator,
 			&Button,
 			LineSize))
@@ -4404,10 +4339,11 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 				DependentSettingsDuration,
 				AnimateDependentSettings);
 		}
-		GameClient()->m_Tooltips.DoToolTip(
+		Ui()->DoToolTip(
 			&s_AmfKeyIndicatorButton,
 			&Button,
 			TCLocalize("Shows movement, jump, fire and hook keys.", "AMF Client"));
+		Content.HSplitTop(MarginSmall, nullptr, &Content);
 
 		if(KeyIndicatorSettingsVisible)
 		{
@@ -4514,20 +4450,55 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			180,
 			AnimateMusicPlayerSettings);
 		const float MusicPlayerExpandedSettingsHeight =
-			9.0f * (MarginExtraSmall + LineSize) +
+			8.0f * (MarginExtraSmall + LineSize) +
 			(MusicPlayerShowsStaticColor ? MarginExtraSmall + ColorPickerLineSize : 0.0f);
 		const bool MusicPlayerSettingsVisible = s_MusicPlayerSettingsSection.IsVisible();
 		const float MusicPlayerSettingsHeight = MusicPlayerSettingsVisible ?
 			std::round(MusicPlayerExpandedSettingsHeight * MusicPlayerSettingsProgress / UiPixelSize) * UiPixelSize :
 			0.0f;
 		const float MusicPlayerHudEditorButtonHeight = ShowMusicPlayerHudEditorButton ? MarginExtraSmall + LineSize : 0.0f;
-		const float MusicPlayerCardHeight = VisualCardPadding * 2.0f + LineSize + MusicPlayerSettingsHeight + MusicPlayerHudEditorButtonHeight;
+		const float MusicPlayerCardHeight = VisualCardPadding * 2.0f + HeadlineHeight + MarginSmall + LineSize + MarginSmall + MusicPlayerSettingsHeight + MusicPlayerHudEditorButtonHeight;
 		CUIRect MusicPlayerCardContent = BeginVisualCard(VisualRightColumn, MusicPlayerCardHeight);
-		CUIRect MusicPlayerContent, ContentAfterMusicPlayer;
-		MusicPlayerCardContent.HSplitTop(LineSize, &MusicPlayerContent, &ContentAfterMusicPlayer);
-		MusicPlayerContent.HSplitTop(LineSize, &Button, &MusicPlayerContent);
+		CUIRect MusicPlayerHeader, MusicPlayerContent, ContentAfterMusicPlayer;
+		MusicPlayerCardContent.HSplitTop(HeadlineHeight, &MusicPlayerHeader, &ContentAfterMusicPlayer);
+		CUIRect MusicPlayerTitle, MusicPlayerResetButton;
+		MusicPlayerHeader.VSplitRight(LineSize + 8.0f, &MusicPlayerTitle, &MusicPlayerResetButton);
+		Ui()->DoLabel(&MusicPlayerTitle, TCLocalize("Music Player", "AMF Client"), HeadlineFontSize, TEXTALIGN_ML);
+		const bool MusicPlayerSettingsInteractive = s_MusicPlayerSettingsSection.AcceptsInput();
+		if(MusicPlayerSettingsVisible)
+		{
+			static CButtonContainer s_AmfMusicPlayerResetButton;
+			if(MusicPlayerSettingsInteractive)
+			{
+				if(Ui()->DoButton_FontIcon(&s_AmfMusicPlayerResetButton, FontIcon::ARROW_ROTATE_LEFT, 0, &MusicPlayerResetButton, BUTTONFLAG_LEFT))
+				{
+					g_Config.m_AmfMusicPlayerColorMode = 1;
+					g_Config.m_AmfMusicPlayerStaticColor = 128;
+					g_Config.m_AmfMusicPlayerTextScale = 110;
+					g_Config.m_AmfMusicPlayerVisualizerMode = 1;
+					g_Config.m_AmfMusicPlayerVisualizerRounding = 0;
+					g_Config.m_AmfMusicPlayerVisualizerColumns = 5;
+					g_Config.m_AmfMusicPlayerShowLyrics = 1;
+					g_Config.m_AmfMusicPlayerShowCurrentTime = 1;
+					g_Config.m_AmfMusicPlayerShowServerTime = 0;
+				}
+			}
+			else
+			{
+				MusicPlayerResetButton.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, 0.20f * MusicPlayerSettingsProgress), IGraphics::CORNER_ALL, 4.0f);
+				TextRender()->SetRenderFlags(ETextRenderFlags::TEXT_RENDER_FLAG_ONLY_ADVANCE_WIDTH | ETextRenderFlags::TEXT_RENDER_FLAG_NO_X_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_Y_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_OVERSIZE | ETextRenderFlags::TEXT_RENDER_FLAG_NO_PIXEL_ALIGNMENT);
+				TextRender()->SetFontPreset(EFontPreset::ICON_FONT);
+				Ui()->DoLabel(&MusicPlayerResetButton, FontIcon::ARROW_ROTATE_LEFT, MusicPlayerResetButton.h * CUi::ms_FontmodHeight, TEXTALIGN_MC);
+				TextRender()->SetFontPreset(EFontPreset::DEFAULT_FONT);
+				TextRender()->SetRenderFlags(0);
+			}
+			if(MusicPlayerSettingsInteractive)
+				Ui()->DoToolTip(&s_AmfMusicPlayerResetButton, &MusicPlayerResetButton, TCLocalize("Reset Music Player settings", "AMF Client"));
+		}
+		ContentAfterMusicPlayer.HSplitTop(MarginSmall, nullptr, &ContentAfterMusicPlayer);
+		ContentAfterMusicPlayer.HSplitTop(LineSize, &Button, &ContentAfterMusicPlayer);
 		static CButtonContainer s_AmfMusicPlayerButton;
-		const bool MusicPlayerChanged = DoButton_CheckBoxAutoVMarginAndSet(&s_AmfMusicPlayerButton, TCLocalize("Enable Music Player", "AMF Client"), &g_Config.m_AmfMusicPlayer, &Button, LineSize);
+		const bool MusicPlayerChanged = DoButton_CheckBoxAutoVMarginAndSet(&s_AmfMusicPlayerButton, TCLocalize("Enable", "AMF Client"), &g_Config.m_AmfMusicPlayer, &Button, LineSize);
 		if(MusicPlayerChanged)
 		{
 			MusicPlayerSettingsProgress = s_MusicPlayerSettingsSection.Update(
@@ -4536,7 +4507,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 				180,
 				AnimateMusicPlayerSettings);
 		}
-		GameClient()->m_Tooltips.DoToolTip(&s_AmfMusicPlayerButton, &Button, TCLocalize("Shows the current Windows media session in the HUD.", "AMF Client"));
+		Ui()->DoToolTip(&s_AmfMusicPlayerButton, &Button, TCLocalize("Shows the current Windows media session in the HUD.", "AMF Client"));
 		if(MusicPlayerSettingsVisible)
 		{
 			CUIRect MusicPlayerSettingsClip;
@@ -4549,30 +4520,9 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			const ColorRGBA OldMusicPlayerOutlineColor = TextRender()->GetTextOutlineColor();
 			TextRender()->TextColor(OldMusicPlayerTextColor.WithMultipliedAlpha(MusicPlayerSettingsProgress));
 			TextRender()->TextOutlineColor(OldMusicPlayerOutlineColor.WithMultipliedAlpha(MusicPlayerSettingsProgress));
-			const bool MusicPlayerSettingsInteractive = s_MusicPlayerSettingsSection.AcceptsInput();
+
 			if(MusicPlayerSettingsInteractive)
 			{
-			MusicPlayerContent.HSplitTop(MarginExtraSmall, nullptr, &MusicPlayerContent);
-			MusicPlayerContent.HSplitTop(LineSize, &Button, &MusicPlayerContent);
-			CUIRect MusicPlayerTitle, MusicPlayerResetButton;
-			Button.VSplitRight(LineSize + 8.0f, &MusicPlayerTitle, &MusicPlayerResetButton);
-			Ui()->DoLabel(&MusicPlayerTitle, TCLocalize("Music Player", "AMF Client"), 12.0f, TEXTALIGN_ML);
-
-			static CButtonContainer s_AmfMusicPlayerResetButton;
-			if(Ui()->DoButton_FontIcon(&s_AmfMusicPlayerResetButton, FontIcon::ARROW_ROTATE_LEFT, 0, &MusicPlayerResetButton, BUTTONFLAG_LEFT))
-			{
-				g_Config.m_AmfMusicPlayerColorMode = 1;
-				g_Config.m_AmfMusicPlayerStaticColor = 128;
-				g_Config.m_AmfMusicPlayerTextScale = 110;
-				g_Config.m_AmfMusicPlayerVisualizerMode = 1;
-				g_Config.m_AmfMusicPlayerVisualizerRounding = 0;
-				g_Config.m_AmfMusicPlayerVisualizerColumns = 5;
-				g_Config.m_AmfMusicPlayerShowLyrics = 1;
-				g_Config.m_AmfMusicPlayerShowCurrentTime = 1;
-				g_Config.m_AmfMusicPlayerShowServerTime = 0;
-			}
-			GameClient()->m_Tooltips.DoToolTip(&s_AmfMusicPlayerResetButton, &MusicPlayerResetButton, TCLocalize("Reset Music Player settings", "AMF Client"));
-
 			auto DoMusicPlayerDropDown = [&](const char *pLabel, int &Value, const char **ppNames, int NumNames, CUi::SDropDownState &State, CScrollRegion &ScrollRegion) {
 				MusicPlayerContent.HSplitTop(MarginExtraSmall, nullptr, &MusicPlayerContent);
 				MusicPlayerContent.HSplitTop(LineSize, &Button, &MusicPlayerContent);
@@ -4681,18 +4631,6 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 					Handle.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, 0.5f * MusicPlayerSettingsProgress), IGraphics::CORNER_ALL, Rail.h / 2.0f);
 				};
 
-				MusicPlayerContent.HSplitTop(MarginExtraSmall, nullptr, &MusicPlayerContent);
-				MusicPlayerContent.HSplitTop(LineSize, &Button, &MusicPlayerContent);
-				CUIRect MusicPlayerTitle, MusicPlayerResetButton;
-				Button.VSplitRight(LineSize + 8.0f, &MusicPlayerTitle, &MusicPlayerResetButton);
-				Ui()->DoLabel(&MusicPlayerTitle, TCLocalize("Music Player", "AMF Client"), 12.0f, TEXTALIGN_ML);
-				MusicPlayerResetButton.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, 0.20f * MusicPlayerSettingsProgress), IGraphics::CORNER_ALL, 4.0f);
-				TextRender()->SetRenderFlags(ETextRenderFlags::TEXT_RENDER_FLAG_ONLY_ADVANCE_WIDTH | ETextRenderFlags::TEXT_RENDER_FLAG_NO_X_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_Y_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_OVERSIZE | ETextRenderFlags::TEXT_RENDER_FLAG_NO_PIXEL_ALIGNMENT);
-				TextRender()->SetFontPreset(EFontPreset::ICON_FONT);
-				Ui()->DoLabel(&MusicPlayerResetButton, FontIcon::ARROW_ROTATE_LEFT, MusicPlayerResetButton.h * CUi::ms_FontmodHeight, TEXTALIGN_MC);
-				TextRender()->SetFontPreset(EFontPreset::DEFAULT_FONT);
-				TextRender()->SetRenderFlags(0);
-
 				DrawPassiveDropDown(TCLocalize("Color Mode", "AMF Client"), std::clamp(g_Config.m_AmfMusicPlayerColorMode, 0, 1), {TCLocalize("Static", "AMF Client"), TCLocalize("Cover", "AMF Client")});
 				if(MusicPlayerShowsStaticColor)
 				{
@@ -4766,13 +4704,16 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		constexpr float FullMotionBlurSettingsHeight = MarginExtraSmall + LineSize;
 		const bool MotionBlurSettingsVisible = s_MotionBlurSettingsSection.IsVisible();
 		const float MotionBlurSettingsHeight = MotionBlurSettingsVisible ? std::round(FullMotionBlurSettingsHeight * MotionBlurSettingsProgress / UiPixelSize) * UiPixelSize : 0.0f;
-		const float MotionBlurCardHeight = VisualCardPadding * 2.0f + LineSize + MotionBlurSettingsHeight;
+		const float MotionBlurCardHeight = VisualCardPadding * 2.0f + HeadlineHeight + MarginSmall + LineSize + MarginSmall + MotionBlurSettingsHeight;
 		Content = BeginVisualCard(VisualRightColumn, MotionBlurCardHeight);
+		Content.HSplitTop(HeadlineHeight, &Label, &Content);
+		Ui()->DoLabel(&Label, TCLocalize("Motion Blur", "AMF Client"), HeadlineFontSize, TEXTALIGN_ML);
+		Content.HSplitTop(MarginSmall, nullptr, &Content);
 		Content.HSplitTop(LineSize, &Button, &Content);
 		const CUIRect MotionBlurToggleRow = Button;
 		if(DoButton_CheckBoxAutoVMarginAndSet(
 			&s_AmfMotionBlurEnabledButton,
-			TCLocalize("Motion Blur", "AMF Client"),
+			TCLocalize("Enable", "AMF Client"),
 			&g_Config.m_AmfMotionBlurEnabled,
 			&Button,
 			LineSize))
@@ -4785,10 +4726,11 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			if(g_Config.m_AmfMotionBlurEnabled)
 				s_MotionBlurSettingsAutoScrollRequested = true;
 		}
-		GameClient()->m_Tooltips.DoToolTip(
+		Ui()->DoToolTip(
 			&s_AmfMotionBlurEnabledButton,
 			&Button,
 			TCLocalize("Blurs the game world slightly while it moves.", "AMF Client"));
+		Content.HSplitTop(MarginSmall, nullptr, &Content);
 		if(MotionBlurSettingsVisible)
 		{
 			CUIRect MotionBlurSettingsClip;
@@ -4817,7 +4759,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 					&CUi::ms_LinearScrollbarScale,
 					0,
 					"%");
-				GameClient()->m_Tooltips.DoToolTip(
+				Ui()->DoToolTip(
 					&g_Config.m_AmfMotionBlur,
 					&Button,
 					TCLocalize("Controls the strength of the motion blur effect.", "AMF Client"));
@@ -4867,7 +4809,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		constexpr float GradientNicknamePreviewTeesHeight = GradientNicknamePreviewTeeHeight + GradientNicknamePreviewLabelHeight + GradientNicknamePreviewNicknameHeight;
 		const float GradientNicknamePreviewHeight = GradientNicknamePreviewTeesHeight + 3.0f * MarginExtraSmall + 2.0f * LineSize;
 		constexpr float GradientNicknamePreviewDividerHeight = 1.0f;
-		const float GradientNicknameGeneralSettingsHeight = 8.0f * (MarginExtraSmall + LineSize);
+		const float GradientNicknameGeneralSettingsHeight = 9.0f * (MarginExtraSmall + LineSize);
 		const float GradientNicknamePreviewHeaderHeight = 3.0f * MarginExtraSmall + LineSize + GradientNicknamePreviewDividerHeight;
 		const float FullGradientModulesSettingsHeight = GradientNicknameGeneralSettingsHeight + GradientNicknamePreviewHeaderHeight + GradientNicknamePreviewHeight;
 		static CSmoothUiSectionAnimation s_GradientModulesSettingsSection;
@@ -4880,13 +4822,16 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		const float GradientModulesSettingsHeight = GradientModulesSettingsVisible ?
 			std::round(FullGradientModulesSettingsHeight * GradientModulesSettingsProgress / UiPixelSize) * UiPixelSize :
 			0.0f;
-		const float GradientModulesCardHeight = VisualCardPadding * 2.0f + LineSize + GradientModulesSettingsHeight;
+		const float GradientModulesCardHeight = VisualCardPadding * 2.0f + HeadlineHeight + MarginSmall + LineSize + MarginSmall + GradientModulesSettingsHeight;
 		Content = BeginVisualCard(VisualRightColumn, GradientModulesCardHeight);
+		Content.HSplitTop(HeadlineHeight, &Label, &Content);
+		Ui()->DoLabel(&Label, TCLocalize("Gradient Nicknames", "AMF Client"), HeadlineFontSize, TEXTALIGN_ML);
+		Content.HSplitTop(MarginSmall, nullptr, &Content);
 		Content.HSplitTop(LineSize, &Button, &Content);
 		static CButtonContainer s_AmfGradientNicknamesButton;
 		const bool GradientModulesChanged = DoButton_CheckBoxAutoVMarginAndSet(
 			&s_AmfGradientNicknamesButton,
-			TCLocalize("Gradient Nicknames", "AMF Client"),
+			TCLocalize("Enable", "AMF Client"),
 			&g_Config.m_AmfGradientNicknames,
 			&Button,
 			LineSize);
@@ -4898,6 +4843,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 				DependentSettingsDuration,
 				AnimateDependentSettings);
 		}
+		Content.HSplitTop(MarginSmall, nullptr, &Content);
 
 		if(GradientModulesSettingsVisible)
 		{
@@ -5012,6 +4958,27 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 
 			GradientModulesSettingsContent.HSplitTop(MarginExtraSmall, nullptr, &GradientModulesSettingsContent);
 			GradientModulesSettingsContent.HSplitTop(LineSize, &Button, &GradientModulesSettingsContent);
+			if(GradientModulesSettingsInteractive)
+			{
+				Ui()->DoScrollbarOption(&g_Config.m_AmfGradientNicknameAnimateSpeed, &g_Config.m_AmfGradientNicknameAnimateSpeed, &Button, TCLocalize("Gradient Animation Speed (0 = off)", "AMF Client"), 0, 100, &CUi::ms_LinearScrollbarScale, 0u, "%");
+			}
+			else
+			{
+				CUIRect SliderLabel, Slider;
+				Button.VSplitMid(&SliderLabel, &Slider, std::min(10.0f, Button.w * 0.05f));
+				char aSpeed[128];
+				str_format(aSpeed, sizeof(aSpeed), "%s: %d%%", TCLocalize("Gradient Animation Speed (0 = off)", "AMF Client"), g_Config.m_AmfGradientNicknameAnimateSpeed);
+				Ui()->DoLabel(&SliderLabel, aSpeed, SliderLabel.h * CUi::ms_FontmodHeight * 0.8f, TEXTALIGN_ML);
+				CUIRect Rail;
+				Slider.HMargin(5.0f, &Rail);
+				Rail.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, 0.25f * GradientModulesSettingsProgress), IGraphics::CORNER_ALL, Rail.h / 2.0f);
+				CUIRect Handle;
+				Rail.VSplitLeft(std::clamp(33.0f, Rail.h, Rail.w / 3.0f), &Handle, nullptr);
+				Handle.x += (Rail.w - Handle.w) * std::clamp(g_Config.m_AmfGradientNicknameAnimateSpeed / 100.0f, 0.0f, 1.0f);
+				Handle.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, 0.5f * GradientModulesSettingsProgress), IGraphics::CORNER_ALL, Rail.h / 2.0f);
+			}
+			GradientModulesSettingsContent.HSplitTop(MarginExtraSmall, nullptr, &GradientModulesSettingsContent);
+			GradientModulesSettingsContent.HSplitTop(LineSize, &Button, &GradientModulesSettingsContent);
 			CUIRect GradientPositionLabel, GradientPositionSelector, GradientPositionLeft, GradientPositionRight;
 			Button.VSplitLeft(std::min(150.0f, Button.w * 0.45f), &GradientPositionLabel, &GradientPositionSelector);
 			Ui()->DoLabel(&GradientPositionLabel, TCLocalize("Gradient Position", "AMF Client"), 12.0f, TEXTALIGN_ML);
@@ -5076,6 +5043,8 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			GradientPreviewRandomButtonsRow.HSplitTop(LineSize, &GradientPreviewRandomButtons, &GradientPreviewBottomPadding);
 			CUIRect GradientOtherPreview, GradientSelfPreview;
 			GradientPreviewTees.VSplitMid(&GradientOtherPreview, &GradientSelfPreview, MarginSmall);
+			const float GradientPreviewPhase = g_Config.m_AmfGradientNicknameAnimateSpeed > 0 ?
+				AmfGradient::NicknameAnimationPhase(Client()->GlobalTime(), g_Config.m_AmfGradientNicknameAnimateSpeed) : -1.0f;
 
 			auto RenderGradientPreviewTee = [&](const CUIRect &PreviewRect, const CSkin *pSkin, const char *pLabel, const AmfGradient::CNicknameGradientSource *pSource) {
 				CUIRect PreviewContent = PreviewRect;
@@ -5103,7 +5072,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 				CTextCursor PreviewCursor;
 				PreviewCursor.SetPosition(vec2(PreviewName.x + (PreviewName.w - TextRender()->TextWidth(12.0f, "AMF Tee")) * 0.5f, PreviewName.y + (PreviewName.h - 12.0f) * 0.5f));
 				PreviewCursor.m_FontSize = 12.0f;
-				AmfGradient::AppendNicknameColorSplits(PreviewCursor, "AMF Tee", *pSource, TextRender()->GetTextColor());
+				AmfGradient::AppendNicknameColorSplits(PreviewCursor, "AMF Tee", *pSource, TextRender()->GetTextColor(), GradientPreviewPhase);
 				TextRender()->TextEx(&PreviewCursor, "AMF Tee");
 			};
 
@@ -5166,8 +5135,8 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 					RandomizeGradientPreviewTee(s_GradientNicknameOtherPreview, s_GradientNicknameSelfPreview, GameClient()->m_Skins);
 				if(Ui()->DoButton_FontIcon(&s_RandomGradientTeamButton, FontIcon::ICON_USERS, 0, &RandomGradientTeamButton, IGraphics::CORNER_ALL))
 					RandomizeGradientPreviewTeam(s_GradientNicknameOtherPreview, GameClient());
-				GameClient()->m_Tooltips.DoToolTip(&s_RandomGradientTeeButton, &RandomGradientTeeButton, TCLocalize("Generate Random Tee", "AMF Client"));
-				GameClient()->m_Tooltips.DoToolTip(&s_RandomGradientTeamButton, &RandomGradientTeamButton, TCLocalize("Generate Random Team", "AMF Client"));
+				Ui()->DoToolTip(&s_RandomGradientTeeButton, &RandomGradientTeeButton, TCLocalize("Generate Random Tee", "AMF Client"));
+				Ui()->DoToolTip(&s_RandomGradientTeamButton, &RandomGradientTeamButton, TCLocalize("Generate Random Team", "AMF Client"));
 			}
 			else
 			{
@@ -5215,6 +5184,916 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		return;
 	}
 
+	if(m_AmfSettingsPage == AmfSettingsTabPolicy::PAGE_MISCELLANEOUS)
+	{
+		constexpr int DependentSettingsDuration = 180;
+		const bool AnimateDependentSettings = g_Config.m_AmfSmoothHud && SmoothHudWindowActive && g_Config.m_AmfAnimMenu;
+		const float UiPixelSize = Ui()->PixelSize();
+		enum class EKogLookupStage
+		{
+			NONE,
+			LANDING_PAGE,
+			CSRF_TOKEN,
+			PLAYER_DATA,
+		};
+		static char s_aKogNickname[128] = "";
+		static CLineInput s_KogNicknameInput(s_aKogNickname, sizeof(s_aKogNickname));
+		static std::shared_ptr<IHttpRequest> s_pKogRequest;
+		static EKogLookupStage s_KogStage = EKogLookupStage::NONE;
+		static int s_KogState = 0; // 0 idle, 1 loading, 2 result, 3 error
+		static std::string s_KogError;
+		static std::string s_KogRequestedNickname;
+		static std::string s_KogNonce;
+		static AmfKogStats::SPlayer s_KogPlayer;
+		static char s_aKogCookieFile[IO_MAX_PATH_LENGTH] = "";
+		static int64_t s_KogRequestStartedAt = 0;
+		static unsigned s_KogSearchSerial = 0;
+		static unsigned s_KogLastRenderedSerial = 0;
+		s_KogNicknameInput.SetEmptyText(TCLocalize("Enter a KoG.tw nickname", "AMF Client"));
+		const auto KogStageName = [](EKogLookupStage Stage) {
+			switch(Stage)
+			{
+			case EKogLookupStage::LANDING_PAGE: return "landing";
+			case EKogLookupStage::CSRF_TOKEN: return "csrf";
+			case EKogLookupStage::PLAYER_DATA: return "player-post";
+			default: return "none";
+			}
+		};
+		const auto KogStageUrl = [](EKogLookupStage Stage) {
+		switch(Stage)
+		{
+		case EKogLookupStage::LANDING_PAGE: return "https://kog.tw";
+		case EKogLookupStage::CSRF_TOKEN: return "https://kog.tw/api.php?type=csrf-token";
+		case EKogLookupStage::PLAYER_DATA: return "https://kog.tw/api.php";
+		default: return "";
+		}
+		};
+		const auto KogResponseStage = [](EKogLookupStage Stage) {
+			switch(Stage)
+			{
+			case EKogLookupStage::LANDING_PAGE: return AmfKogStats::ERequestStage::LANDING_PAGE;
+			case EKogLookupStage::CSRF_TOKEN: return AmfKogStats::ERequestStage::CSRF_TOKEN;
+			case EKogLookupStage::PLAYER_DATA: return AmfKogStats::ERequestStage::PLAYER_DATA;
+			default: return AmfKogStats::ERequestStage::LANDING_PAGE;
+			}
+		};
+		const auto KogResponseStageNumber = [](EKogLookupStage Stage) {
+			switch(Stage)
+			{
+			case EKogLookupStage::LANDING_PAGE: return 3;
+			case EKogLookupStage::CSRF_TOKEN: return 4;
+			case EKogLookupStage::PLAYER_DATA: return 5;
+			default: return 0;
+			}
+		};
+
+		const auto SetKogError = [&](const char *pMessage, const char *pErrorCode = "request-error") {
+			const EKogLookupStage FailedStage = s_KogStage;
+			s_KogError = pMessage;
+			s_KogState = 3;
+			s_KogStage = EKogLookupStage::NONE;
+			s_pKogRequest.reset();
+			if(g_Config.m_DbgHttp)
+				log_info("amf/kog", "Stage 08: UI state updated serial=%u state=error request=%s code=%s", s_KogSearchSerial, KogStageName(FailedStage), pErrorCode);
+		};
+		const auto StartKogRequest = [&](const char *pUrl, EKogLookupStage Stage, const std::string *pJsonBody) {
+			auto pRequest = HttpGet(pUrl);
+			pRequest->Timeout(CTimeout{8000, 30000, 0, 0});
+			pRequest->FailOnErrorStatus(false);
+			pRequest->LogProgress(HTTPLOG::FAILURE);
+			pRequest->AllowCurlVerbose(false); // KoG session cookies and nonce are private.
+			pRequest->CookieFile(s_aKogCookieFile);
+			pRequest->Header("Accept: application/json, text/plain, */*");
+			pRequest->Header("Referer: https://kog.tw/");
+			if(pJsonBody)
+			{
+				pRequest->Header("Origin: https://kog.tw");
+				pRequest->PostJson(pJsonBody->c_str());
+			}
+			else
+				pRequest->WriteToMemory();
+			std::shared_ptr<IHttpRequest> pSharedRequest = std::move(pRequest);
+			s_pKogRequest = pSharedRequest;
+			s_KogStage = Stage;
+			s_KogRequestStartedAt = time_get();
+			if(g_Config.m_DbgHttp)
+				log_info("amf/kog", "Stage 02: HTTP request queued serial=%u request=%s method=%s url=%s", s_KogSearchSerial, KogStageName(Stage), pJsonBody ? "POST" : "GET", pUrl);
+			Http()->Run(std::move(pSharedRequest));
+		};
+
+		static CButtonContainer s_KogSearchButton;
+		static CButtonContainer s_KogStatsToggleButton;
+		static CButtonContainer s_AmfRealHitboxButton;
+		static CButtonContainer s_AmfRealHitboxColorButton;
+		static CButtonContainer s_SmartAfkButton;
+		static CScrollRegion s_MiscScrollRegion;
+		static bool s_KogStatsExpanded = true;
+		CScrollRegionParams MiscScrollParams;
+		MiscScrollParams.m_ScrollUnit = 40.0f;
+		MiscScrollParams.m_ForceShowScrollbar = false;
+		MiscScrollParams.m_ScrollbarMargin = 5.0f;
+		s_MiscScrollRegion.Begin(&Content, &MiscScrollParams);
+		Content.VSplitLeft(MarginSmall, nullptr, &Content);
+		Content.VSplitRight(MarginSmall, &Content, nullptr);
+		Content.HSplitTop(MarginSmall, nullptr, &Content);
+		const CUIRect MiscScrollBounds = Content;
+		CUIRect MiscLeftColumn = Content;
+		CUIRect MiscRightColumn = Content;
+		Content.VSplitMid(&MiscLeftColumn, &MiscRightColumn, MarginSmall);
+
+		static CSmoothUiSectionAnimation s_RealHitboxSettingsSection;
+		const float RealHitboxProgress = s_RealHitboxSettingsSection.Update(
+			g_Config.m_AmfShowRealHitbox != 0,
+			Client()->RenderFrameTime(),
+			DependentSettingsDuration,
+			AnimateDependentSettings);
+		const bool RealHitboxSettingsVisible = s_RealHitboxSettingsSection.IsVisible();
+		const float FullRealHitboxSettingsHeight = MarginExtraSmall + ColorPickerLineSize;
+		const float RealHitboxSettingsHeight = RealHitboxSettingsVisible ?
+			std::round(FullRealHitboxSettingsHeight * RealHitboxProgress / UiPixelSize) * UiPixelSize :
+			0.0f;
+		const float MiscFeatureRowsHeight =
+			LineSize + MarginExtraSmall + LineSize +
+			(RealHitboxSettingsVisible ? MarginExtraSmall * RealHitboxProgress + RealHitboxSettingsHeight : 0.0f) +
+			MarginExtraSmall + LineSize;
+		const float MiscCardHeight = 16.0f + HeadlineHeight + MarginExtraSmall + MiscFeatureRowsHeight;
+		CUIRect MiscCard = AmfSettingsPolicy::TakeCard(MiscLeftColumn, MiscCardHeight);
+		AmfUiTheme::DrawUiBlock(&MiscCard, IGraphics::CORNER_ALL, 8.0f);
+		CUIRect MiscCardContent;
+		MiscCard.Margin(8.0f, &MiscCardContent);
+		MiscCardContent.HSplitTop(HeadlineHeight, &Label, &MiscCardContent);
+		Ui()->DoLabel(&Label, TCLocalize("Miscellaneous", "AMF Client"), HeadlineFontSize, TEXTALIGN_ML);
+		MiscCardContent.HSplitTop(MarginExtraSmall, nullptr, &MiscCardContent);
+		CUIRect SmartAfkToggleRow;
+		MiscCardContent.HSplitTop(LineSize, &SmartAfkToggleRow, &MiscCardContent);
+		const CUIRect SmartAfkToggleHighlight = SmartAfkToggleRow;
+		AmfSettingsSearch::DrawItemHighlight(&g_Config.m_ClSmartAfk, &SmartAfkToggleHighlight);
+		DoButton_CheckBoxAutoVMarginAndSet(
+			&s_SmartAfkButton,
+			TCLocalize("Smart AFK", "AMF Client"),
+			&g_Config.m_ClSmartAfk,
+			&SmartAfkToggleRow,
+			LineSize);
+		MiscCardContent.HSplitTop(MarginExtraSmall, nullptr, &MiscCardContent);
+		CUIRect RealHitboxRow;
+		MiscCardContent.HSplitTop(LineSize, &RealHitboxRow, &MiscCardContent);
+		AmfSettingsSearch::DrawItemHighlight(&g_Config.m_AmfShowRealHitbox, &RealHitboxRow);
+		DoButton_CheckBoxAutoVMarginAndSet(
+			&s_AmfRealHitboxButton,
+			TCLocalize("Show real hitbox", "AMF Client"),
+			&g_Config.m_AmfShowRealHitbox,
+			&RealHitboxRow,
+			LineSize);
+		if(RealHitboxSettingsVisible)
+		{
+			CUIRect RealHitboxSettingsClip;
+			MiscCardContent.HSplitTop(MarginExtraSmall * RealHitboxProgress + RealHitboxSettingsHeight, &RealHitboxSettingsClip, &MiscCardContent);
+			CUIRect RealHitboxSettingsContent = RealHitboxSettingsClip;
+			RealHitboxSettingsContent.h = FullRealHitboxSettingsHeight;
+			RealHitboxSettingsContent.y += std::round((1.0f - RealHitboxProgress) * 3.0f / UiPixelSize) * UiPixelSize;
+			Ui()->ClipEnable(&RealHitboxSettingsClip);
+			RealHitboxSettingsContent.HSplitTop(MarginExtraSmall, nullptr, &RealHitboxSettingsContent);
+			DoLine_ColorPicker(
+				&s_AmfRealHitboxColorButton,
+				ColorPickerLineSize,
+				13.0f,
+				0.0f,
+				&RealHitboxSettingsContent,
+				TCLocalize("Real hitbox dot color", "AMF Client"),
+				&g_Config.m_AmfRealHitboxColor,
+				ColorRGBA(1.0f, 1.0f, 1.0f, 1.0f),
+				false);
+			Ui()->ClipDisable();
+		}
+		Ui()->DoToolTip(
+			&s_AmfRealHitboxButton,
+			&RealHitboxRow,
+			TCLocalize("Shows a small dot at the center of your real tee hitbox. This is visual only.", "AMF Client"));
+
+		MiscCardContent.HSplitTop(MarginExtraSmall, nullptr, &MiscCardContent);
+		CUIRect UiScaleRow;
+		MiscCardContent.HSplitTop(LineSize, &UiScaleRow, &MiscCardContent);
+		AmfSettingsSearch::DrawItemHighlight(&g_Config.m_UiScale, &UiScaleRow);
+		Ui()->DoScrollbarOption(&g_Config.m_UiScale, &g_Config.m_UiScale, &UiScaleRow,
+			TCLocalize("UI scale", "AMF Client"), 50, 110, &CUi::ms_LinearScrollbarScale,
+			CUi::SCROLLBAR_OPTION_DELAYUPDATE, "%");
+
+		const bool KogHasProfile = s_KogState == 2;
+		static CSmoothUiSectionAnimation s_KogStatsSection;
+		const float KogStatsProgress = s_KogStatsSection.Update(
+			s_KogStatsExpanded,
+			Client()->RenderFrameTime(),
+			std::max(g_Config.m_AmfAnimDuration, 60),
+			AnimateDependentSettings);
+		const bool KogOneColumnStats = MiscRightColumn.w < 560.0f;
+		const auto KogResultLineCount = [&]() {
+			if(!KogOneColumnStats)
+				return AmfKogStats::ResultContentLineCount(s_KogPlayer);
+			int Lines = 2; // Profile heading and player name.
+			const int OverviewMetrics = AmfKogStats::HasValue(s_KogPlayer.m_TotalPointsState) + AmfKogStats::HasValue(s_KogPlayer.m_MapsFinishedState) +
+				AmfKogStats::HasValue(s_KogPlayer.m_RankState) + AmfKogStats::HasValue(s_KogPlayer.m_PointsState) +
+				AmfKogStats::HasValue(s_KogPlayer.m_SeasonPointsState) + s_KogPlayer.m_HasPowers +
+				AmfKogStats::HasValue(s_KogPlayer.m_HoursPlayedState) + AmfKogStats::HasValue(s_KogPlayer.m_UnfinishedMapsState);
+			Lines += OverviewMetrics;
+			Lines += s_KogPlayer.m_HasTee || AmfKogStats::HasValue(s_KogPlayer.m_SkinColorBodyState) || AmfKogStats::HasValue(s_KogPlayer.m_SkinColorFeetState);
+			int Categories = 0;
+			for(const AmfKogStats::SCategory &Category : s_KogPlayer.m_aCategories)
+				Categories += AmfKogStats::HasValue(Category.m_FinishesState);
+			if(Categories > 0)
+				Lines += 1 + Categories;
+			if(!s_KogPlayer.m_vRecentFinishes.empty())
+				Lines += 1 + static_cast<int>(s_KogPlayer.m_vRecentFinishes.size());
+			if(!s_KogPlayer.m_vTeammates.empty())
+				Lines += 1 + static_cast<int>(s_KogPlayer.m_vTeammates.size());
+			if(!s_KogPlayer.m_vPointsHistory.empty())
+				Lines += 1 + static_cast<int>(s_KogPlayer.m_vPointsHistory.size());
+			return Lines;
+		};
+		const int KogRows = s_KogState == 1 ? 1 : KogHasProfile ? KogResultLineCount() : s_KogState == 3 ? 1 : 0;
+		const float KogFullResultsHeight = KogRows > 0 ? MarginSmall + KogRows * LineSize : 0.0f;
+		const float KogResultsHeight = KogHasProfile ?
+			std::round(KogFullResultsHeight * KogStatsProgress / UiPixelSize) * UiPixelSize : KogFullResultsHeight;
+		const float KogCollapseControlHeight = KogHasProfile ? MarginSmall + LineSize : 0.0f;
+		const float KogCardHeight = 16.0f + HeadlineHeight + MarginExtraSmall + LineSize + KogResultsHeight + KogCollapseControlHeight;
+		CUIRect KogCard = AmfSettingsPolicy::TakeCard(MiscRightColumn, KogCardHeight);
+		AmfUiTheme::DrawUiBlock(&KogCard, IGraphics::CORNER_ALL, 8.0f);
+		CUIRect KogContent;
+		KogCard.Margin(8.0f, &KogContent);
+		KogContent.HSplitTop(HeadlineHeight, &Label, &KogContent);
+		Ui()->DoLabel(&Label, TCLocalize("KoG.tw Player Statistics", "AMF Client"), HeadlineFontSize, TEXTALIGN_ML);
+		KogContent.HSplitTop(MarginExtraSmall, nullptr, &KogContent);
+		CUIRect KogInputRow, NicknameLabel, KogInputArea, KogInput, KogSearch;
+		KogContent.HSplitTop(LineSize, &KogInputRow, &KogContent);
+		KogInputRow.VSplitLeft(std::clamp(KogInputRow.w * 0.20f, 54.0f, 76.0f), &NicknameLabel, &KogInputArea);
+		Ui()->DoLabel(&NicknameLabel, TCLocalize("Nickname", "AMF Client"), FontSize, TEXTALIGN_ML);
+		KogInputArea.VSplitRight(std::clamp(KogInputArea.w * 0.28f, 72.0f, 96.0f), &KogInput, &KogSearch);
+		KogInput.VSplitRight(MarginSmall, &KogInput, nullptr);
+		Ui()->DoEditBox(&s_KogNicknameInput, &KogInput, EditBoxFontSize);
+		const bool KogSearchClicked = DoButtonLineSize_Menu(&s_KogSearchButton, TCLocalize("Search", "AMF Client"), 0, &KogSearch, LineSize, false, nullptr, IGraphics::CORNER_ALL, 5.0f, 0.0f, ColorRGBA(0.0f, 0.0f, 0.0f, 0.25f));
+		const bool KogEnterPressed = s_KogNicknameInput.IsActive() && Ui()->ConsumeHotkey(CUi::HOTKEY_ENTER);
+		if(AmfKogStats::CanStartLookup(KogSearchClicked || KogEnterPressed, s_KogState == 1))
+		{
+			s_MiscScrollRegion.ScrollToDirect(0.0f);
+			++s_KogSearchSerial;
+			if(g_Config.m_DbgHttp)
+				log_info("amf/kog", "Stage 01: Search initiated serial=%u", s_KogSearchSerial);
+			const char *pNickname = s_KogNicknameInput.GetString();
+			if(!AmfKogStats::HasNickname(pNickname))
+				SetKogError(TCLocalize("Enter a KoG.tw nickname", "AMF Client"), "empty-nickname");
+			else if(!Storage()->CreateFolder("amfclient", IStorage::TYPE_SAVE))
+				SetKogError(TCLocalize("Could not prepare KoG session storage.", "AMF Client"), "session-storage");
+			else
+			{
+				Storage()->GetCompletePath(IStorage::TYPE_SAVE, "amfclient/kog_cookies.txt", s_aKogCookieFile, sizeof(s_aKogCookieFile));
+				if(s_aKogCookieFile[0] == '\0')
+					SetKogError(TCLocalize("Could not prepare KoG session storage.", "AMF Client"), "session-storage");
+				else
+				{
+					s_KogRequestedNickname = pNickname;
+					s_KogError.clear();
+					s_KogNonce.clear();
+					s_KogPlayer = AmfKogStats::SPlayer{};
+					s_KogStatsExpanded = true;
+					s_KogState = 1;
+					StartKogRequest("https://kog.tw", EKogLookupStage::LANDING_PAGE, nullptr);
+					s_KogNicknameInput.Deactivate();
+				}
+			}
+		}
+
+		if(s_pKogRequest && s_pKogRequest->Done())
+		{
+			const auto pFinishedRequest = s_pKogRequest;
+			const EKogLookupStage FinishedStage = s_KogStage;
+			const bool TransportSucceeded = pFinishedRequest->State() == EHttpState::DONE;
+			int StatusCode = 0;
+			unsigned char *pResponse = nullptr;
+			size_t ResponseLength = 0;
+			if(TransportSucceeded)
+			{
+				StatusCode = pFinishedRequest->StatusCode();
+				pFinishedRequest->Result(&pResponse, &ResponseLength);
+			}
+			const int64_t ElapsedTicks = std::max<int64_t>(0, time_get() - s_KogRequestStartedAt);
+			const int64_t ElapsedMs = ElapsedTicks * 1000 / std::max<int64_t>(1, time_freq());
+			const char *pResponseContentType = pFinishedRequest->ResponseContentType();
+			const char *pCfMitigated = pFinishedRequest->ResponseCfMitigated();
+			const bool CfMitigatedChallenge = AmfKogStats::IsCfMitigatedChallenge(pCfMitigated);
+			const bool ChallengeSignature = AmfKogStats::HasCloudflareChallengeSignature(pResponseContentType, reinterpret_cast<const char *>(pResponse), ResponseLength);
+			const auto ResponseResult = AmfKogStats::ClassifyResponse(true, TransportSucceeded, StatusCode, KogResponseStage(FinishedStage), pResponseContentType, pCfMitigated, reinterpret_cast<const char *>(pResponse), ResponseLength);
+			if(g_Config.m_DbgHttp)
+				log_info("amf/kog", "Stage %02d: response received serial=%u request=%s method=%s url=%s transport=%s http=%d content_type=%s cf_mitigated=%s challenge_signature=%d body=%s bytes=%llu elapsed_ms=%lld classification=%s",
+					KogResponseStageNumber(FinishedStage), s_KogSearchSerial, KogStageName(FinishedStage), FinishedStage == EKogLookupStage::PLAYER_DATA ? "POST" : "GET", KogStageUrl(FinishedStage),
+					TransportSucceeded ? "ok" : "error", StatusCode, AmfKogStats::ContentTypeKind(pResponseContentType), pCfMitigated[0] ? (CfMitigatedChallenge ? "challenge" : "other") : "absent", ChallengeSignature,
+					AmfKogStats::BodyKind(reinterpret_cast<const char *>(pResponse), ResponseLength), static_cast<unsigned long long>(ResponseLength), static_cast<long long>(ElapsedMs), AmfKogStats::ResponseResultName(ResponseResult));
+			if(ResponseResult == AmfKogStats::EResponseResult::CLOUDFLARE_CHALLENGE)
+			{
+				char aError[192];
+				str_format(aError, sizeof(aError), TCLocalize("KoG.tw returned HTTP %d with a Cloudflare challenge.", "AMF Client"), StatusCode);
+				SetKogError(aError, "cloudflare-challenge");
+			}
+			else if(ResponseResult == AmfKogStats::EResponseResult::UNEXPECTED_HTML)
+			{
+				if(FinishedStage == EKogLookupStage::CSRF_TOKEN)
+					SetKogError(TCLocalize("KoG did not return a usable CSRF token.", "AMF Client"), "csrf-html-response");
+				else
+					SetKogError(TCLocalize("KoG returned an HTML page instead of player data.", "AMF Client"), "html-response");
+			}
+			else if(ResponseResult == AmfKogStats::EResponseResult::HTTP_ERROR)
+			{
+				char aError[128];
+				str_format(aError, sizeof(aError), TCLocalize("KoG.tw returned HTTP %d.", "AMF Client"), StatusCode);
+				SetKogError(aError, "http-error");
+			}
+			else if(ResponseResult == AmfKogStats::EResponseResult::NETWORK_ERROR)
+				SetKogError(TCLocalize("KoG request failed due to a network error or timeout.", "AMF Client"), "network-error");
+			else if(ResponseResult == AmfKogStats::EResponseResult::EMPTY_BODY)
+				SetKogError(TCLocalize("KoG returned an empty response.", "AMF Client"), "empty-body");
+			else if(s_KogStage == EKogLookupStage::LANDING_PAGE)
+			{
+				if(g_Config.m_DbgHttp)
+					log_info("amf/kog", "Stage 03: homepage accepted serial=%u", s_KogSearchSerial);
+				s_pKogRequest.reset();
+				StartKogRequest("https://kog.tw/api.php?type=csrf-token", EKogLookupStage::CSRF_TOKEN, nullptr);
+			}
+			else if(s_KogStage == EKogLookupStage::CSRF_TOKEN)
+			{
+				if(!AmfKogStats::ParseCsrfTokenResponse(reinterpret_cast<const char *>(pResponse), ResponseLength, &s_KogNonce))
+					SetKogError(TCLocalize("KoG did not return a usable CSRF token.", "AMF Client"), "csrf-invalid");
+				else
+				{
+					if(g_Config.m_DbgHttp)
+						log_info("amf/kog", "Stage 04: CSRF parsed serial=%u valid=yes", s_KogSearchSerial);
+					const std::string RequestBody = AmfKogStats::BuildPlayerRequestBody(s_KogNonce, s_KogRequestedNickname);
+					s_pKogRequest.reset();
+					StartKogRequest("https://kog.tw/api.php", EKogLookupStage::PLAYER_DATA, &RequestBody);
+				}
+			}
+			else if(s_KogStage == EKogLookupStage::PLAYER_DATA)
+			{
+				const auto ParseResult = AmfKogStats::ParsePlayerResponse(reinterpret_cast<const char *>(pResponse), ResponseLength, &s_KogPlayer);
+				s_pKogRequest.reset();
+				s_KogStage = EKogLookupStage::NONE;
+				if(g_Config.m_DbgHttp)
+					log_info("amf/kog", "Stage 06: response parsed serial=%u parse=%s", s_KogSearchSerial, AmfKogStats::PlayerParseResultName(ParseResult));
+				if(ParseResult == AmfKogStats::EPlayerParseResult::SUCCESS)
+				{
+					if(g_Config.m_DbgHttp)
+						log_info("amf/kog", "Stage 07: player data extracted serial=%u has_name=%d has_points=%d has_maps=%d teammates=%u recent_finishes=%u points_history=%u",
+							s_KogSearchSerial, !s_KogPlayer.m_Name.empty(), AmfKogStats::HasValue(s_KogPlayer.m_TotalPointsState), AmfKogStats::HasValue(s_KogPlayer.m_MapsFinishedState),
+							static_cast<unsigned>(s_KogPlayer.m_vTeammates.size()), static_cast<unsigned>(s_KogPlayer.m_vRecentFinishes.size()), static_cast<unsigned>(s_KogPlayer.m_vPointsHistory.size()));
+					s_KogState = 2;
+					if(g_Config.m_DbgHttp)
+						log_info("amf/kog", "Stage 08: UI state updated serial=%u state=success", s_KogSearchSerial);
+				}
+				else if(ParseResult == AmfKogStats::EPlayerParseResult::EMPTY_BODY)
+					SetKogError(TCLocalize("KoG returned an empty response.", "AMF Client"), "empty-body");
+				else if(ParseResult == AmfKogStats::EPlayerParseResult::HTML_RESPONSE)
+					SetKogError(TCLocalize("KoG returned an HTML page instead of player data.", "AMF Client"), "html-response");
+				else if(ParseResult == AmfKogStats::EPlayerParseResult::INVALID_JSON)
+					SetKogError(TCLocalize("KoG returned invalid JSON.", "AMF Client"), "invalid-json");
+				else if(ParseResult == AmfKogStats::EPlayerParseResult::MISSING_DATA)
+					SetKogError(TCLocalize("KoG response is missing player data.", "AMF Client"), "missing-data");
+				else if(ParseResult == AmfKogStats::EPlayerParseResult::EMPTY_RESULT_SET)
+					SetKogError(TCLocalize("KoG returned no player records for this request.", "AMF Client"), "empty-result-set");
+				else if(ParseResult == AmfKogStats::EPlayerParseResult::UNEXPECTED_DATA_FORMAT)
+					SetKogError(TCLocalize("KoG returned an unsupported player data format.", "AMF Client"), "unexpected-data-format");
+				else
+					SetKogError(TCLocalize("No player profile was found for this nickname.", "AMF Client"), "profile-not-found");
+			}
+		}
+
+		if(KogRows > 0 && (!KogHasProfile || KogStatsProgress > 0.0f))
+		{
+			CUIRect KogResultsViewport, KogAfterResults;
+			KogContent.HSplitTop(KogResultsHeight, &KogResultsViewport, &KogAfterResults);
+			KogContent = KogResultsViewport;
+			if(KogHasProfile)
+				Ui()->ClipEnable(&KogResultsViewport);
+			KogContent.HSplitTop(MarginSmall, nullptr, &KogContent);
+			if(s_KogState == 1)
+			{
+				CUIRect Status;
+				KogContent.HSplitTop(LineSize, &Status, &KogContent);
+				Ui()->DoLabel(&Status, TCLocalize("Searching KoG.tw...", "AMF Client"), FontSize, TEXTALIGN_ML);
+			}
+			else if(s_KogState == 3)
+			{
+				CUIRect Status;
+				KogContent.HSplitTop(LineSize, &Status, &KogContent);
+				Ui()->DoLabel(&Status, s_KogError.c_str(), std::min(FontSize, 12.0f), TEXTALIGN_ML);
+			}
+			else if(s_KogState == 2)
+			{
+				if(g_Config.m_DbgHttp && s_KogLastRenderedSerial != s_KogSearchSerial)
+				{
+					log_info("amf/kog", "Stage 09: statistics rendered serial=%u rows=%d categories=%u finishes=%u teammates=%u points_history=%u",
+						s_KogSearchSerial, AmfKogStats::ResultContentLineCount(s_KogPlayer),
+						static_cast<unsigned>(std::count_if(s_KogPlayer.m_aCategories.begin(), s_KogPlayer.m_aCategories.end(), [](const AmfKogStats::SCategory &Category) { return AmfKogStats::HasValue(Category.m_FinishesState); })),
+						static_cast<unsigned>(s_KogPlayer.m_vRecentFinishes.size()), static_cast<unsigned>(s_KogPlayer.m_vTeammates.size()), static_cast<unsigned>(s_KogPlayer.m_vPointsHistory.size()));
+					s_KogLastRenderedSerial = s_KogSearchSerial;
+				}
+				const auto FitKoGFontSize = [&](const CUIRect &Rect, const char *pText) {
+					float FitSize = std::min(FontSize, 12.0f);
+					while(FitSize > 7.0f && TextRender()->TextWidth(FitSize, pText) > Rect.w - 2.0f)
+						FitSize = std::max(7.0f, FitSize - 0.5f);
+					return FitSize;
+				};
+				const auto RenderKoGCell = [&](CUIRect Row, const char *pLabel, const std::string &Value, float LabelFraction) {
+					CUIRect Name, Text;
+					Row.VSplitLeft(std::max(0.0f, std::min(Row.w - 1.0f, Row.w * LabelFraction)), &Name, &Text);
+					const char *pTranslatedLabel = TCLocalize(pLabel, "AMF Client");
+					Ui()->DoLabel(&Name, pTranslatedLabel, FitKoGFontSize(Name, pTranslatedLabel), TEXTALIGN_ML);
+					Ui()->DoLabel(&Text, Value.c_str(), FitKoGFontSize(Text, Value.c_str()), TEXTALIGN_ML);
+				};
+				const auto RenderKoGPair = [&](const char *pLabel, const std::string &Value, float LabelFraction) {
+					CUIRect Row;
+					KogContent.HSplitTop(LineSize, &Row, &KogContent);
+					RenderKoGCell(Row, pLabel, Value, LabelFraction);
+				};
+				const auto RenderKoGValue = [&](const char *pLabel, const std::string &Value, float LabelFraction = 0.4f) {
+					RenderKoGPair(pLabel, Value, LabelFraction);
+				};
+				const auto RenderKoGSection = [&](const char *pTitle) {
+					CUIRect Section;
+					KogContent.HSplitTop(LineSize, &Section, &KogContent);
+					Ui()->DoLabel(&Section, TCLocalize(pTitle, "AMF Client"), std::min(HeadlineFontSize, FontSize), TEXTALIGN_ML);
+				};
+
+				RenderKoGSection("Profile Overview");
+				CUIRect PlayerNameRow;
+				KogContent.HSplitTop(LineSize, &PlayerNameRow, &KogContent);
+				const float PlayerNameFontSize = 13.0f;
+				SLabelProperties PlayerNameProperties;
+				PlayerNameProperties.m_MaxWidth = std::max(0.0f, PlayerNameRow.w - 8.0f);
+				PlayerNameProperties.m_EllipsisAtEnd = true;
+				const ColorRGBA PreviousPlayerNameColor = TextRender()->GetTextColor();
+				TextRender()->TextColor(ColorRGBA(0.82f, 0.90f, 1.0f, 1.0f));
+				Ui()->DoLabel(&PlayerNameRow, s_KogPlayer.m_Name.c_str(), PlayerNameFontSize, TEXTALIGN_MC, PlayerNameProperties);
+				TextRender()->TextColor(PreviousPlayerNameColor);
+				std::array<std::pair<const char *, std::string>, 8> aOverviewMetrics{};
+				size_t NumOverviewMetrics = 0;
+				const auto AddOverviewMetric = [&](const char *pLabel, std::string Value) {
+					aOverviewMetrics[NumOverviewMetrics++] = {pLabel, std::move(Value)};
+				};
+				if(AmfKogStats::HasValue(s_KogPlayer.m_TotalPointsState))
+					AddOverviewMetric("Total points", AmfKogStats::ValueText(s_KogPlayer.m_TotalPointsState, s_KogPlayer.m_TotalPoints));
+				if(AmfKogStats::HasValue(s_KogPlayer.m_MapsFinishedState))
+					AddOverviewMetric("Maps finished", AmfKogStats::ValueText(s_KogPlayer.m_MapsFinishedState, s_KogPlayer.m_MapsFinished));
+				if(AmfKogStats::HasValue(s_KogPlayer.m_RankState))
+					AddOverviewMetric("Rank", AmfKogStats::ValueText(s_KogPlayer.m_RankState, s_KogPlayer.m_Rank));
+				if(AmfKogStats::HasValue(s_KogPlayer.m_PointsState))
+					AddOverviewMetric("Points", AmfKogStats::ValueText(s_KogPlayer.m_PointsState, s_KogPlayer.m_Points));
+				if(AmfKogStats::HasValue(s_KogPlayer.m_SeasonPointsState))
+					AddOverviewMetric("Season points", AmfKogStats::ValueText(s_KogPlayer.m_SeasonPointsState, s_KogPlayer.m_SeasonPoints));
+				if(s_KogPlayer.m_HasPowers)
+					AddOverviewMetric("Powers", s_KogPlayer.m_Powers);
+				if(s_KogPlayer.m_HoursPlayedState == AmfKogStats::EValueState::INVALID)
+					AddOverviewMetric("Time played", AmfKogStats::ValueText(s_KogPlayer.m_HoursPlayedState, s_KogPlayer.m_HoursPlayed));
+				else if(s_KogPlayer.m_HoursPlayedState == AmfKogStats::EValueState::VALID)
+				{
+					char aHours[48];
+					str_format(aHours, sizeof(aHours), "%.1f h", s_KogPlayer.m_HoursPlayed);
+					AddOverviewMetric("Time played", aHours);
+				}
+				if(AmfKogStats::HasValue(s_KogPlayer.m_UnfinishedMapsState))
+					AddOverviewMetric("Unfinished maps", AmfKogStats::ValueText(s_KogPlayer.m_UnfinishedMapsState, s_KogPlayer.m_UnfinishedMaps));
+				if(KogOneColumnStats)
+				{
+					for(size_t i = 0; i < NumOverviewMetrics; ++i)
+						RenderKoGValue(aOverviewMetrics[i].first, aOverviewMetrics[i].second, 0.55f);
+				}
+				else
+				{
+					for(size_t i = 0; i < NumOverviewMetrics; i += 2)
+					{
+						CUIRect Row, LeftMetric, RightMetric;
+						KogContent.HSplitTop(LineSize, &Row, &KogContent);
+						Row.VSplitMid(&LeftMetric, &RightMetric, MarginSmall);
+						RenderKoGCell(LeftMetric, aOverviewMetrics[i].first, aOverviewMetrics[i].second, 0.52f);
+						if(i + 1 < NumOverviewMetrics)
+							RenderKoGCell(RightMetric, aOverviewMetrics[i + 1].first, aOverviewMetrics[i + 1].second, 0.52f);
+					}
+				}
+				if(s_KogPlayer.m_HasTee || AmfKogStats::HasValue(s_KogPlayer.m_SkinColorBodyState) || AmfKogStats::HasValue(s_KogPlayer.m_SkinColorFeetState))
+				{
+					std::string Tee = s_KogPlayer.m_Skin;
+					if(AmfKogStats::HasValue(s_KogPlayer.m_SkinColorBodyState))
+					{
+						if(!Tee.empty())
+							Tee += "  ·  ";
+						Tee += TCLocalize("Body", "AMF Client");
+						Tee += ": " + AmfKogStats::ValueText(s_KogPlayer.m_SkinColorBodyState, s_KogPlayer.m_SkinColorBody);
+					}
+					if(AmfKogStats::HasValue(s_KogPlayer.m_SkinColorFeetState))
+					{
+						if(!Tee.empty())
+							Tee += "  ·  ";
+						Tee += TCLocalize("Feet", "AMF Client");
+						Tee += ": " + AmfKogStats::ValueText(s_KogPlayer.m_SkinColorFeetState, s_KogPlayer.m_SkinColorFeet);
+					}
+					RenderKoGValue("Tee", Tee);
+				}
+
+				std::array<const AmfKogStats::SCategory *, 7> aCategories{};
+				size_t NumCategories = 0;
+				for(const AmfKogStats::SCategory &Category : s_KogPlayer.m_aCategories)
+					if(AmfKogStats::HasValue(Category.m_FinishesState))
+						aCategories[NumCategories++] = &Category;
+				if(NumCategories > 0)
+				{
+					RenderKoGSection("Map Categories");
+					const auto RenderCategory = [&](CUIRect Cell, const AmfKogStats::SCategory &Category, float LabelFraction) {
+						std::string Value = AmfKogStats::ValueText(Category.m_FinishesState, Category.m_Finishes);
+						if(AmfKogStats::HasValue(Category.m_TotalState))
+							Value += " / " + AmfKogStats::ValueText(Category.m_TotalState, Category.m_Total);
+						CUIRect Name, Count;
+						Cell.VSplitLeft(Cell.w * LabelFraction, &Name, &Count);
+						const char *pName = TCLocalize(Category.m_pName, "AMF Client");
+						Ui()->DoLabel(&Name, pName, FitKoGFontSize(Name, pName), TEXTALIGN_ML);
+						Ui()->DoLabel(&Count, Value.c_str(), FitKoGFontSize(Count, Value.c_str()), TEXTALIGN_ML);
+					};
+					if(KogOneColumnStats)
+					{
+						for(size_t i = 0; i < NumCategories; ++i)
+						{
+							CUIRect Row;
+							KogContent.HSplitTop(LineSize, &Row, &KogContent);
+							RenderCategory(Row, *aCategories[i], 0.68f);
+						}
+					}
+					else
+					{
+						for(size_t i = 0; i < NumCategories; i += 2)
+						{
+							CUIRect Row, LeftCell, RightCell;
+							KogContent.HSplitTop(LineSize, &Row, &KogContent);
+							Row.VSplitMid(&LeftCell, &RightCell);
+							RenderCategory(LeftCell, *aCategories[i], 0.58f);
+							if(i + 1 < NumCategories)
+								RenderCategory(RightCell, *aCategories[i + 1], 0.58f);
+						}
+					}
+				}
+
+				if(!s_KogPlayer.m_vRecentFinishes.empty())
+				{
+					RenderKoGSection("Recent Finishes");
+					for(const AmfKogStats::SFinish &Finish : s_KogPlayer.m_vRecentFinishes)
+					{
+						std::string Details = Finish.m_Timestamp;
+						if(Finish.m_SecondsState == AmfKogStats::EValueState::INVALID)
+						{
+							if(!Details.empty())
+								Details += "  ·  ";
+							Details += "—";
+						}
+						else if(Finish.m_SecondsState == AmfKogStats::EValueState::VALID)
+						{
+							char aTime[48];
+							const int Minutes = static_cast<int>(Finish.m_Seconds / 60.0);
+							str_format(aTime, sizeof(aTime), "%d:%05.2f", Minutes, std::fmod(Finish.m_Seconds, 60.0));
+							if(!Details.empty())
+								Details += "  ·  ";
+							Details += aTime;
+						}
+						if(Details.empty())
+							RenderKoGValue("Map", Finish.m_Map, 0.22f);
+						else
+						{
+							CUIRect Row, Map, DateAndTime;
+							KogContent.HSplitTop(LineSize, &Row, &KogContent);
+							Row.VSplitMid(&Map, &DateAndTime, MarginSmall);
+							Ui()->DoLabel(&Map, Finish.m_Map.c_str(), FitKoGFontSize(Map, Finish.m_Map.c_str()), TEXTALIGN_ML);
+							Ui()->DoLabel(&DateAndTime, Details.c_str(), FitKoGFontSize(DateAndTime, Details.c_str()), TEXTALIGN_ML);
+						}
+					}
+				}
+
+				if(!s_KogPlayer.m_vTeammates.empty())
+				{
+					RenderKoGSection("Recent Teammates");
+					for(const AmfKogStats::STeammate &Teammate : s_KogPlayer.m_vTeammates)
+					{
+						if(AmfKogStats::HasValue(Teammate.m_FinishesState))
+						{
+							if(KogOneColumnStats)
+							{
+								const std::string TeammateValue = Teammate.m_Name + " — " + TCLocalize("Shared finishes", "AMF Client") + ": " +
+									AmfKogStats::ValueText(Teammate.m_FinishesState, Teammate.m_Finishes);
+								RenderKoGValue("Teammate", TeammateValue, 0.30f);
+							}
+							else
+							{
+								CUIRect Row, TeammateCell, FinishesCell;
+								KogContent.HSplitTop(LineSize, &Row, &KogContent);
+								Row.VSplitMid(&TeammateCell, &FinishesCell, MarginSmall);
+								RenderKoGCell(TeammateCell, "Teammate", Teammate.m_Name, 0.42f);
+								RenderKoGCell(FinishesCell, "Shared finishes", AmfKogStats::ValueText(Teammate.m_FinishesState, Teammate.m_Finishes), 0.58f);
+							}
+						}
+						else
+							RenderKoGValue("Teammate", Teammate.m_Name, 0.28f);
+					}
+				}
+
+				if(!s_KogPlayer.m_vPointsHistory.empty())
+				{
+					RenderKoGSection("Points History");
+					for(const AmfKogStats::SPointHistory &Point : s_KogPlayer.m_vPointsHistory)
+						RenderKoGValue(Point.m_Label.empty() ? "Points" : Point.m_Label.c_str(), AmfKogStats::ValueText(Point.m_PointsState, Point.m_Points));
+				}
+			}
+			if(KogHasProfile)
+				Ui()->ClipDisable();
+			KogContent = KogAfterResults;
+		}
+		if(KogHasProfile)
+		{
+			KogContent.HSplitTop(MarginSmall, nullptr, &KogContent);
+			CUIRect ToggleRow;
+			KogContent.HSplitTop(LineSize, &ToggleRow, &KogContent);
+			const float ToggleFontSize = std::min(FontSize, 11.0f);
+			const char *pToggleText = TCLocalize(s_KogStatsExpanded ? "Hide" : "Show", "AMF Client");
+			constexpr float ChevronWidth = 16.0f;
+			const float ToggleWidth = std::min(ToggleRow.w, std::max(60.0f, TextRender()->TextWidth(ToggleFontSize, pToggleText) + ChevronWidth + MarginSmall + 4.0f));
+			CUIRect ToggleButton = {ToggleRow.x + ToggleRow.w - ToggleWidth, ToggleRow.y, ToggleWidth, ToggleRow.h};
+			const bool ToggleClicked = Ui()->DoButtonLogic(&s_KogStatsToggleButton, 0, &ToggleButton, BUTTONFLAG_LEFT);
+			const ColorRGBA PreviousToggleColor = TextRender()->GetTextColor();
+			const ColorRGBA ToggleColor = Ui()->HotItem() == &s_KogStatsToggleButton ? ColorRGBA(0.82f, 0.85f, 0.90f, 1.0f) : ColorRGBA(0.55f, 0.58f, 0.63f, 0.9f);
+			TextRender()->TextColor(ToggleColor);
+			CUIRect ToggleContent, ToggleLabel, Chevron;
+			ToggleButton.Margin(2.0f, &ToggleContent);
+			ToggleContent.VSplitRight(ChevronWidth, &ToggleLabel, &Chevron);
+			ToggleLabel.VSplitRight(MarginSmall, &ToggleLabel, nullptr);
+			SLabelProperties ToggleProperties;
+			ToggleProperties.m_MaxWidth = std::max(0.0f, ToggleLabel.w);
+			ToggleProperties.m_EllipsisAtEnd = true;
+			Ui()->DoLabel(&ToggleLabel, pToggleText, ToggleFontSize, TEXTALIGN_MR, ToggleProperties);
+			TextRender()->SetFontPreset(EFontPreset::ICON_FONT);
+			TextRender()->SetRenderFlags(0);
+			const auto DrawChevron = [&](const char *pIcon, float Alpha) {
+				if(Alpha <= 0.001f)
+					return;
+				TextRender()->TextColor(ToggleColor.WithMultipliedAlpha(Alpha));
+				Ui()->DoLabel(&Chevron, pIcon, ToggleFontSize + 1.5f, TEXTALIGN_MC);
+			};
+			if(KogStatsProgress < 0.5f)
+			{
+				DrawChevron(FontIcon::CHEVRON_DOWN, 1.0f - KogStatsProgress * 2.0f);
+				DrawChevron(FontIcon::CHEVRON_RIGHT, KogStatsProgress * 2.0f);
+			}
+			else
+			{
+				DrawChevron(FontIcon::CHEVRON_RIGHT, (1.0f - KogStatsProgress) * 2.0f);
+				DrawChevron(FontIcon::CHEVRON_UP, (KogStatsProgress - 0.5f) * 2.0f);
+			}
+			TextRender()->SetRenderFlags(0);
+			TextRender()->SetFontPreset(EFontPreset::DEFAULT_FONT);
+			TextRender()->TextColor(PreviousToggleColor);
+			if(ToggleClicked)
+				s_KogStatsExpanded = !s_KogStatsExpanded;
+		}
+
+		static CButtonContainer s_AmfClientIndicatorButton;
+		static bool s_IndicatorSettingsAutoScrollRequested = false;
+		static CSmoothUiSectionAnimation s_IndicatorSettingsSection;
+		float IndicatorSettingsProgress = s_IndicatorSettingsSection.Update(
+			g_Config.m_AmfClientIndicator != 0,
+			Client()->RenderFrameTime(),
+			DependentSettingsDuration,
+			AnimateDependentSettings);
+		constexpr float IndicatorPreviewPanelHeight = 92.0f;
+		constexpr float FullIndicatorControlsHeight = MarginExtraSmall + LineSize + MarginSmall + LineSize + MarginSmall + LineSize + MarginSmall + LineSize;
+		constexpr float FullIndicatorSettingsHeight = FullIndicatorControlsHeight + MarginSmall + LineSize + MarginExtraSmall + IndicatorPreviewPanelHeight;
+		const bool IndicatorSettingsVisible = s_IndicatorSettingsSection.IsVisible();
+		const float IndicatorSettingsHeight = IndicatorSettingsVisible ? std::round(FullIndicatorSettingsHeight * IndicatorSettingsProgress / UiPixelSize) * UiPixelSize : 0.0f;
+		const float IndicatorCardHeight = 16.0f + HeadlineHeight + MarginExtraSmall + LineSize + IndicatorSettingsHeight;
+		CUIRect IndicatorsCard = AmfSettingsPolicy::TakeCard(MiscLeftColumn, IndicatorCardHeight);
+		AmfUiTheme::DrawUiBlock(&IndicatorsCard, IGraphics::CORNER_ALL, 8.0f);
+		CUIRect IndicatorsContent;
+		IndicatorsCard.Margin(8.0f, &IndicatorsContent);
+		IndicatorsContent.HSplitTop(HeadlineHeight, &Label, &IndicatorsContent);
+		Ui()->DoLabel(&Label, TCLocalize("Cat Indicators", "AMF Client"), HeadlineFontSize, TEXTALIGN_ML);
+		IndicatorsContent.HSplitTop(MarginExtraSmall, nullptr, &IndicatorsContent);
+		IndicatorsContent.HSplitTop(LineSize, &Button, &IndicatorsContent);
+		const CUIRect IndicatorToggleRow = Button;
+		if(DoButton_CheckBoxAutoVMarginAndSet(
+			&s_AmfClientIndicatorButton,
+			TCLocalize("Show AMF Client Indicator", "AMF Client"),
+			&g_Config.m_AmfClientIndicator,
+			&Button,
+			LineSize))
+		{
+			IndicatorSettingsProgress = s_IndicatorSettingsSection.Update(
+				g_Config.m_AmfClientIndicator != 0,
+				0.0f,
+				DependentSettingsDuration,
+				AnimateDependentSettings);
+			if(g_Config.m_AmfClientIndicator)
+				s_IndicatorSettingsAutoScrollRequested = true;
+		}
+		Ui()->DoToolTip(
+			&s_AmfClientIndicatorButton,
+			&Button,
+			TCLocalize("Shows the AMF Client icon next to supported player names.", "AMF Client"));
+
+		if(IndicatorSettingsVisible)
+		{
+			CUIRect IndicatorSettingsClip;
+			IndicatorsContent.HSplitTop(IndicatorSettingsHeight, &IndicatorSettingsClip, &IndicatorsContent);
+			CUIRect IndicatorSettingsContent = IndicatorSettingsClip;
+			IndicatorSettingsContent.h = FullIndicatorSettingsHeight;
+			IndicatorSettingsContent.y += std::round((1.0f - IndicatorSettingsProgress) * 3.0f / UiPixelSize) * UiPixelSize;
+			CUIRect &IndicatorControlsContent = IndicatorSettingsContent;
+			Ui()->ClipEnable(&IndicatorSettingsClip);
+			const ColorRGBA OldTextColor = TextRender()->GetTextColor();
+			const ColorRGBA OldOutlineColor = TextRender()->GetTextOutlineColor();
+			TextRender()->TextColor(OldTextColor.WithMultipliedAlpha(IndicatorSettingsProgress));
+			TextRender()->TextOutlineColor(OldOutlineColor.WithMultipliedAlpha(IndicatorSettingsProgress));
+			const bool IndicatorSettingsInteractive = s_IndicatorSettingsSection.AcceptsInput();
+
+			IndicatorControlsContent.HSplitTop(MarginExtraSmall, nullptr, &IndicatorControlsContent);
+			IndicatorControlsContent.HSplitTop(LineSize, &Button, &IndicatorControlsContent);
+			CUIRect PositionLabel, PositionDropDown;
+			Button.VSplitLeft(std::min(175.0f, Button.w * 0.45f), &PositionLabel, &PositionDropDown);
+			Ui()->DoLabel(&PositionLabel, TCLocalize("Indicator position", "AMF Client"), 12.0f, TEXTALIGN_ML);
+			constexpr int IndicatorPositionCount = 2;
+			std::array<const char *, IndicatorPositionCount> aIndicatorPositionNames = {
+				TCLocalize("Left of nickname", "AMF Client"),
+				TCLocalize("Right of nickname", "AMF Client")};
+			static CUi::SDropDownState s_IndicatorPositionDropDownState;
+			static CScrollRegion s_IndicatorPositionDropDownScrollRegion;
+			s_IndicatorPositionDropDownState.m_SelectionPopupContext.m_pScrollRegion = &s_IndicatorPositionDropDownScrollRegion;
+			if(IndicatorSettingsInteractive)
+			{
+				g_Config.m_AmfClientIndicatorPosition = Ui()->DoDropDown(
+					&PositionDropDown,
+					std::clamp(g_Config.m_AmfClientIndicatorPosition, 0, IndicatorPositionCount - 1),
+					aIndicatorPositionNames.data(),
+					aIndicatorPositionNames.size(),
+					s_IndicatorPositionDropDownState);
+				Ui()->DoToolTip(
+					&s_IndicatorPositionDropDownState.m_ButtonContainer,
+					&Button,
+					TCLocalize("Choose where the indicator appears next to the nickname.", "AMF Client"));
+			}
+			else
+			{
+				PositionDropDown.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.25f * IndicatorSettingsProgress), IGraphics::CORNER_ALL, 4.0f);
+				CUIRect ReadOnlyDropDown = PositionDropDown;
+				ReadOnlyDropDown.Margin(5.0f, &ReadOnlyDropDown);
+				const int Position = std::clamp(g_Config.m_AmfClientIndicatorPosition, 0, IndicatorPositionCount - 1);
+				Ui()->DoLabel(&ReadOnlyDropDown, aIndicatorPositionNames[Position], 12.0f, TEXTALIGN_ML);
+			}
+
+			IndicatorControlsContent.HSplitTop(MarginSmall, nullptr, &IndicatorControlsContent);
+			static CButtonContainer s_AmfClientIndicatorHideSelfButton;
+			if(IndicatorSettingsInteractive)
+				DoButton_CheckBoxAutoVMarginAndSet(
+					&s_AmfClientIndicatorHideSelfButton,
+					TCLocalize("Hide for yourself", "AMF Client"),
+					&g_Config.m_AmfClientIndicatorHideSelf,
+					&IndicatorControlsContent,
+					LineSize);
+			else
+			{
+				IndicatorControlsContent.HSplitTop(LineSize, &Button, &IndicatorControlsContent);
+				DoButton_CheckBox(&s_AmfClientIndicatorHideSelfButton, TCLocalize("Hide for yourself", "AMF Client"), g_Config.m_AmfClientIndicatorHideSelf, &Button);
+			}
+
+			IndicatorControlsContent.HSplitTop(MarginSmall, nullptr, &IndicatorControlsContent);
+			static CButtonContainer s_AmfClientIndicatorHideOthersButton;
+			if(IndicatorSettingsInteractive)
+				DoButton_CheckBoxAutoVMarginAndSet(
+					&s_AmfClientIndicatorHideOthersButton,
+					TCLocalize("Hide above other players", "AMF Client"),
+					&g_Config.m_AmfClientIndicatorHideOthers,
+					&IndicatorControlsContent,
+					LineSize);
+			else
+			{
+				IndicatorControlsContent.HSplitTop(LineSize, &Button, &IndicatorControlsContent);
+				DoButton_CheckBox(&s_AmfClientIndicatorHideOthersButton, TCLocalize("Hide above other players", "AMF Client"), g_Config.m_AmfClientIndicatorHideOthers, &Button);
+			}
+
+			IndicatorControlsContent.HSplitTop(MarginSmall, nullptr, &IndicatorControlsContent);
+			IndicatorControlsContent.HSplitTop(LineSize, &Button, &IndicatorControlsContent);
+			CUIRect CatStyleLabel, CatStyleDropDown;
+			Button.VSplitLeft(std::min(175.0f, Button.w * 0.45f), &CatStyleLabel, &CatStyleDropDown);
+			Ui()->DoLabel(&CatStyleLabel, TCLocalize("Cat Style", "AMF Client"), 12.0f, TEXTALIGN_ML);
+			std::array<const char *, 2> aIndicatorCatStyleNames = {TCLocalize("Classic", "AMF Client Cat Style"), TCLocalize("Lunar", "AMF Client Cat Style")};
+			static CUi::SDropDownState s_IndicatorCatStyleDropDownState;
+			static CScrollRegion s_IndicatorCatStyleDropDownScrollRegion;
+			s_IndicatorCatStyleDropDownState.m_SelectionPopupContext.m_pScrollRegion = &s_IndicatorCatStyleDropDownScrollRegion;
+			if(IndicatorSettingsInteractive)
+			{
+				g_Config.m_AmfClientIndicatorCatStyle = Ui()->DoDropDown(
+					&CatStyleDropDown,
+					std::clamp(g_Config.m_AmfClientIndicatorCatStyle, 0, 1),
+					aIndicatorCatStyleNames.data(),
+					aIndicatorCatStyleNames.size(),
+					s_IndicatorCatStyleDropDownState);
+			}
+			else
+			{
+				CatStyleDropDown.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.25f * IndicatorSettingsProgress), IGraphics::CORNER_ALL, 4.0f);
+				CUIRect ReadOnlyDropDown = CatStyleDropDown;
+				ReadOnlyDropDown.Margin(5.0f, &ReadOnlyDropDown);
+				const int CatStyle = std::clamp(g_Config.m_AmfClientIndicatorCatStyle, 0, 1);
+				Ui()->DoLabel(&ReadOnlyDropDown, aIndicatorCatStyleNames[CatStyle], 12.0f, TEXTALIGN_ML);
+			}
+
+			IndicatorControlsContent.HSplitTop(MarginSmall, nullptr, &IndicatorControlsContent);
+			IndicatorControlsContent.HSplitTop(LineSize, &Label, &IndicatorControlsContent);
+			Ui()->DoLabel(&Label, TCLocalize("Preview", "AMF Client"), 12.0f, TEXTALIGN_ML);
+			IndicatorControlsContent.HSplitTop(MarginExtraSmall, nullptr, &IndicatorControlsContent);
+			CUIRect Preview;
+			IndicatorControlsContent.HSplitTop(IndicatorPreviewPanelHeight, &Preview, &IndicatorControlsContent);
+			Preview.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.25f * IndicatorSettingsProgress), IGraphics::CORNER_ALL, 7.0f);
+			const float PreviewFontSize = 18.0f + 20.0f * g_Config.m_ClNamePlatesSize / 100.0f;
+			const float PreviewIconHeight = AmfClientIndicatorPolicy::NameplateIconHeight(PreviewFontSize);
+			const float PreviewIconWidth = PreviewIconHeight * (327.0f / 287.0f);
+			constexpr float PreviewSpacing = 6.0f;
+			constexpr float PreviewTeeHeight = 36.0f;
+			const char *apPreviewNames[] = {"alya?", "mordıser"};
+			const CSkin *pPreviewSkin = GameClient()->m_Skins.Find("default");
+			for(int i = 0; i < 2; i++)
+			{
+				const bool IsLocalClient = i == 0;
+				const bool ShowIcon = AmfClientIndicatorPolicy::ShouldShowForRole(
+					g_Config.m_AmfClientIndicator != 0,
+					IsLocalClient,
+					g_Config.m_AmfClientIndicatorHideSelf,
+					g_Config.m_AmfClientIndicatorHideOthers);
+				CUIRect PreviewColumn = {Preview.x + i * Preview.w / 2.0f, Preview.y, Preview.w / 2.0f, Preview.h};
+				CUIRect PreviewNameArea, PreviewTeeArea;
+				PreviewColumn.HSplitBottom(PreviewTeeHeight, &PreviewNameArea, &PreviewTeeArea);
+				PreviewNameArea.HSplitBottom(MarginExtraSmall, &PreviewNameArea, nullptr);
+				const float AvailableNameWidth = std::max(0.0f, PreviewColumn.w - 12.0f - (ShowIcon ? PreviewIconWidth + PreviewSpacing : 0.0f));
+				const float PreviewNameWidth = std::min(TextRender()->TextWidth(PreviewFontSize, apPreviewNames[i]), AvailableNameWidth);
+				const float PreviewGroupWidth = PreviewNameWidth + (ShowIcon ? PreviewIconWidth + PreviewSpacing : 0.0f);
+				const float GroupX = PreviewColumn.x + (PreviewColumn.w - PreviewGroupWidth) / 2.0f;
+				const bool IconOnLeft = AmfClientIndicatorPolicy::PreviewIconOnLeft(g_Config.m_AmfClientIndicatorPosition);
+				CUIRect PreviewName = {
+					IconOnLeft && ShowIcon ? GroupX + PreviewIconWidth + PreviewSpacing : GroupX,
+					PreviewNameArea.y,
+					PreviewNameWidth,
+					PreviewNameArea.h};
+				CUIRect PreviewIcon = {
+					IconOnLeft ? GroupX : GroupX + PreviewNameWidth + PreviewSpacing,
+					PreviewNameArea.y + (PreviewNameArea.h - PreviewIconHeight) / 2.0f,
+					PreviewIconWidth,
+					PreviewIconHeight};
+				if(ShowIcon)
+					GameClient()->m_AmfClientIndicator.RenderIcon(PreviewIcon, IndicatorSettingsProgress);
+				Ui()->DoLabel(&PreviewName, apPreviewNames[i], PreviewFontSize, TEXTALIGN_ML);
+				if(pPreviewSkin != nullptr)
+				{
+					CTeeRenderInfo TeeInfo;
+					TeeInfo.Apply(pPreviewSkin);
+					TeeInfo.m_Size = std::min(PreviewTeeHeight - 2.0f, 34.0f);
+					if(i == 1 && TeeInfo.m_ColorableRenderSkin.m_Body.IsValid())
+					{
+						TeeInfo.m_CustomColoredSkin = true;
+						TeeInfo.m_ColorBody = ColorRGBA(0.62f, 0.78f, 1.0f, 1.0f);
+						TeeInfo.m_ColorFeet = ColorRGBA(0.92f, 0.96f, 1.0f, 1.0f);
+					}
+					vec2 TeeOffset;
+					CRenderTools::GetRenderTeeOffsetToRenderedTee(CAnimState::GetIdle(), &TeeInfo, TeeOffset);
+					RenderTools()->RenderTee(CAnimState::GetIdle(), &TeeInfo, EMOTE_NORMAL, vec2(1.0f, 0.0f), PreviewTeeArea.Center() + TeeOffset, IndicatorSettingsProgress);
+				}
+			}
+
+			TextRender()->TextColor(OldTextColor);
+			TextRender()->TextOutlineColor(OldOutlineColor);
+			Ui()->ClipDisable();
+		}
+		if(s_IndicatorSettingsAutoScrollRequested)
+		{
+			if(Input()->KeyPress(KEY_MOUSE_WHEEL_UP) || Input()->KeyPress(KEY_MOUSE_WHEEL_DOWN))
+				s_IndicatorSettingsAutoScrollRequested = false;
+			else if(IndicatorSettingsProgress >= 0.60f)
+			{
+				CUIRect IndicatorRevealRect = IndicatorToggleRow;
+				IndicatorRevealRect.h += MarginExtraSmall + LineSize * 1.5f;
+				s_MiscScrollRegion.AddRect(IndicatorRevealRect);
+				s_MiscScrollRegion.ScrollHereAnimated(CScrollRegion::SCROLLHERE_KEEP_IN_VIEW, 0.18f);
+				s_IndicatorSettingsAutoScrollRequested = false;
+			}
+		}
+
+		CUIRect MiscScrollEnd = MiscScrollBounds;
+		MiscScrollEnd.y = std::max(MiscLeftColumn.y, MiscRightColumn.y);
+		MiscScrollEnd.h = 0.0f;
+		s_MiscScrollRegion.AddRect(MiscScrollEnd);
+		s_MiscScrollRegion.End();
+		GameClient()->NotifyAmfConfigChanged();
+		RenderAmfPageTransition();
+		Ui()->ClipDisable();
+		return;
+	}
+
 	CUIRect InformationContent = Content;
 	const float InformationTopPadding = LineSize;
 	InformationContent.HSplitTop(InformationTopPadding, nullptr, &InformationContent);
@@ -5228,7 +6107,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 	Ui()->DoLabel(&Label, TCLocalize("AMF Client links", "AMF Client"), HeadlineFontSize, TEXTALIGN_ML);
 	LeftView.HSplitTop(MarginSmall, nullptr, &LeftView);
 
-	static CButtonContainer s_DiscordButton, s_GithubButton, s_ConfigButton, s_ClientInfoButton;
+	static CButtonContainer s_DiscordButton, s_GithubButton, s_WebsiteButton, s_ConfigButton, s_ClientInfoButton;
 	CUIRect ButtonLeft, ButtonRight, InformationButtonRow;
 	LeftView.HSplitTop(LineSize * 2.0f, &Button, &LeftView);
 	Button.VSplitMid(&ButtonLeft, &ButtonRight, MarginSmall);
@@ -5236,13 +6115,17 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		Client()->ViewLink("https://discord.gg/7zG28thvRV");
 	if(DoButtonLineSize_Menu(&s_GithubButton, TCLocalize("GitHub"), 0, &ButtonRight, LineSize, false, 0, IGraphics::CORNER_ALL, 5.0f, 0.0f, ColorRGBA(0.0f, 0.0f, 0.0f, 0.25f)))
 		Client()->ViewLink("https://github.com/AlyaDDNet/AMF-Client/releases");
-	GameClient()->m_Tooltips.DoToolTip(&s_DiscordButton, &ButtonLeft, TCLocalize("AMF Client Discord community.", "AMF Client"));
-	GameClient()->m_Tooltips.DoToolTip(&s_GithubButton, &ButtonRight, TCLocalize("Official AMF Client page on GitHub.", "AMF Client"));
+	Ui()->DoToolTip(&s_DiscordButton, &ButtonLeft, TCLocalize("AMF Client Discord community.", "AMF Client"));
+	Ui()->DoToolTip(&s_GithubButton, &ButtonRight, TCLocalize("Official AMF Client page on GitHub.", "AMF Client"));
 	LeftView.HSplitTop(MarginSmall, nullptr, &LeftView);
 	LeftView.HSplitTop(LineSize * 2.0f, &InformationButtonRow, &LeftView);
-	if(DoButtonLineSize_Menu(&s_ClientInfoButton, TCLocalize("Client Info", "AMF Client Info"), 0, &InformationButtonRow, LineSize, false, 0, IGraphics::CORNER_ALL, 5.0f, 0.0f, ColorRGBA(0.0f, 0.0f, 0.0f, 0.25f)))
+	InformationButtonRow.VSplitMid(&ButtonLeft, &ButtonRight, MarginSmall);
+	if(DoButtonLineSize_Menu(&s_WebsiteButton, TCLocalize("Website", "AMF Client"), 0, &ButtonLeft, LineSize, false, 0, IGraphics::CORNER_ALL, 5.0f, 0.0f, ColorRGBA(0.0f, 0.0f, 0.0f, 0.25f)))
+		Client()->ViewLink("https://alyaddnet.github.io/amfclient/");
+	if(DoButtonLineSize_Menu(&s_ClientInfoButton, TCLocalize("Client Info", "AMF Client Info"), 0, &ButtonRight, LineSize, false, 0, IGraphics::CORNER_ALL, 5.0f, 0.0f, ColorRGBA(0.0f, 0.0f, 0.0f, 0.25f)))
 		OpenAmfClientInfoPopup();
-	GameClient()->m_Tooltips.DoToolTip(&s_ClientInfoButton, &InformationButtonRow, TCLocalize("Shows the user agreement and AMF Client information.", "AMF Client"));
+	Ui()->DoToolTip(&s_WebsiteButton, &ButtonLeft, TCLocalize("Official AMF Client website.", "AMF Client"));
+	Ui()->DoToolTip(&s_ClientInfoButton, &ButtonRight, TCLocalize("Shows the user agreement and AMF Client information.", "AMF Client"));
 
 	CUIRect ConfigFilesView, AmfClientSettingsButton;
 	LeftView.HSplitBottom(HeadlineHeight + MarginSmall + LineSize * 2.0f, &LeftView, &ConfigFilesView);
@@ -5257,7 +6140,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		Storage()->GetCompletePath(IStorage::TYPE_SAVE, s_aConfigDomains[ConfigDomain::AMFCLIENT].m_aConfigPath, aBuf, sizeof(aBuf));
 		Client()->ViewFile(aBuf);
 	}
-	GameClient()->m_Tooltips.DoToolTip(&s_ConfigButton, &AmfClientSettingsButton, TCLocalize("Opens the AMF Client configuration file.", "AMF Client"));
+	Ui()->DoToolTip(&s_ConfigButton, &AmfClientSettingsButton, TCLocalize("Opens the AMF Client configuration file.", "AMF Client"));
 
 	const char *pProfileTitle = TCLocalize("AMF Client Team", "AMF Client");
 	RightView.HSplitTop(HeadlineHeight, &Label, &RightView);
@@ -5358,15 +6241,21 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 	RightView.HSplitTop(HeadlineHeight, &Label, &RightView);
 	Ui()->DoLabel(&Label, TCLocalize("Hide Settings Tabs"), HeadlineFontSize, TEXTALIGN_ML);
 	RightView.HSplitTop(MarginSmall, nullptr, &RightView);
-	CUIRect AmfTabOptions, GeneralTabOption, VisualTabOption;
-	RightView.HSplitTop(LineSize + MarginExtraSmall, &AmfTabOptions, &RightView);
-	AmfTabOptions.VSplitMid(&GeneralTabOption, &VisualTabOption, MarginSmall);
+	CUIRect AmfTabOptions, FirstTabRow, SecondTabRow, GeneralTabOption, VisualTabOption, MiscellaneousTabOption, EmptyTabOption;
+	RightView.HSplitTop(LineSize * 2.0f + MarginSmall, &AmfTabOptions, &RightView);
+	AmfTabOptions.HSplitTop(LineSize, &FirstTabRow, &SecondTabRow);
+	SecondTabRow.HSplitTop(MarginSmall, nullptr, &SecondTabRow);
+	FirstTabRow.VSplitMid(&GeneralTabOption, &VisualTabOption, MarginSmall);
+	SecondTabRow.VSplitMid(&MiscellaneousTabOption, &EmptyTabOption, MarginSmall);
 	int GeneralHidden = AmfSettingsTabPolicy::IsHidden(g_Config.m_TcTClientSettingsTabs, AmfSettingsTabPolicy::PAGE_GENERAL);
 	int VisualHidden = AmfSettingsTabPolicy::IsHidden(g_Config.m_TcTClientSettingsTabs, AmfSettingsTabPolicy::PAGE_VISUAL);
+	int MiscellaneousHidden = AmfSettingsTabPolicy::IsHidden(g_Config.m_TcTClientSettingsTabs, AmfSettingsTabPolicy::PAGE_MISCELLANEOUS);
 	DoButton_CheckBoxAutoVMarginAndSet(&GeneralHidden, TCLocalize("General", "AMF Client"), &GeneralHidden, &GeneralTabOption, LineSize);
 	DoButton_CheckBoxAutoVMarginAndSet(&VisualHidden, TCLocalize("Visual", "AMF Client"), &VisualHidden, &VisualTabOption, LineSize);
+	DoButton_CheckBoxAutoVMarginAndSet(&MiscellaneousHidden, TCLocalize("Miscellaneous", "AMF Client"), &MiscellaneousHidden, &MiscellaneousTabOption, LineSize);
 	g_Config.m_TcTClientSettingsTabs = AmfSettingsTabPolicy::SetHidden(g_Config.m_TcTClientSettingsTabs, AmfSettingsTabPolicy::PAGE_GENERAL, GeneralHidden != 0);
 	g_Config.m_TcTClientSettingsTabs = AmfSettingsTabPolicy::SetHidden(g_Config.m_TcTClientSettingsTabs, AmfSettingsTabPolicy::PAGE_VISUAL, VisualHidden != 0);
+	g_Config.m_TcTClientSettingsTabs = AmfSettingsTabPolicy::SetHidden(g_Config.m_TcTClientSettingsTabs, AmfSettingsTabPolicy::PAGE_MISCELLANEOUS, MiscellaneousHidden != 0);
 
 	GameClient()->NotifyAmfConfigChanged();
 	RenderAmfPageTransition();
@@ -5674,16 +6563,32 @@ void CMenus::RenderSettingsTClient(CUIRect MainView)
 	}
 
 	int &s_CurCustomTab = m_TClientSettingsTab;
+	if(s_CurCustomTab < 0 || s_CurCustomTab >= NUMBER_OF_TCLIENT_TABS)
+		s_CurCustomTab = TCLIENT_TAB_SETTINGS;
+	if(IsFlagSet(g_Config.m_TcTClientSettingsTabs, s_CurCustomTab) && s_CurCustomTab != m_TClientSettingsSearchTemporaryTab)
+	{
+		bool FoundVisibleTab = false;
+		for(int Tab = 0; Tab < NUMBER_OF_TCLIENT_TABS; ++Tab)
+		{
+			if(!IsFlagSet(g_Config.m_TcTClientSettingsTabs, Tab) || Tab == m_TClientSettingsSearchTemporaryTab)
+			{
+				s_CurCustomTab = Tab;
+				FoundVisibleTab = true;
+				break;
+			}
+		}
+		if(!FoundVisibleTab)
+			s_CurCustomTab = TCLIENT_TAB_SETTINGS;
+	}
+	g_Config.m_UiSettingsTClientTab = s_CurCustomTab;
 
 	CUIRect TabBar, Button;
 	int TabCount = NUMBER_OF_TCLIENT_TABS;
 	for(int Tab = 0; Tab < NUMBER_OF_TCLIENT_TABS; ++Tab)
 	{
-		if(IsFlagSet(g_Config.m_TcTClientSettingsTabs, Tab) && Tab != m_TClientSettingsSearchTemporaryTab)
+		if(IsFlagSet(g_Config.m_TcTClientSettingsTabs, Tab) && Tab != m_TClientSettingsSearchTemporaryTab && Tab != s_CurCustomTab)
 		{
 			TabCount--;
-			if(s_CurCustomTab == Tab)
-				s_CurCustomTab++;
 		}
 	}
 
@@ -5700,7 +6605,7 @@ void CMenus::RenderSettingsTClient(CUIRect MainView)
 
 	for(int Tab = 0; Tab < NUMBER_OF_TCLIENT_TABS; ++Tab)
 	{
-		if(IsFlagSet(g_Config.m_TcTClientSettingsTabs, Tab) && Tab != m_TClientSettingsSearchTemporaryTab)
+		if(IsFlagSet(g_Config.m_TcTClientSettingsTabs, Tab) && Tab != m_TClientSettingsSearchTemporaryTab && Tab != s_CurCustomTab)
 			continue;
 
 		TabBar.VSplitLeft(TabWidth, &Button, &TabBar);
@@ -5710,6 +6615,7 @@ void CMenus::RenderSettingsTClient(CUIRect MainView)
 		{
 			m_TClientSettingsSearchTemporaryTab = -1;
 			s_CurCustomTab = Tab;
+			g_Config.m_UiSettingsTClientTab = Tab;
 		}
 	}
 
@@ -5786,7 +6692,7 @@ void CMenus::RenderSettingsTClientSettings(CUIRect MainView)
 		if(s_FontDropDownNames.size() != TextRender()->GetCustomFaces()->size())
 			s_FontDropDownNames.push_back(TextRender()->GetCustomFaces()->at(i).c_str());
 
-		if(str_find_nocase(g_Config.m_TcCustomFont, TextRender()->GetCustomFaces()->at(i).c_str()))
+		if(AmfFontPolicy::IsSelectedFace(g_Config.m_TcCustomFont, TextRender()->GetCustomFaces()->at(i).c_str()))
 			FontSelectedOld = i;
 	}
 	CUIRect FontDropDownRect, FontDirectory;
@@ -5800,7 +6706,7 @@ void CMenus::RenderSettingsTClientSettings(CUIRect MainView)
 	if(FontSelectedOld != FontSelectedNew)
 	{
 		str_copy(g_Config.m_TcCustomFont, s_FontDropDownNames[FontSelectedNew]);
-		TextRender()->SetCustomFace(g_Config.m_TcCustomFont);
+		TextRender()->SetCustomFace(AmfFontPolicy::EffectiveFace(g_Config.m_AmfImprovedUi != 0, g_Config.m_AmfImprovedUiFont != 0, g_Config.m_TcCustomFont));
 
 		// Attempt to reset all the containers
 		TextRender()->OnPreWindowResize();
@@ -6885,8 +7791,8 @@ void CMenus::RenderSettingsTClientWarList(CUIRect MainView)
 			{
 				EntryRect.VSplitRight(20.0f, &EntryRect, &ToolTip);
 				RenderFontIcon(ToolTip, FontIcon::COMMENT, 18.0f, TEXTALIGN_MC);
-				GameClient()->m_Tooltips.DoToolTip(&s_vItemIds[i], &ToolTip, pEntry->m_aReason);
-				GameClient()->m_Tooltips.SetFadeTime(&s_vItemIds[i], 0.0f);
+				Ui()->DoToolTip(&s_vItemIds[i], &ToolTip, pEntry->m_aReason);
+				Ui()->SetTooltipFadeTime(&s_vItemIds[i], 0.0f);
 			}
 
 			EntryRect.HMargin(MarginExtraSmall, &EntryRect);
@@ -7600,10 +8506,10 @@ void CMenus::RenderSettingsTClientInfo(CUIRect MainView)
 		SetFlag(g_Config.m_TcTClientSettingsTabs, i, s_aShowTabs[i]);
 	}
 
-	// RightView.HSplitTop(HeadlineHeight, &Label, &RightView);
-	// Ui()->DoLabel(&Label, TCLocalize("Integration"), HeadlineFontSize, TEXTALIGN_ML);
-	// RightView.HSplitTop(MarginSmall, nullptr, &RightView);
-	// DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_AmfDiscordRPC, TCLocalize("Enable Discord Integration"), &g_Config.m_AmfDiscordRPC, &RightView, LineSize);
+	RightView.HSplitTop(HeadlineHeight, &Label, &RightView);
+	Ui()->DoLabel(&Label, TCLocalize("Integration"), HeadlineFontSize, TEXTALIGN_ML);
+	RightView.HSplitTop(MarginSmall, nullptr, &RightView);
+	DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_AmfDiscordRPC, TCLocalize("Enable Discord Integration"), &g_Config.m_AmfDiscordRPC, &RightView, LineSize);
 }
 
 void CMenus::RenderSettingsTClientProfiles(CUIRect MainView)

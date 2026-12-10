@@ -12,6 +12,14 @@
 
 #include <game/client/component.h>
 
+namespace AmfInputCounterPolicy
+{
+constexpr bool ShouldAdvanceCounter(int CurrentState, int InputValue)
+{
+	return (CurrentState & 1) != (InputValue != 0);
+}
+}
+
 class CControls : public CComponent
 {
 public:
@@ -25,6 +33,7 @@ public:
 		AUTOMATED,
 	};
 
+	bool m_aMouseOnAction[NUM_DUMMIES];
 	vec2 m_aMousePos[NUM_DUMMIES];
 	vec2 m_aMousePosOnAction[NUM_DUMMIES];
 	vec2 m_aTargetPos[NUM_DUMMIES];
@@ -67,6 +76,25 @@ public:
 	int ResolveMovementDirection(int Dummy, bool LeftPressed, bool RightPressed, bool UpdateState);
 
 private:
+	enum
+	{
+		INPUT_LEFT,
+		INPUT_RIGHT,
+		INPUT_JUMP,
+		INPUT_HOOK,
+	};
+	struct CInputDebounceState
+	{
+		int m_Direction = 0;
+		int m_Jump = 0;
+		int m_Hook = 0;
+		int m_Mode = -1;
+	};
+	CInputDebounceState m_aInputDebounce[NUM_DUMMIES]{};
+	bool InputDebounceEnabledForMode() const;
+	bool IsInputDebounceAllowed() const;
+	void InputDebounce(int Dummy, int Input);
+	void ApplyInputDebounce(int Dummy, CNetObj_PlayerInput &Input);
 	bool m_AmfGoresHeavyWeapon = false;
 	bool IsSnapTapActive() const;
 	bool UseGammaInputMovement() const;
@@ -76,5 +104,9 @@ private:
 	static void ConKeyInputCounter(IConsole::IResult *pResult, void *pUserData);
 	static void ConKeyInputSet(IConsole::IResult *pResult, void *pUserData);
 	static void ConKeyInputNextPrevWeapon(IConsole::IResult *pResult, void *pUserData);
+	static void ConTpToCursor(IConsole::IResult *pResult, void *pUserData);
+	static void ConTpDummyToCursor(IConsole::IResult *pResult, void *pUserData);
+	vec2 CursorWorldPos() const;
+	void SendPracticeTeleportToCursor(int Conn);
 };
 #endif

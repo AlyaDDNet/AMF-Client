@@ -36,6 +36,7 @@ namespace
 	constexpr float SNAP_THRESHOLD = 6.0f;
 	constexpr float SETTINGS_POPUP_WIDTH = 210.0f;
 	constexpr float SETTINGS_POPUP_HEIGHT = 174.0f;
+	constexpr float MUSIC_PLAYER_SETTINGS_POPUP_HEIGHT = 208.0f;
 	constexpr float KEY_INDICATOR_SETTINGS_POPUP_HEIGHT = 194.0f;
 	constexpr float MOUSE_INDICATOR_SETTINGS_POPUP_HEIGHT = 228.0f;
 
@@ -937,6 +938,21 @@ CUi::EPopupMenuFunctionResult CAmfHudEditor::PopupModuleSettings(void *pContext,
 				HudLayout::SetStyle(pThis->m_SelectedModule, Style);
 		}
 	}
+	if(pThis->m_SelectedModule == HudLayout::MODULE_MUSIC_PLAYER)
+	{
+		CUIRect StyleLabel, StyleButtons;
+		View.HSplitTop(6.0f, nullptr, &View);
+		View.HSplitTop(12.0f, &StyleLabel, &View);
+		pThis->Ui()->DoLabel(&StyleLabel, TCLocalize("Style", "AMF Client"), 8.0f, TEXTALIGN_ML);
+		View.HSplitTop(16.0f, &StyleButtons, &View);
+		CUIRect OldButton, NewButton;
+		StyleButtons.VSplitMid(&OldButton, &NewButton, 2.0f);
+		const int CurrentStyle = std::clamp(g_Config.m_AmfMusicPlayerStyle, 0, 1);
+		if(pThis->Ui()->DoButton_PopupMenu(&pThis->m_MusicPlayerOldStyleButton, TCLocalize("Classic", "AMF Client"), &OldButton, 7.0f, TEXTALIGN_MC, 0.0f, CurrentStyle == 0))
+			g_Config.m_AmfMusicPlayerStyle = 0;
+		if(pThis->Ui()->DoButton_PopupMenu(&pThis->m_MusicPlayerNewStyleButton, TCLocalize("Advanced", "AMF Client"), &NewButton, 7.0f, TEXTALIGN_MC, 0.0f, CurrentStyle == 1))
+			g_Config.m_AmfMusicPlayerStyle = 1;
+	}
 	if(IsKeyIndicator)
 	{
 		// These two controls use exactly the same persistent config values as the
@@ -1029,7 +1045,8 @@ void CAmfHudEditor::OpenModuleSettings(const SModuleVisual &Visual)
 	constexpr float PopupMargin = 5.0f;
 	constexpr float PopupGap = 6.0f;
 	const float PopupWidth = SETTINGS_POPUP_WIDTH;
-	const float PopupHeight = Visual.m_Module == HudLayout::MODULE_KEYSTROKES_KEYBOARD ? KEY_INDICATOR_SETTINGS_POPUP_HEIGHT :
+	const float PopupHeight = Visual.m_Module == HudLayout::MODULE_MUSIC_PLAYER ? MUSIC_PLAYER_SETTINGS_POPUP_HEIGHT :
+		Visual.m_Module == HudLayout::MODULE_KEYSTROKES_KEYBOARD ? KEY_INDICATOR_SETTINGS_POPUP_HEIGHT :
 		Visual.m_Module == HudLayout::MODULE_KEYSTROKES_MOUSE ? MOUSE_INDICATOR_SETTINGS_POPUP_HEIGHT : SETTINGS_POPUP_HEIGHT;
 	const CUIRect ModuleRectUi = {
 		Visual.m_Rect.x * UiScaleX,

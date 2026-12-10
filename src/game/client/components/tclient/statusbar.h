@@ -33,7 +33,7 @@ public:
 	CStatusItem m_Angle = CStatusItem([this] { AngleRender(); }, [this] { return AngleWidth(); },
 		"a", "Angle", "", "Displays your current angle in degrees");
 	CStatusItem m_Ping = CStatusItem([this] { PingRender(); }, [this] { return PingWidth(); },
-		"p", "Prediction Margin", "", "Displays the currently applied prediction margin");
+		"p", "Ping", "", "Displays the current server ping");
 	CStatusItem m_Prediction = CStatusItem([this] { PredictionRender(); }, [this] { return PredictionWidth(); },
 		"d", "Prediction", "Pred", "Displays your current prediction amount");
 	CStatusItem m_Position = CStatusItem([this] { PositionRender(); }, [this] { return PositionWidth(); },

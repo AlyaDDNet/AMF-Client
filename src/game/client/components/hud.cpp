@@ -26,6 +26,9 @@
 #include <game/client/components/scoreboard.h>
 #include <game/client/gameclient.h>
 #include <game/client/smooth_ui.h>
+#include <game/client/components/tclient/amf_font_policy.h>
+#include <game/client/components/tclient/amf_bestclient_port_policy.h>
+#include <game/client/components/tclient/amf_gradient.h>
 #include <game/client/prediction/entities/character.h>
 #include <game/layers.h>
 #include <game/localization.h>
@@ -96,9 +99,8 @@ public:
 
 	~CScopedAmfMinecraftFont()
 	{
-		// TextRender keeps the selected default face globally. Restore the
-		// player's configured face before the rest of the HUD is rendered.
-		m_pTextRender->SetCustomFace(g_Config.m_TcCustomFont);
+		// Restore the effective face, including the Enhanced Font override.
+		m_pTextRender->SetCustomFace(AmfFontPolicy::EffectiveFace(g_Config.m_AmfImprovedUi != 0, g_Config.m_AmfImprovedUiFont != 0, g_Config.m_TcCustomFont));
 		m_pTextRender->SetFontPreset(EFontPreset::DEFAULT_FONT);
 	}
 };
@@ -374,6 +376,7 @@ void CHud::ResetHudContainers()
 void CHud::OnWindowResize()
 {
 	ResetHudContainers();
+	m_FastPracticeStatusWidth = -1.0f;
 }
 
 void CHud::OnReset()
@@ -390,6 +393,10 @@ void CHud::OnReset()
 	m_aLastPlayerSpeedChange[0] = ESpeedChange::NONE;
 	m_aLastPlayerSpeedChange[1] = ESpeedChange::NONE;
 	m_LastSpectatorCountTick = 0;
+	m_LastMovementInfoTick = -1;
+	m_FreezeInfoInitialized = false;
+	m_CachedFreezeSkinRevision = 0;
+	m_FastPracticeStatusWidth = -1.0f;
 	m_AmfKeyIndicatorVisibility = g_Config.m_AmfKeyIndicator ? 1.0f : 0.0f;
 	m_AmfMouseIndicatorMouse1EndTime = 0;
 	m_AmfMouseIndicatorWheelUpEndTime = 0;
@@ -437,7 +444,7 @@ void CHud::RenderGameTimer()
 	// Keep the canonical Game Timer config untouched so disabling the option
 	// immediately restores the user's original HUD state.
 	if(!HudLayout::IsEnabled(HudLayout::MODULE_GAME_TIMER) ||
-		(g_Config.m_AmfMusicPlayer && g_Config.m_AmfMusicPlayerShowServerTime))
+		(g_Config.m_AmfMusicPlayerStyle != 1 && g_Config.m_AmfMusicPlayer && g_Config.m_AmfMusicPlayerShowServerTime))
 		return;
 	float Half = m_Width / 2.0f;
 
@@ -503,6 +510,11 @@ void CHud::RenderScoreHud()
 	m_ScoreHudBounds = {};
 	if(!HudLayout::IsEnabled(HudLayout::MODULE_SCORE))
 		return;
+	const std::uint64_t NicknameGradientSettingsSignature = AmfGradient::NicknameSettingsSignature();
+	const bool NicknameGradientSettingsChanged = NicknameGradientSettingsSignature != m_ScoreNicknameGradientSettingsSignature;
+	m_ScoreNicknameGradientSettingsSignature = NicknameGradientSettingsSignature;
+	const bool NicknameGradientAnimated = AmfGradient::NicknamesEnabled() && g_Config.m_AmfGradientNicknameAnimateSpeed > 0;
+	const float NicknameGradientPhase = AmfGradient::NicknameAnimationPhase(Client()->GlobalTime(), g_Config.m_AmfGradientNicknameAnimateSpeed);
 	const auto ScoreLayout = HudLayout::Get(HudLayout::MODULE_SCORE, m_Width, m_Height);
 	const float ModuleScale = std::clamp(ScoreLayout.m_Scale / 100.0f, 0.25f, 3.0f);
 	// render small score hud
@@ -633,16 +645,31 @@ void CHud::RenderScoreHud()
 						// draw name of the flag holder
 						int Id = aFlagCarrier[t] % MAX_CLIENTS;
 						const char *pName = GameClient()->m_aClients[Id].m_aName;
-						if(str_comp(pName, m_aScoreInfo[t].m_aPlayerNameText) != 0 || RecreateRect)
+						const bool NameChanged = str_comp(pName, m_aScoreInfo[t].m_aPlayerNameText) != 0 || m_aScoreInfo[t].m_PlayerNameClientId != Id;
+						const bool NameAnimated = NicknameGradientAnimated && GameClient()->m_aClients[Id].m_Active;
+						const bool SoftNameUpdate = !NameChanged && !RecreateRect && !NicknameGradientSettingsChanged &&
+							AmfGradient::ShouldUpdateNicknameAnimation(NameAnimated, m_aScoreInfo[t].m_PlayerNameGradientAnimated, m_aScoreInfo[t].m_PlayerNameGradientLastPhase, NicknameGradientPhase);
+						if(NameChanged || RecreateRect || NicknameGradientSettingsChanged || SoftNameUpdate)
 						{
 							str_copy(m_aScoreInfo[t].m_aPlayerNameText, pName);
+							m_aScoreInfo[t].m_PlayerNameClientId = Id;
 
 							float w = TextRender()->TextWidth(8.0f, pName, -1, -1.0f);
 
 							CTextCursor Cursor;
 							Cursor.SetPosition(vec2(std::min(ScoreRight - w - 1.0f, ScoreRight - ScoreWidthMax - ImageSize - 2.0f * Split), StartY + (t + 1) * 20.0f - 2.0f));
 							Cursor.m_FontSize = 8.0f;
-							TextRender()->RecreateTextContainer(m_aScoreInfo[t].m_OptionalNameTextContainerIndex, &Cursor, pName);
+							if(GameClient()->m_aClients[Id].m_Active && AmfGradient::NicknamesEnabled())
+							{
+								const ColorRGBA GradientBase = AmfGradient::NicknameGradientBaseColor(Id, GameClient(), TextRender()->DefaultTextColor());
+								AmfGradient::AppendNicknameColorSplits(Cursor, pName, Id, GameClient(), GradientBase, NameAnimated ? NicknameGradientPhase : -1.0f);
+							}
+							if(SoftNameUpdate && m_aScoreInfo[t].m_OptionalNameTextContainerIndex.Valid())
+								TextRender()->RecreateTextContainerSoft(m_aScoreInfo[t].m_OptionalNameTextContainerIndex, &Cursor, pName);
+							else
+								TextRender()->RecreateTextContainer(m_aScoreInfo[t].m_OptionalNameTextContainerIndex, &Cursor, pName);
+							m_aScoreInfo[t].m_PlayerNameGradientAnimated = NameAnimated && AmfGradient::NicknamesEnabled();
+							m_aScoreInfo[t].m_PlayerNameGradientLastPhase = m_aScoreInfo[t].m_PlayerNameGradientAnimated ? NicknameGradientPhase : -1.0f;
 						}
 
 						if(m_aScoreInfo[t].m_OptionalNameTextContainerIndex.Valid())
@@ -656,12 +683,7 @@ void CHud::RenderScoreHud()
 						CTeeRenderInfo TeeInfo = GameClient()->m_aClients[Id].m_RenderInfo;
 						TeeInfo.m_Size = ScoreSingleBoxHeight;
 
-						const CAnimState *pIdleState = CAnimState::GetIdle();
-						vec2 OffsetToMid;
-						CRenderTools::GetRenderTeeOffsetToRenderedTee(pIdleState, &TeeInfo, OffsetToMid);
-						vec2 TeeRenderPos(ScoreRight - ScoreWidthMax - TeeInfo.m_Size / 2 - Split, StartY + (t * 20) + ScoreSingleBoxHeight / 2.0f + OffsetToMid.y);
-
-						RenderTools()->RenderTee(pIdleState, &TeeInfo, EMOTE_NORMAL, vec2(1.0f, 0.0f), TeeRenderPos);
+						RenderTools()->RenderIdleTeeAtCenter(&TeeInfo, vec2(ScoreRight - ScoreWidthMax - TeeInfo.m_Size / 2 - Split, StartY + (t * 20) + ScoreSingleBoxHeight / 2.0f));
 					}
 				}
 				StartY += 8.0f;
@@ -778,7 +800,7 @@ void CHud::RenderScoreHud()
 					if(Id >= 0 && Id < MAX_CLIENTS)
 					{
 						const char *pName = GameClient()->m_aClients[Id].m_aName;
-						if(str_comp(pName, m_aScoreInfo[t].m_aPlayerNameText) != 0)
+						if(str_comp(pName, m_aScoreInfo[t].m_aPlayerNameText) != 0 || m_aScoreInfo[t].m_PlayerNameClientId != Id)
 							RecreateRect = true;
 					}
 				}
@@ -878,14 +900,29 @@ void CHud::RenderScoreHud()
 					if(Id >= 0 && Id < MAX_CLIENTS)
 					{
 						const char *pName = GameClient()->m_aClients[Id].m_aName;
-						if(RecreateRect)
+						const bool NameChanged = str_comp(pName, m_aScoreInfo[t].m_aPlayerNameText) != 0 || m_aScoreInfo[t].m_PlayerNameClientId != Id;
+						const bool NameAnimated = NicknameGradientAnimated && GameClient()->m_aClients[Id].m_Active;
+						const bool SoftNameUpdate = !NameChanged && !RecreateRect && !NicknameGradientSettingsChanged &&
+							AmfGradient::ShouldUpdateNicknameAnimation(NameAnimated, m_aScoreInfo[t].m_PlayerNameGradientAnimated, m_aScoreInfo[t].m_PlayerNameGradientLastPhase, NicknameGradientPhase);
+						if(RecreateRect || NicknameGradientSettingsChanged || NameChanged || SoftNameUpdate)
 						{
 							str_copy(m_aScoreInfo[t].m_aPlayerNameText, pName);
+							m_aScoreInfo[t].m_PlayerNameClientId = Id;
 
 							CTextCursor Cursor;
 							Cursor.SetPosition(vec2(std::min(ScoreRight - TextRender()->TextWidth(8.0f, pName) - 1.0f, ScoreRight - ScoreWidthMax - ImageSize - 2.0f * Split - PosSize), StartY + (t + 1) * 20.0f - 2.0f));
 							Cursor.m_FontSize = 8.0f;
-							TextRender()->RecreateTextContainer(m_aScoreInfo[t].m_OptionalNameTextContainerIndex, &Cursor, pName);
+							if(GameClient()->m_aClients[Id].m_Active && AmfGradient::NicknamesEnabled())
+							{
+								const ColorRGBA GradientBase = AmfGradient::NicknameGradientBaseColor(Id, GameClient(), TextRender()->DefaultTextColor());
+								AmfGradient::AppendNicknameColorSplits(Cursor, pName, Id, GameClient(), GradientBase, NameAnimated ? NicknameGradientPhase : -1.0f);
+							}
+							if(SoftNameUpdate && m_aScoreInfo[t].m_OptionalNameTextContainerIndex.Valid())
+								TextRender()->RecreateTextContainerSoft(m_aScoreInfo[t].m_OptionalNameTextContainerIndex, &Cursor, pName);
+							else
+								TextRender()->RecreateTextContainer(m_aScoreInfo[t].m_OptionalNameTextContainerIndex, &Cursor, pName);
+							m_aScoreInfo[t].m_PlayerNameGradientAnimated = NameAnimated && AmfGradient::NicknamesEnabled();
+							m_aScoreInfo[t].m_PlayerNameGradientLastPhase = m_aScoreInfo[t].m_PlayerNameGradientAnimated ? NicknameGradientPhase : -1.0f;
 						}
 
 						if(m_aScoreInfo[t].m_OptionalNameTextContainerIndex.Valid())
@@ -899,17 +936,15 @@ void CHud::RenderScoreHud()
 						CTeeRenderInfo TeeInfo = GameClient()->m_aClients[Id].m_RenderInfo;
 						TeeInfo.m_Size = ScoreSingleBoxHeight;
 
-						const CAnimState *pIdleState = CAnimState::GetIdle();
-						vec2 OffsetToMid;
-						CRenderTools::GetRenderTeeOffsetToRenderedTee(pIdleState, &TeeInfo, OffsetToMid);
-						vec2 TeeRenderPos(ScoreRight - ScoreWidthMax - TeeInfo.m_Size / 2 - Split, StartY + (t * 20) + ScoreSingleBoxHeight / 2.0f + OffsetToMid.y);
-
-						RenderTools()->RenderTee(pIdleState, &TeeInfo, EMOTE_NORMAL, vec2(1.0f, 0.0f), TeeRenderPos);
+						RenderTools()->RenderIdleTeeAtCenter(&TeeInfo, vec2(ScoreRight - ScoreWidthMax - TeeInfo.m_Size / 2 - Split, StartY + (t * 20) + ScoreSingleBoxHeight / 2.0f));
 					}
 				}
 				else
 				{
 					m_aScoreInfo[t].m_aPlayerNameText[0] = 0;
+					m_aScoreInfo[t].m_PlayerNameClientId = -1;
+					m_aScoreInfo[t].m_PlayerNameGradientAnimated = false;
+					m_aScoreInfo[t].m_PlayerNameGradientLastPhase = -1.0f;
 				}
 
 				// draw position
@@ -974,10 +1009,12 @@ void CHud::RenderTextInfo()
 	if(IVideo::Current())
 		Showfps = 0;
 #endif
+	if(!Showfps || !g_Config.m_ClShowfpsMax)
+		m_MaxFpsState.Reset();
 	if(Showfps)
 	{
 		char aBuf[16];
-		const int FramesPerSecond = round_to_int(1.0f / Client()->FrameTimeAverage());
+		const int FramesPerSecond = g_Config.m_ClShowfpsMax ? AmfMaxFpsPolicy::Update(m_MaxFpsState, Client()->RenderFrameTime()) : round_to_int(1.0f / Client()->FrameTimeAverage());
 		str_format(aBuf, sizeof(aBuf), "%d", FramesPerSecond);
 
 		static float s_TextWidth0 = TextRender()->TextWidth(12.f, "0", -1, -1.0f);
@@ -989,16 +1026,18 @@ void CHud::RenderTextInfo()
 
 		int DigitIndex = GetDigitsIndex(FramesPerSecond, 4);
 
-		CTextCursor Cursor;
-		Cursor.SetPosition(vec2(m_Width - 10 - s_aTextWidth[DigitIndex], 5));
-		Cursor.m_FontSize = 12.0f;
-		auto OldFlags = TextRender()->GetRenderFlags();
-		TextRender()->SetRenderFlags(OldFlags | TEXT_RENDER_FLAG_ONE_TIME_USE);
-		if(m_FPSTextContainerIndex.Valid())
-			TextRender()->RecreateTextContainerSoft(m_FPSTextContainerIndex, &Cursor, aBuf);
-		else
-			TextRender()->CreateTextContainer(m_FPSTextContainerIndex, &Cursor, "0");
-		TextRender()->SetRenderFlags(OldFlags);
+		if(FramesPerSecond != m_LastFps || m_Width != m_LastFpsWidth || !m_FPSTextContainerIndex.Valid())
+		{
+			m_LastFps = FramesPerSecond;
+			m_LastFpsWidth = m_Width;
+			CTextCursor Cursor;
+			Cursor.SetPosition(vec2(m_Width - 10 - s_aTextWidth[DigitIndex], 5));
+			Cursor.m_FontSize = 12.0f;
+			if(m_FPSTextContainerIndex.Valid())
+				TextRender()->RecreateTextContainerSoft(m_FPSTextContainerIndex, &Cursor, aBuf);
+			else
+				TextRender()->CreateTextContainer(m_FPSTextContainerIndex, &Cursor, aBuf);
+		}
 		if(m_FPSTextContainerIndex.Valid())
 		{
 			TextRender()->RenderTextContainer(m_FPSTextContainerIndex, TextRender()->DefaultTextColor(), TextRender()->DefaultTextOutlineColor());
@@ -1025,8 +1064,9 @@ void CHud::RenderTextInfo()
 	{
 		constexpr float FontSize = 10.0f;
 		constexpr const char *pText = "Fast Practice Enabled";
-		const float TextWidth = TextRender()->TextWidth(FontSize, pText, -1, -1.0f);
-		TextRender()->Text((m_Width - TextWidth) * 0.5f, 25.0f, FontSize, pText, -1.0f);
+		if(m_FastPracticeStatusWidth < 0.0f)
+			m_FastPracticeStatusWidth = TextRender()->TextWidth(FontSize, pText, -1, -1.0f);
+		TextRender()->Text((m_Width - m_FastPracticeStatusWidth) * 0.5f, 25.0f, FontSize, pText, -1.0f);
 	}
 if(g_Config.m_TcMiniDebug)
 	{
@@ -1154,15 +1194,23 @@ if(g_Config.m_TcMiniDebug)
 
 		if(g_Config.m_TcShowFrozenHud > 0 && !GameClient()->m_Scoreboard.IsShown() && !(LocalTeamID == 0 && g_Config.m_TcFrozenHudTeamOnly))
 		{
-			CTeeRenderInfo FreezeInfo;
-			const CSkin *pSkin = GameClient()->m_Skins.Find("x_ninja");
-			FreezeInfo.m_OriginalRenderSkin = pSkin->m_OriginalSkin;
-			FreezeInfo.m_ColorableRenderSkin = pSkin->m_ColorableSkin;
-			FreezeInfo.m_BloodColor = pSkin->m_BloodColor;
-			FreezeInfo.m_SkinMetrics = pSkin->m_Metrics;
-			FreezeInfo.m_ColorBody = ColorRGBA(1.0f, 1.0f, 1.0f);
-			FreezeInfo.m_ColorFeet = ColorRGBA(1.0f, 1.0f, 1.0f);
-			FreezeInfo.m_CustomColoredSkin = false;
+			const std::uint64_t SkinRevision = GameClient()->m_Skins.Revision();
+			if(AmfBestClientPortPolicy::ShouldRefreshFreezeSkinCache(m_FreezeInfoInitialized, m_CachedFreezeSkinRevision, SkinRevision))
+			{
+				const CSkin *pSkin = GameClient()->m_Skins.Find("x_ninja");
+				if(pSkin)
+				{
+					m_CachedFreezeInfo.m_OriginalRenderSkin = pSkin->m_OriginalSkin;
+					m_CachedFreezeInfo.m_ColorableRenderSkin = pSkin->m_ColorableSkin;
+					m_CachedFreezeInfo.m_BloodColor = pSkin->m_BloodColor;
+					m_CachedFreezeInfo.m_SkinMetrics = pSkin->m_Metrics;
+					m_CachedFreezeInfo.m_ColorBody = ColorRGBA(1.0f, 1.0f, 1.0f);
+					m_CachedFreezeInfo.m_ColorFeet = ColorRGBA(1.0f, 1.0f, 1.0f);
+					m_CachedFreezeInfo.m_CustomColoredSkin = false;
+					m_CachedFreezeSkinRevision = SkinRevision;
+					m_FreezeInfoInitialized = true;
+				}
+			}
 
 			float ProgressiveOffset = 0.0f;
 			float TeeSize = g_Config.m_TcFrozenHudTeeSize;
@@ -1197,8 +1245,8 @@ if(g_Config.m_TcMiniDebug)
 						CTeeRenderInfo TeeInfo = GameClient()->m_aClients[i].m_RenderInfo;
 						if(GameClient()->m_aClients[i].m_FreezeEnd > 0 || GameClient()->m_aClients[i].m_DeepFrozen)
 						{
-							if(!g_Config.m_TcShowFrozenHudSkins)
-								TeeInfo = FreezeInfo;
+							if(!g_Config.m_TcShowFrozenHudSkins && m_FreezeInfoInitialized)
+								TeeInfo = m_CachedFreezeInfo;
 							Frozen = true;
 						}
 
@@ -2063,16 +2111,19 @@ inline float CHud::GetMovementInformationBoxHeight()
 {
 	if(GameClient()->m_Snap.m_SpecInfo.m_Active && (GameClient()->m_Snap.m_SpecInfo.m_SpectatorId == SPEC_FREEVIEW || GameClient()->m_aClients[GameClient()->m_Snap.m_SpecInfo.m_SpectatorId].m_SpecCharPresent))
 		return g_Config.m_ClShowhudPlayerPosition ? 3.0f * MOVEMENT_INFORMATION_LINE_HEIGHT + 2.0f : 0.0f;
-	float BoxHeight = 3.0f * MOVEMENT_INFORMATION_LINE_HEIGHT * (g_Config.m_ClShowhudPlayerPosition + g_Config.m_ClShowhudPlayerSpeed) + 2.0f * MOVEMENT_INFORMATION_LINE_HEIGHT * g_Config.m_ClShowhudPlayerAngle;
-	if(g_Config.m_ClShowhudPlayerPosition || g_Config.m_ClShowhudPlayerSpeed || g_Config.m_ClShowhudPlayerAngle)
-	{
-		BoxHeight += 2.0f;
-	}
-	return BoxHeight;
+	return AmfBestClientPortPolicy::MovementInfoBoxHeight(
+		g_Config.m_ClShowhudPlayerPosition,
+		g_Config.m_ClShowhudPlayerSpeed,
+		g_Config.m_ClShowhudPlayerAngle,
+		MOVEMENT_INFORMATION_LINE_HEIGHT,
+		2.0f);
 }
 
-void CHud::UpdateMovementInformationTextContainer(STextContainerIndex &TextContainer, float FontSize, float Value, float &PrevValue)
+void CHud::UpdateMovementInformationTextContainer(STextContainerIndex &TextContainer, float FontSize, float Value, float &PrevValue, bool AllowUpdate)
 {
+	if(!AllowUpdate && TextContainer.Valid())
+		return;
+
 	Value = std::round(Value * 100.0f) / 100.0f; // Round to 2dp
 	if(TextContainer.Valid() && PrevValue == Value)
 		return;
@@ -2083,7 +2134,10 @@ void CHud::UpdateMovementInformationTextContainer(STextContainerIndex &TextConta
 
 	CTextCursor Cursor;
 	Cursor.m_FontSize = FontSize;
-	TextRender()->RecreateTextContainer(TextContainer, &Cursor, aBuf);
+	if(TextContainer.Valid())
+		TextRender()->RecreateTextContainerSoft(TextContainer, &Cursor, aBuf);
+	else
+		TextRender()->CreateTextContainer(TextContainer, &Cursor, aBuf);
 }
 
 void CHud::RenderMovementInformationTextContainer(STextContainerIndex &TextContainer, const ColorRGBA &Color, float X, float Y)
@@ -2230,6 +2284,11 @@ void CHud::RenderMovementInformation()
 	Graphics()->DrawRect(StartX, StartY, BoxWidth, BoxHeight, ColorRGBA(0.0f, 0.0f, 0.0f, 0.4f), Corners, 5.0f);
 
 	const CMovementInformation Info = GetMovementInformation(ClientId, g_Config.m_ClDummy);
+	const int CurTick = Client()->GameTick(g_Config.m_ClDummy);
+	// Rebuild movement text containers at 25 Hz instead of on every rendered frame.
+	const bool UpdateMoveContainers = AmfBestClientPortPolicy::ShouldUpdateMovementInfoText(CurTick, m_LastMovementInfoTick);
+	if(UpdateMoveContainers)
+		m_LastMovementInfoTick = CurTick;
 
 	float y = StartY + LineSpacer * 2.0f;
 	const float LeftX = StartX + 2.0f;
@@ -2241,7 +2300,7 @@ void CHud::RenderMovementInformation()
 		y += MOVEMENT_INFORMATION_LINE_HEIGHT;
 
 		TextRender()->Text(LeftX, y, Fontsize, "X:", -1.0f);
-		UpdateMovementInformationTextContainer(m_aPlayerPositionContainers[0], Fontsize, Info.m_Pos.x, m_aPlayerPrevPosition[0]);
+		UpdateMovementInformationTextContainer(m_aPlayerPositionContainers[0], Fontsize, Info.m_Pos.x, m_aPlayerPrevPosition[0], UpdateMoveContainers);
 
 		ColorRGBA TextColor = TextRender()->DefaultTextColor();
 		if(ShowDummyPos && fabsf(Info.m_Pos.x - DummyInfo.m_Pos.x) < 0.01f)
@@ -2251,7 +2310,7 @@ void CHud::RenderMovementInformation()
 		y += MOVEMENT_INFORMATION_LINE_HEIGHT;
 
 		TextRender()->Text(LeftX, y, Fontsize, "Y:", -1.0f);
-		UpdateMovementInformationTextContainer(m_aPlayerPositionContainers[1], Fontsize, Info.m_Pos.y, m_aPlayerPrevPosition[1]);
+		UpdateMovementInformationTextContainer(m_aPlayerPositionContainers[1], Fontsize, Info.m_Pos.y, m_aPlayerPrevPosition[1], UpdateMoveContainers);
 		RenderMovementInformationTextContainer(m_aPlayerPositionContainers[1], TextRender()->DefaultTextColor(), RightX, y);
 		y += MOVEMENT_INFORMATION_LINE_HEIGHT;
 
@@ -2298,7 +2357,7 @@ void CHud::RenderMovementInformation()
 			if(m_aLastPlayerSpeedChange[i] == ESpeedChange::DECREASE)
 				Color = ColorRGBA(1.0f, 0.5f, 0.5f, 1.0f);
 			TextRender()->Text(LeftX, y, Fontsize, aaCoordinates[i], -1.0f);
-			UpdateMovementInformationTextContainer(m_aPlayerSpeedTextContainers[i], Fontsize, i == 0 ? Info.m_Speed.x : Info.m_Speed.y, m_aPlayerPrevSpeed[i]);
+			UpdateMovementInformationTextContainer(m_aPlayerSpeedTextContainers[i], Fontsize, i == 0 ? Info.m_Speed.x : Info.m_Speed.y, m_aPlayerPrevSpeed[i], UpdateMoveContainers);
 			RenderMovementInformationTextContainer(m_aPlayerSpeedTextContainers[i], Color, RightX, y);
 			y += MOVEMENT_INFORMATION_LINE_HEIGHT;
 		}
@@ -2324,9 +2383,8 @@ void CHud::RenderMovementInformation()
 	if(g_Config.m_ClShowhudPlayerAngle)
 	{
 		TextRender()->Text(LeftX, y, Fontsize, Localize("Angle:"), -1.0f);
-		y += MOVEMENT_INFORMATION_LINE_HEIGHT;
 
-		UpdateMovementInformationTextContainer(m_PlayerAngleTextContainerIndex, Fontsize, Info.m_Angle, m_PlayerPrevAngle);
+		UpdateMovementInformationTextContainer(m_PlayerAngleTextContainerIndex, Fontsize, Info.m_Angle, m_PlayerPrevAngle, UpdateMoveContainers);
 		RenderMovementInformationTextContainer(m_PlayerAngleTextContainerIndex, TextRender()->DefaultTextColor(), RightX, y);
 		y += MOVEMENT_INFORMATION_LINE_HEIGHT;
 
@@ -2629,7 +2687,10 @@ void CHud::RenderDDRaceEffects()
 			CTextCursor Cursor;
 			Cursor.SetPosition(vec2(150 * Graphics()->ScreenAspect() - TextRender()->TextWidth(12, aBuf) / 2, 20));
 			Cursor.m_FontSize = 12.0f;
-			TextRender()->RecreateTextContainer(m_DDRaceEffectsTextContainerIndex, &Cursor, aBuf);
+			if(m_DDRaceEffectsTextContainerIndex.Valid())
+				TextRender()->RecreateTextContainerSoft(m_DDRaceEffectsTextContainerIndex, &Cursor, aBuf);
+			else
+				TextRender()->CreateTextContainer(m_DDRaceEffectsTextContainerIndex, &Cursor, aBuf);
 			if(m_FinishTimeDiff != 0.0f && m_DDRaceEffectsTextContainerIndex.Valid())
 			{
 				if(m_FinishTimeDiff < 0)
@@ -2688,7 +2749,10 @@ void CHud::RenderDDRaceEffects()
 			CTextCursor Cursor;
 			Cursor.SetPosition(vec2(150 * Graphics()->ScreenAspect() - TextRender()->TextWidth(10, aBuf) / 2, 20));
 			Cursor.m_FontSize = 10.0f;
-			TextRender()->RecreateTextContainer(m_DDRaceEffectsTextContainerIndex, &Cursor, aBuf);
+			if(m_DDRaceEffectsTextContainerIndex.Valid())
+				TextRender()->RecreateTextContainerSoft(m_DDRaceEffectsTextContainerIndex, &Cursor, aBuf);
+			else
+				TextRender()->CreateTextContainer(m_DDRaceEffectsTextContainerIndex, &Cursor, aBuf);
 
 			if(m_DDRaceEffectsTextContainerIndex.Valid())
 			{

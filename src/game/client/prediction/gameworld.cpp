@@ -32,6 +32,13 @@
 //////////////////////////////////////////////////
 // game world
 //////////////////////////////////////////////////
+static bool IsCopyableEntityType(int Type)
+{
+	return Type == CGameWorld::ENTTYPE_PROJECTILE || Type == CGameWorld::ENTTYPE_LASER ||
+	       Type == CGameWorld::ENTTYPE_DRAGGER || Type == CGameWorld::ENTTYPE_CHARACTER ||
+	       Type == CGameWorld::ENTTYPE_PICKUP || Type == CGameWorld::ENTTYPE_PLASMA;
+}
+
 CGameWorld::CGameWorld()
 {
 	std::fill(std::begin(m_apFirstEntityTypes), std::end(m_apFirstEntityTypes), nullptr);
@@ -704,6 +711,107 @@ void CGameWorld::NetObjEnd()
 	}
 }
 
+void CGameWorld::RecycleActiveEntities()
+{
+	m_pNextTraverseEntity = nullptr;
+	for(int Type = 0; Type < NUM_ENTTYPES; ++Type)
+	{
+		CEntity *pEntity = m_apFirstEntityTypes[Type];
+		while(pEntity)
+		{
+			CEntity *pNext = pEntity->m_pNextTypeEntity;
+			if(pEntity->m_pParent)
+			{
+				if(m_IsValidCopy && m_pParent && m_pParent->m_pChild == this)
+					pEntity->m_pParent->m_DestroyTick = GameTick();
+				if(pEntity->m_pParent->m_pChild == pEntity)
+					pEntity->m_pParent->m_pChild = nullptr;
+				pEntity->m_pParent = nullptr;
+			}
+			if(pEntity->m_pChild)
+			{
+				if(pEntity->m_pChild->m_pParent == pEntity)
+					pEntity->m_pChild->m_pParent = nullptr;
+				pEntity->m_pChild = nullptr;
+			}
+			if(IsCopyableEntityType(Type))
+			{
+				pEntity->m_pPrevTypeEntity = nullptr;
+				pEntity->m_pNextTypeEntity = nullptr;
+				pEntity->m_pGameWorld = nullptr;
+				pEntity->m_MarkedForDestroy = false;
+				pEntity->m_SnapTicks = 0;
+				pEntity->m_DestroyTick = -1;
+				m_apEntityRecycleBin[Type].push_back(pEntity);
+			}
+			else
+				delete pEntity;
+			pEntity = pNext;
+		}
+		m_apFirstEntityTypes[Type] = nullptr;
+	}
+	for(int ClientId = 0; ClientId < MAX_CLIENTS; ++ClientId)
+	{
+		m_apCharacters[ClientId] = nullptr;
+		m_Core.m_apCharacters[ClientId] = nullptr;
+	}
+}
+
+CEntity *CGameWorld::CreateEntityCopy(int Type, CEntity *pEntity)
+{
+	if(!IsCopyableEntityType(Type))
+		return nullptr;
+	CEntity *pCopy = nullptr;
+	if(!m_apEntityRecycleBin[Type].empty())
+	{
+		pCopy = m_apEntityRecycleBin[Type].back();
+		m_apEntityRecycleBin[Type].pop_back();
+	}
+	if(Type == ENTTYPE_PROJECTILE)
+	{
+		if(pCopy)
+			*static_cast<CProjectile *>(pCopy) = *static_cast<CProjectile *>(pEntity);
+		else
+			pCopy = new CProjectile(*static_cast<CProjectile *>(pEntity));
+	}
+	else if(Type == ENTTYPE_LASER)
+	{
+		if(pCopy)
+			*static_cast<CLaser *>(pCopy) = *static_cast<CLaser *>(pEntity);
+		else
+			pCopy = new CLaser(*static_cast<CLaser *>(pEntity));
+	}
+	else if(Type == ENTTYPE_DRAGGER)
+	{
+		if(pCopy)
+			*static_cast<CDragger *>(pCopy) = *static_cast<CDragger *>(pEntity);
+		else
+			pCopy = new CDragger(*static_cast<CDragger *>(pEntity));
+	}
+	else if(Type == ENTTYPE_CHARACTER)
+	{
+		if(pCopy)
+			*static_cast<CCharacter *>(pCopy) = *static_cast<CCharacter *>(pEntity);
+		else
+			pCopy = new CCharacter(*static_cast<CCharacter *>(pEntity));
+	}
+	else if(Type == ENTTYPE_PICKUP)
+	{
+		if(pCopy)
+			*static_cast<CPickup *>(pCopy) = *static_cast<CPickup *>(pEntity);
+		else
+			pCopy = new CPickup(*static_cast<CPickup *>(pEntity));
+	}
+	else if(Type == ENTTYPE_PLASMA)
+	{
+		if(pCopy)
+			*static_cast<CPlasma *>(pCopy) = *static_cast<CPlasma *>(pEntity);
+		else
+			pCopy = new CPlasma(*static_cast<CPlasma *>(pEntity));
+	}
+	return pCopy;
+}
+
 void CGameWorld::CopyWorldClean(CGameWorld *pFrom)
 {
 	if(pFrom == this || !pFrom)
@@ -720,29 +828,12 @@ void CGameWorld::CopyWorldClean(CGameWorld *pFrom)
 	m_PredictedEvents = pFrom->m_PredictedEvents;
 	m_pPracticeTileOverrideUser = pFrom->m_pPracticeTileOverrideUser;
 	m_pPracticeTileOverrideCallback = pFrom->m_pPracticeTileOverrideCallback;
-	Clear();
-	for(int i = 0; i < MAX_CLIENTS; i++)
-	{
-		m_apCharacters[i] = nullptr;
-		m_Core.m_apCharacters[i] = nullptr;
-	}
+	RecycleActiveEntities();
 	for(int Type = 0; Type < NUM_ENTTYPES; Type++)
 	{
 		for(CEntity *pEnt = pFrom->FindLast(Type); pEnt; pEnt = pEnt->TypePrev())
 		{
-			CEntity *pCopy = nullptr;
-			if(Type == ENTTYPE_PROJECTILE)
-				pCopy = new CProjectile(*((CProjectile *)pEnt));
-			else if(Type == ENTTYPE_LASER)
-				pCopy = new CLaser(*((CLaser *)pEnt));
-			else if(Type == ENTTYPE_DRAGGER)
-				pCopy = new CDragger(*((CDragger *)pEnt));
-			else if(Type == ENTTYPE_CHARACTER)
-				pCopy = new CCharacter(*((CCharacter *)pEnt));
-			else if(Type == ENTTYPE_PICKUP)
-				pCopy = new CPickup(*((CPickup *)pEnt));
-			else if(Type == ENTTYPE_PLASMA)
-				pCopy = new CPlasma(*((CPlasma *)pEnt));
+			CEntity *pCopy = CreateEntityCopy(Type, pEnt);
 			if(pCopy)
 			{
 				pCopy->m_pParent = nullptr;
@@ -759,9 +850,8 @@ void CGameWorld::CopyWorld(CGameWorld *pFrom)
 	if(pFrom == this || !pFrom)
 		return;
 	m_IsValidCopy = false;
-	// Remove the old entity copies while their parent world still describes
-	// the links they were created with.
-	Clear();
+	// Recycle old entities while their parent world still describes the links they were created with.
+	RecycleActiveEntities();
 	if(m_pParent && m_pParent->m_pChild == this)
 		m_pParent->m_pChild = nullptr;
 
@@ -806,19 +896,7 @@ void CGameWorld::CopyWorld(CGameWorld *pFrom)
 	{
 		for(CEntity *pEnt = pFrom->FindLast(Type); pEnt; pEnt = pEnt->TypePrev())
 		{
-			CEntity *pCopy = nullptr;
-			if(Type == ENTTYPE_PROJECTILE)
-				pCopy = new CProjectile(*((CProjectile *)pEnt));
-			else if(Type == ENTTYPE_LASER)
-				pCopy = new CLaser(*((CLaser *)pEnt));
-			else if(Type == ENTTYPE_DRAGGER)
-				pCopy = new CDragger(*((CDragger *)pEnt));
-			else if(Type == ENTTYPE_CHARACTER)
-				pCopy = new CCharacter(*((CCharacter *)pEnt));
-			else if(Type == ENTTYPE_PICKUP)
-				pCopy = new CPickup(*((CPickup *)pEnt));
-			else if(Type == ENTTYPE_PLASMA)
-				pCopy = new CPlasma(*((CPlasma *)pEnt));
+			CEntity *pCopy = CreateEntityCopy(Type, pEnt);
 			if(pCopy)
 			{
 				pCopy->m_pParent = pEnt;
@@ -916,10 +994,17 @@ void CGameWorld::OnModified() const
 
 void CGameWorld::Clear()
 {
+	m_pNextTraverseEntity = nullptr;
 	// delete all entities
 	for(auto &pFirstEntityType : m_apFirstEntityTypes)
 		while(pFirstEntityType)
 			delete pFirstEntityType; // NOLINT(clang-analyzer-cplusplus.NewDelete)
+	for(auto &vRecycledEntities : m_apEntityRecycleBin)
+	{
+		for(CEntity *pEntity : vRecycledEntities)
+			delete pEntity; // NOLINT(clang-analyzer-cplusplus.NewDelete)
+		vRecycledEntities.clear();
+	}
 }
 
 bool CGameWorld::EmulateBug(int Bug) const
@@ -955,7 +1040,7 @@ bool CGameWorld::CheckPredictedEventHandled(const CPredictedEvent &CheckEvent)
 		m_PredictedEvents.begin(),
 		m_PredictedEvents.end(),
 		[CheckEvent](const CPredictedEvent &Event) {
-			return Event.m_EventId == CheckEvent.m_EventId &&
+			return Event.m_Handled == true && Event.m_EventId == CheckEvent.m_EventId &&
 			       Event.m_Pos == CheckEvent.m_Pos && Event.m_Tick <= CheckEvent.m_Tick && Event.m_ExtraInfo == CheckEvent.m_ExtraInfo;
 		});
 
@@ -964,13 +1049,9 @@ bool CGameWorld::CheckPredictedEventHandled(const CPredictedEvent &CheckEvent)
 		return false;
 	}
 
-	// A snapshot event can arrive after prediction created the matching event,
-	// but before CGameClient::HandlePredictedEvents plays it. Consume that pending event too:
-	// the authoritative snapshot will play it, so leaving it queued would play
-	// the same sound again on the next prediction pass.
-	const bool WasAlreadyPlayed = It->m_Handled;
+	// remove the event after it has been confirmed played
 	m_PredictedEvents.erase(It);
-	return WasAlreadyPlayed;
+	return true;
 }
 
 void CGameWorld::CreatePredictedSound(vec2 Pos, int SoundId, int Id)

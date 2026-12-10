@@ -4,11 +4,14 @@
 
 #include <base/dbg.h>
 #include <base/mem.h>
+#include <base/str.h>
 #include <base/time.h>
 #include <base/vmath.h>
 
 #include <engine/client.h>
+#include <engine/serverbrowser.h>
 #include <engine/shared/config.h>
+#include <engine/shared/console.h>
 
 #include <generated/protocol.h>
 
@@ -17,13 +20,16 @@
 #include <game/client/components/menus.h>
 #include <game/client/components/scoreboard.h>
 #include <game/client/gameclient.h>
+#include <game/client/components/tclient/amf_aspect_ratio_policy.h>
 #include <game/collision.h>
+#include <game/localization.h>
 
 #include <algorithm>
 
 CControls::CControls()
 {
 	mem_zero(&m_aLastData, sizeof(m_aLastData));
+	std::fill(std::begin(m_aMouseOnAction), std::end(m_aMouseOnAction), false);
 	std::fill(std::begin(m_aMousePos), std::end(m_aMousePos), vec2(0.0f, 0.0f));
 	std::fill(std::begin(m_aMousePosOnAction), std::end(m_aMousePosOnAction), vec2(0.0f, 0.0f));
 	std::fill(std::begin(m_aTargetPos), std::end(m_aTargetPos), vec2(0.0f, 0.0f));
@@ -42,6 +48,7 @@ void CControls::OnReset()
 
 void CControls::ResetInput(int Dummy)
 {
+	m_aInputDebounce[Dummy] = {};
 	m_aLastData[Dummy].m_Direction = 0;
 	// simulate releasing the fire button
 	if((m_aLastData[Dummy].m_Fire & 1) != 0)
@@ -99,7 +106,103 @@ struct CInputState
 {
 	CControls *m_pControls;
 	int *m_apVariables[NUM_DUMMIES];
+	bool m_IsMouseAction;
+	int m_Input = -1;
 };
+
+namespace
+{
+	bool IsEgoDebounceServer(const CServerInfo *pInfo)
+	{
+		if(!pInfo)
+			return false;
+		return str_comp_nocase(pInfo->m_aCommunityId, "ego") == 0 ||
+			str_find_nocase(pInfo->m_aGameType, "e-gores") != nullptr ||
+			str_find_nocase(pInfo->m_aGameType, "e_gores") != nullptr ||
+			str_find_nocase(pInfo->m_aName, "EGO |") != nullptr ||
+			str_find_nocase(pInfo->m_aName, "eternal-gores") != nullptr ||
+			str_find_nocase(pInfo->m_aName, "eternal gores") != nullptr;
+	}
+
+	bool IsEgoDebounceGameType(const char *pGameType)
+	{
+		return pGameType != nullptr && pGameType[0] != '\0' &&
+			(str_find_nocase(pGameType, "e-gores") != nullptr || str_find_nocase(pGameType, "e_gores") != nullptr);
+	}
+}
+
+bool CControls::InputDebounceEnabledForMode() const
+{
+	switch(g_Config.m_AmfInputMode)
+	{
+	case AMF_INPUTS_FAST: return g_Config.m_AmfInputDebounceFast != 0;
+	case AMF_INPUTS_BEST: return g_Config.m_AmfInputDebounceBest != 0;
+	case AMF_INPUTS_SAIKO: return g_Config.m_AmfInputDebounceSaiko != 0;
+	case AMF_INPUTS_SAIKO_PLUS: return g_Config.m_AmfInputDebounceSaikoPlus != 0;
+	case AMF_INPUTS_DELTA: return g_Config.m_AmfInputDebounceDelta != 0;
+	case AMF_INPUTS_F: return g_Config.m_AmfInputDebounceF != 0;
+	case AMF_INPUTS_SALATIK: return g_Config.m_AmfInputDebounceSalatik != 0;
+	case AMF_INPUTS_MEOW: return g_Config.m_AmfInputDebounceMeow != 0;
+	case AMF_INPUTS_CLOUD: return g_Config.m_AmfInputDebounceCloud != 0;
+	default: return false;
+	}
+}
+
+bool CControls::IsInputDebounceAllowed() const
+{
+	const int State = Client()->State();
+	if(State != IClient::STATE_ONLINE && State != IClient::STATE_DEMOPLAYBACK)
+		return false;
+	if(IsEgoDebounceServer(&Client()->ServerInfo()))
+		return true;
+	if(GameClient()->m_ConnectServerInfo.has_value() && IsEgoDebounceServer(&*GameClient()->m_ConnectServerInfo))
+		return true;
+	const IServerBrowser::CServerEntry *pEntry = ServerBrowser()->Find(Client()->ServerAddress());
+	if(pEntry && IsEgoDebounceServer(&pEntry->m_Info))
+		return true;
+	return IsEgoDebounceGameType(GameClient()->m_GameInfo.m_aGameType);
+}
+
+void CControls::InputDebounce(int Dummy, int Input)
+{
+	CInputDebounceState &State = m_aInputDebounce[Dummy];
+	if(State.m_Mode != g_Config.m_AmfInputMode)
+		State = {};
+	State.m_Mode = g_Config.m_AmfInputMode;
+	switch(Input)
+	{
+	case INPUT_LEFT:
+		if(m_aLastData[Dummy].m_Direction != -1)
+			State.m_Direction = -1;
+		break;
+	case INPUT_RIGHT:
+		if(m_aLastData[Dummy].m_Direction != 1)
+			State.m_Direction = 1;
+		break;
+	case INPUT_JUMP:
+		State.m_Jump = m_aLastData[Dummy].m_Jump ? -1 : 1;
+		break;
+	case INPUT_HOOK:
+		State.m_Hook = m_aLastData[Dummy].m_Hook ? -1 : 1;
+		break;
+	}
+}
+
+void CControls::ApplyInputDebounce(int Dummy, CNetObj_PlayerInput &Input)
+{
+	CInputDebounceState &State = m_aInputDebounce[Dummy];
+	if(!InputDebounceEnabledForMode() || !IsInputDebounceAllowed() || (State.m_Mode != -1 && State.m_Mode != g_Config.m_AmfInputMode))
+	{
+		State = {};
+		return;
+	}
+	if(Input.m_Direction == 0 && State.m_Direction)
+		Input.m_Direction = State.m_Direction;
+	if(State.m_Jump)
+		Input.m_Jump = State.m_Jump > 0;
+	if(State.m_Hook)
+		Input.m_Hook = State.m_Hook > 0;
+}
 
 void CControls::ConKeyInputState(IConsole::IResult *pResult, void *pUserData)
 {
@@ -108,7 +211,16 @@ void CControls::ConKeyInputState(IConsole::IResult *pResult, void *pUserData)
 	if(pState->m_pControls->GameClient()->m_GameInfo.m_BugDDRaceInput && pState->m_pControls->GameClient()->m_Snap.m_SpecInfo.m_Active)
 		return;
 
-	*pState->m_apVariables[g_Config.m_ClDummy] = pResult->GetInteger(0);
+	int *pVariable = pState->m_apVariables[g_Config.m_ClDummy];
+	const int Stroke = pResult->GetInteger(0);
+	if(Stroke == 0 && *pVariable != 0 && pState->m_Input >= 0 &&
+		pState->m_pControls->InputDebounceEnabledForMode() && pState->m_pControls->IsInputDebounceAllowed() &&
+		static_cast<CConsole *>(pState->m_pControls->Console())->InstantStrokeDepth() == 0)
+		pState->m_pControls->InputDebounce(g_Config.m_ClDummy, pState->m_Input);
+	*pVariable = Stroke;
+
+	if(Stroke != 0 && pState->m_IsMouseAction && g_Config.m_ClSubTickAiming && pState->m_pControls->GameClient()->m_Binds.m_HandlingNewBind)
+		pState->m_pControls->m_aMouseOnAction[g_Config.m_ClDummy] = true;
 }
 
 void CControls::ConKeyInputCounter(IConsole::IResult *pResult, void *pUserData)
@@ -119,11 +231,18 @@ void CControls::ConKeyInputCounter(IConsole::IResult *pResult, void *pUserData)
 		return;
 
 	int *pVariable = pState->m_apVariables[g_Config.m_ClDummy];
-	if(((*pVariable) & 1) != pResult->GetInteger(0))
+	const int InputValue = pResult->GetInteger(0);
+	const int Stroke = InputValue;
+	const bool Pressed = Stroke != 0;
+	if(AmfInputCounterPolicy::ShouldAdvanceCounter(*pVariable, InputValue))
+	{
 		(*pVariable)++;
+		if(Stroke != 0 && pState->m_IsMouseAction && g_Config.m_ClSubTickAiming && pState->m_pControls->GameClient()->m_Binds.m_HandlingNewBind)
+			pState->m_pControls->m_aMouseOnAction[g_Config.m_ClDummy] = true;
+	}
 	*pVariable &= INPUT_STATE_MASK;
 	if(pVariable == &pState->m_pControls->m_aInputData[g_Config.m_ClDummy].m_Fire)
-		pState->m_pControls->OnGoresFireInput(pResult->GetInteger(0));
+		pState->m_pControls->OnGoresFireInput(Pressed);
 }
 
 struct CInputSet
@@ -153,27 +272,27 @@ void CControls::OnConsoleInit()
 {
 	// game commands
 	{
-		static CInputState s_State = {this, {&m_aInputDirectionLeft[0], &m_aInputDirectionLeft[1]}};
+		static CInputState s_State = {this, {&m_aInputDirectionLeft[0], &m_aInputDirectionLeft[1]}, false, INPUT_LEFT};
 		Console()->Register("+left", "", CFGFLAG_CLIENT, ConKeyInputState, &s_State, "Move left");
 	}
 	{
-		static CInputState s_State = {this, {&m_aInputDirectionRight[0], &m_aInputDirectionRight[1]}};
+		static CInputState s_State = {this, {&m_aInputDirectionRight[0], &m_aInputDirectionRight[1]}, false, INPUT_RIGHT};
 		Console()->Register("+right", "", CFGFLAG_CLIENT, ConKeyInputState, &s_State, "Move right");
 	}
 	{
-		static CInputState s_State = {this, {&m_aInputData[0].m_Jump, &m_aInputData[1].m_Jump}};
+		static CInputState s_State = {this, {&m_aInputData[0].m_Jump, &m_aInputData[1].m_Jump}, false, INPUT_JUMP};
 		Console()->Register("+jump", "", CFGFLAG_CLIENT, ConKeyInputState, &s_State, "Jump");
 	}
 	{
-		static CInputState s_State = {this, {&m_aInputData[0].m_Hook, &m_aInputData[1].m_Hook}};
+		static CInputState s_State = {this, {&m_aInputData[0].m_Hook, &m_aInputData[1].m_Hook}, true, INPUT_HOOK};
 		Console()->Register("+hook", "", CFGFLAG_CLIENT, ConKeyInputState, &s_State, "Hook");
 	}
 	{
-		static CInputState s_State = {this, {&m_aInputData[0].m_Fire, &m_aInputData[1].m_Fire}};
+		static CInputState s_State = {this, {&m_aInputData[0].m_Fire, &m_aInputData[1].m_Fire}, true};
 		Console()->Register("+fire", "", CFGFLAG_CLIENT, ConKeyInputCounter, &s_State, "Fire");
 	}
 	{
-		static CInputState s_State = {this, {&m_aShowHookColl[0], &m_aShowHookColl[1]}};
+		static CInputState s_State = {this, {&m_aShowHookColl[0], &m_aShowHookColl[1]}, false};
 		Console()->Register("+showhookcoll", "", CFGFLAG_CLIENT, ConKeyInputState, &s_State, "Show Hook Collision");
 	}
 
@@ -206,6 +325,49 @@ void CControls::OnConsoleInit()
 		static CInputSet s_Set = {this, {&m_aInputData[0].m_PrevWeapon, &m_aInputData[1].m_PrevWeapon}, 0};
 		Console()->Register("+prevweapon", "", CFGFLAG_CLIENT, ConKeyInputNextPrevWeapon, &s_Set, "Switch to previous weapon");
 	}
+	Console()->Register("tp_to_cursor", "", CFGFLAG_CLIENT, ConTpToCursor, this, "Practice: teleport yourself to your cursor");
+	Console()->Register("tp_dummy_to_cursor", "", CFGFLAG_CLIENT, ConTpDummyToCursor, this, "Practice: teleport the other tee to your cursor");
+}
+
+void CControls::ConTpToCursor(IConsole::IResult *pResult, void *pUserData)
+{
+	CControls *pSelf = (CControls *)pUserData;
+	if(pSelf->Client()->State() != IClient::STATE_ONLINE)
+		return;
+
+	pSelf->SendPracticeTeleportToCursor(g_Config.m_ClDummy ? IClient::CONN_DUMMY : IClient::CONN_MAIN);
+}
+
+void CControls::ConTpDummyToCursor(IConsole::IResult *pResult, void *pUserData)
+{
+	CControls *pSelf = (CControls *)pUserData;
+	if(pSelf->Client()->State() != IClient::STATE_ONLINE)
+		return;
+
+	if(!pSelf->Client()->DummyConnected())
+	{
+		pSelf->GameClient()->Echo(Localize("Dummy is not connected"));
+		return;
+	}
+
+	// Send on the inactive connection; the server only teleports the sender.
+	pSelf->SendPracticeTeleportToCursor(g_Config.m_ClDummy ? IClient::CONN_MAIN : IClient::CONN_DUMMY);
+}
+
+vec2 CControls::CursorWorldPos() const
+{
+	const vec2 Center = GameClient()->m_Camera.m_Center;
+	const vec2 TargetPos = m_aTargetPos[g_Config.m_ClDummy];
+	return Center + (TargetPos - Center) * GameClient()->m_Camera.m_Zoom;
+}
+
+void CControls::SendPracticeTeleportToCursor(int Conn)
+{
+	const vec2 CursorPos = CursorWorldPos();
+	CNetMsg_Cl_PracticeTeleport Msg;
+	Msg.m_X = round_to_int(CursorPos.x);
+	Msg.m_Y = round_to_int(CursorPos.y);
+	Client()->SendPackMsg(Conn, &Msg, MSGFLAG_VITAL);
 }
 
 void CControls::OnMessage(int Msg, void *pRawMsg)
@@ -222,6 +384,8 @@ void CControls::OnMessage(int Msg, void *pRawMsg)
 
 int CControls::SnapInput(int *pData)
 {
+	const int UnlatchedJump = m_aInputData[g_Config.m_ClDummy].m_Jump;
+	const int UnlatchedHook = m_aInputData[g_Config.m_ClDummy].m_Hook;
 	UpdateGoresMode();
 
 	// update player state
@@ -314,6 +478,7 @@ int CControls::SnapInput(int *pData)
 		const bool LeftPressed = m_aInputDirectionLeft[g_Config.m_ClDummy] != 0;
 		const bool RightPressed = m_aInputDirectionRight[g_Config.m_ClDummy] != 0;
 		m_aInputData[g_Config.m_ClDummy].m_Direction = ResolveMovementDirection(g_Config.m_ClDummy, LeftPressed, RightPressed, /*UpdateState=*/true);
+		ApplyInputDebounce(g_Config.m_ClDummy, m_aInputData[g_Config.m_ClDummy]);
 
 		// dummy copy moves
 		if(g_Config.m_ClDummyCopyMoves)
@@ -382,15 +547,25 @@ int CControls::SnapInput(int *pData)
 		Send = Send || (GameClient()->m_Snap.m_pLocalCharacter && GameClient()->m_Snap.m_pLocalCharacter->m_Weapon == WEAPON_NINJA && (m_aInputData[g_Config.m_ClDummy].m_Direction || m_aInputData[g_Config.m_ClDummy].m_Jump || m_aInputData[g_Config.m_ClDummy].m_Hook));
 	}
 
-	// copy and return size
-	m_aLastData[g_Config.m_ClDummy] = m_aInputData[g_Config.m_ClDummy];
-
-	if(!Send)
-		return 0;
-
-	m_LastSendTime = time_get();
-	mem_copy(pData, &m_aInputData[g_Config.m_ClDummy], sizeof(m_aInputData[0]));
-	return sizeof(m_aInputData[0]);
+	// Copy the debounced input for the outgoing snapshot, then restore one-frame
+	// jump/hook presses locally so the existing Input mode remains unchanged.
+	const CInputDebounceState DebounceState = m_aInputDebounce[g_Config.m_ClDummy];
+	const bool DebounceActive = InputDebounceEnabledForMode() && IsInputDebounceAllowed();
+	if(Send)
+	{
+		m_LastSendTime = time_get();
+		mem_copy(pData, &m_aInputData[g_Config.m_ClDummy], sizeof(m_aInputData[0]));
+	}
+	// Preserve AMF's original last-sent state when debounce is off. The donor
+	// updates this snapshot every frame, but that also changes AMF's no-send path.
+	if(Send || DebounceActive)
+		m_aLastData[g_Config.m_ClDummy] = m_aInputData[g_Config.m_ClDummy];
+	if(DebounceState.m_Jump)
+		m_aInputData[g_Config.m_ClDummy].m_Jump = UnlatchedJump;
+	if(DebounceState.m_Hook)
+		m_aInputData[g_Config.m_ClDummy].m_Hook = UnlatchedHook;
+	m_aInputDebounce[g_Config.m_ClDummy] = {};
+	return Send ? sizeof(m_aInputData[0]) : 0;
 }
 
 void CControls::OnRender()
@@ -477,6 +652,25 @@ bool CControls::OnCursorMove(float x, float y, IInput::ECursorType CursorType)
 
 	if(GameClient()->m_Snap.m_SpecInfo.m_Active && GameClient()->m_Snap.m_SpecInfo.m_SpectatorId < 0)
 		Factor *= GameClient()->m_Camera.m_Zoom;
+		const int State = Client()->State();
+		const bool IsActiveGameplay = State == IClient::STATE_ONLINE || State == IClient::STATE_DEMOPLAYBACK;
+		if(AmfAspectRatioPolicy::ShouldScaleCursor(g_Config.m_AmfCustomAspectRatioCursorNative != 0,
+			GameClient()->IsAspectRatioBlocked(), g_Config.m_AmfCustomAspectRatioApplyMode, IsActiveGameplay))
+		{
+			const float ForcedAspect = AmfAspectRatioPolicy::EffectiveAspectRatio(g_Config.m_AmfCustomAspectRatioMode,
+				g_Config.m_AmfCustomAspectRatio, g_Config.m_AmfCustomAspectRatioNum, g_Config.m_AmfCustomAspectRatioDen);
+			const int ScreenWidth = Graphics()->ScreenWidth();
+			const int ScreenHeight = Graphics()->ScreenHeight();
+			if(ForcedAspect > 0.0f && ScreenWidth > 0 && ScreenHeight > 0)
+			{
+				float ForcedWidth, ForcedHeight, NativeWidth, NativeHeight;
+				Graphics()->CalcScreenParams(ForcedAspect, 1.0f, &ForcedWidth, &ForcedHeight);
+				Graphics()->CalcScreenParams((float)ScreenWidth / ScreenHeight, 1.0f, &NativeWidth, &NativeHeight);
+				const vec2 Scaled = AmfAspectRatioPolicy::ScaleCursorDelta(vec2(x, y), ForcedWidth, ForcedHeight, NativeWidth, NativeHeight);
+				x = Scaled.x;
+				y = Scaled.y;
+			}
+		}
 
 	m_aMousePos[g_Config.m_ClDummy] += vec2(x, y) * Factor;
 	GameClient()->m_Controls.m_aMouseInputType[g_Config.m_ClDummy] = CControls::EMouseInputType::RELATIVE;
@@ -619,6 +813,32 @@ int CControls::ResolveSnapTapDirection(int Dummy, bool LeftPressed, bool RightPr
 
 bool CControls::CheckNewInput()
 {
+	if(g_Config.m_AmfInputMode == AMF_INPUTS_SALATIK && g_Config.m_AmfSalatikInputOffset > 0)
+	{
+		const int Dummy = g_Config.m_ClDummy;
+		CNetObj_PlayerInput TestInput = m_aInputData[Dummy];
+		const bool LeftPressed = m_aInputDirectionLeft[Dummy] != 0;
+		const bool RightPressed = m_aInputDirectionRight[Dummy] != 0;
+		TestInput.m_Direction = ResolveMovementDirection(Dummy, LeftPressed, RightPressed, /*UpdateState=*/false);
+		ApplyInputDebounce(Dummy, TestInput);
+		if(g_Config.m_ClSubTickAiming)
+		{
+			TestInput.m_TargetX = (int)m_aMousePos[Dummy].x;
+			TestInput.m_TargetY = (int)m_aMousePos[Dummy].y;
+		}
+
+		const CNetObj_PlayerInput &OldInput = m_aFastInput[Dummy];
+		const bool NewInput = OldInput.m_Direction != TestInput.m_Direction ||
+			OldInput.m_PlayerFlags != TestInput.m_PlayerFlags ||
+			OldInput.m_Fire != TestInput.m_Fire ||
+			OldInput.m_Hook != TestInput.m_Hook ||
+			OldInput.m_Jump != TestInput.m_Jump ||
+			OldInput.m_NextWeapon != TestInput.m_NextWeapon ||
+			OldInput.m_PrevWeapon != TestInput.m_PrevWeapon;
+		m_aFastInput[Dummy] = TestInput;
+		return NewInput;
+	}
+
 	// Saiko+ keeps a continuously refreshed local fast-input snapshot, matching
 	// the donor path. Keep this separate from the existing Saiko branch below so
 	// its established movement handling remains unchanged.
@@ -630,6 +850,7 @@ bool CControls::CheckNewInput()
 			TestInput.m_Direction = -1;
 		if(!m_aInputDirectionLeft[g_Config.m_ClDummy] && m_aInputDirectionRight[g_Config.m_ClDummy])
 			TestInput.m_Direction = 1;
+		ApplyInputDebounce(g_Config.m_ClDummy, TestInput);
 
 		bool NewInput = false;
 		if(m_aFastInput[g_Config.m_ClDummy].m_Direction != TestInput.m_Direction)
@@ -663,6 +884,7 @@ bool CControls::CheckNewInput()
 		const bool LeftPressed = m_aInputDirectionLeft[g_Config.m_ClDummy] != 0;
 		const bool RightPressed = m_aInputDirectionRight[g_Config.m_ClDummy] != 0;
 		TestInput.m_Direction = ResolveMovementDirection(g_Config.m_ClDummy, LeftPressed, RightPressed, /*UpdateState=*/false);
+		ApplyInputDebounce(g_Config.m_ClDummy, TestInput);
 
 		bool NewInput = false;
 		if(m_aFastInput[g_Config.m_ClDummy].m_Direction != TestInput.m_Direction)
@@ -699,6 +921,7 @@ bool CControls::CheckNewInput()
 			const bool LeftPressed = m_aInputDirectionLeft[Dummy] != 0;
 			const bool RightPressed = m_aInputDirectionRight[Dummy] != 0;
 			TestInput.m_Direction = ResolveMovementDirection(Dummy, LeftPressed, RightPressed, /*UpdateState=*/false);
+			ApplyInputDebounce(Dummy, TestInput);
 		}
 
 		if(m_aFastInput[Dummy].m_Direction != TestInput.m_Direction)

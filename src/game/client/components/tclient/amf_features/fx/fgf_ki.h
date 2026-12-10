@@ -19,6 +19,7 @@ public:
 	void OnRender() override;
 
 private:
+	bool m_WasActive = false;
 	static constexpr int MAX_MOTES = 28;
 
 	struct CMote

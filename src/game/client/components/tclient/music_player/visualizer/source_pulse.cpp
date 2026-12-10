@@ -2,6 +2,7 @@
 #include "source.h"
 
 #include "analyzer.h"
+#include "frame_mailbox.h"
 #include "source_priority.h"
 #include "smoother.h"
 
@@ -112,7 +113,7 @@ class CPulseVisualizerSource final : public IVisualizerSource
 	std::thread m_WorkerThread;
 	std::mutex m_Mutex;
 	bool m_Shutdown = false;
-	SVisualizerFrame m_LatestFrame;
+	CVisualizerFrameMailbox m_FrameMailbox;
 	SVisualizerConfig m_Config;
 	SVisualizerPlaybackHint m_Hint;
 	int64_t m_ConfigRevision = 0;
@@ -365,8 +366,7 @@ class CPulseVisualizerSource final : public IVisualizerSource
 
 	void StoreFrame(const SVisualizerFrame &Frame)
 	{
-		std::lock_guard<std::mutex> Lock(m_Mutex);
-		m_LatestFrame = Frame;
+		m_FrameMailbox.Store(Frame);
 	}
 
 	void StoreBackendState(EVisualizerBackendStatus Status)
@@ -610,8 +610,7 @@ public:
 
 	bool PollFrame(SVisualizerFrame &OutFrame) override
 	{
-		std::lock_guard<std::mutex> Lock(m_Mutex);
-		OutFrame = m_LatestFrame;
+		OutFrame = m_FrameMailbox.Load();
 		return OutFrame.m_BackendStatus == EVisualizerBackendStatus::LIVE || OutFrame.m_HasRealtimeSignal || OutFrame.m_Rms > 0.0f || OutFrame.m_Peak > 0.0f;
 	}
 };

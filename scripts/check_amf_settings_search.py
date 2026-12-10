@@ -82,9 +82,22 @@ for expected in (
 	'AMF_ENTRY("Custom Hooks"', 'AMF_ENTRY("Custom Effects"', 'AMF_ENTRY("Smooth HUD"',
 	'AMF_ENTRY("Finish Prediction"', 'AMF_ENTRY("Custom Tune Zone Colors"',
 	'AMF_ENTRY("Moving Tiles"', 'AMF_ENTRY("Improved UI"', 'AMF_ENTRY("Flying Nameplates"',
+	'AMF_ENTRY("Show friend icon in scoreboard"',
 	'AMF_ENTRY("Freeze Lifestyle"', 'AMF_ENTRY("Physic Balls"',
 ):
 	assert expected in SEARCH, f"required real search catalog entry missing: {expected}"
+
+friend_entry = next((line for line in SEARCH.splitlines() if 'AMF_ENTRY("Show friend icon in scoreboard"' in line), None)
+assert friend_entry is not None
+assert "CMenus::SETTINGS_APPEARANCE, -1, &g_Config.m_AmfScoreboardFriendMark" in friend_entry, "scoreboard friend search must navigate to the existing Appearance option"
+
+friend_mark_translations = {
+	"russian": "Показывать иконку друга в таблице очков",
+	"ukrainian": "Показувати іконку друга в таблиці очок",
+}
+for language, expected_label in friend_mark_translations.items():
+	catalog = parse_catalog(ROOT / "data/languages" / f"{language}.txt")
+	assert lookup(catalog, "Show friend icon in scoreboard") == expected_label, f"missing scoreboard friend localization: {language}"
 
 assert "AmfSettingsSearch::MatchesText" in LOCALIZATION_TEST
 assert "AmfSettingsSearchMatchesLocalizedVisibleLabels" in LOCALIZATION_TEST

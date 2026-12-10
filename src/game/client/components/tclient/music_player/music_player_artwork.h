@@ -10,9 +10,23 @@ namespace AmfMusicPlayerArtwork
 {
 constexpr int64_t THUMBNAIL_REFRESH_INTERVAL_MS = 1000;
 
+template<typename TMediaProperties, typename TAction>
+inline bool WithAvailableMediaProperties(const TMediaProperties &MediaProperties, TAction &&Action)
+{
+	if(!MediaProperties)
+		return false;
+	Action(MediaProperties);
+	return true;
+}
+
 inline bool ShouldRefreshThumbnail(std::string_view CurrentTrackKey, std::string_view CachedTrackKey, int64_t NowMs, int64_t LastRefreshMs)
 {
 	return CurrentTrackKey != CachedTrackKey || LastRefreshMs <= 0 || NowMs < LastRefreshMs || NowMs - LastRefreshMs >= THUMBNAIL_REFRESH_INTERVAL_MS;
+}
+
+inline bool ShouldReuseCachedThumbnail(std::string_view CurrentTrackKey, std::string_view PreviousTrackKey, std::string_view CachedTrackKey, int64_t NowMs, int64_t LastRefreshMs, bool ForceRefresh)
+{
+	return !ForceRefresh && CurrentTrackKey == PreviousTrackKey && !ShouldRefreshThumbnail(CurrentTrackKey, CachedTrackKey, NowMs, LastRefreshMs);
 }
 
 inline std::string CacheKey(std::string_view ServiceId, std::string_view Title, std::string_view Artist, const unsigned char *pBytes, size_t Size)

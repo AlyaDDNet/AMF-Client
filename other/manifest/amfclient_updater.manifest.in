@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <asmv1:assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1" xmlns:asmv1="urn:schemas-microsoft-com:asm.v1" xmlns:asmv2="urn:schemas-microsoft-com:asm.v2" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
-  <assemblyIdentity version="${AMF_CLIENT_VERSION_MAJOR}.${AMF_CLIENT_VERSION_MINOR}.${AMF_CLIENT_VERSION_PATCH}.0" name="amfclient-updater.exe"/>
+  <assemblyIdentity version="${AMF_CLIENT_VERSION_MAJOR}.${AMF_CLIENT_VERSION_MINOR}.${AMF_CLIENT_VERSION_PATCH}.0" name="amfclient-updater-v2.exe"/>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security><requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3"><requestedExecutionLevel level="asInvoker" uiAccess="false" /></requestedPrivileges></security>
   </trustInfo>

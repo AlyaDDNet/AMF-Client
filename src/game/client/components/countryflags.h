@@ -7,6 +7,7 @@
 #include <engine/shared/protocol.h>
 
 #include <game/client/component.h>
+#include <game/client/components/countryflags_code_range.h>
 
 #include <cstddef>
 #include <vector>
@@ -37,14 +38,9 @@ public:
 	void Render(int CountryCode, ColorRGBA Color, float x, float y, float w, float h);
 
 private:
-	enum
-	{
-		CODE_LB = -999,
-		CODE_UB = 999,
-		CODE_RANGE = CODE_UB - CODE_LB + 1,
-	};
 	std::vector<CCountryFlag> m_vCountryFlags;
-	size_t m_aCountryCodeToIndexTable[CountryCode::MAXIMUM - CountryCode::MINIMUM + 1];
+	// Includes AMF's local custom flag ids in addition to protocol ISO codes.
+	size_t m_aCountryCodeToIndexTable[AmfCountryFlags::CODE_COUNT];
 
 	int m_FlagsQuadContainerIndex;
 

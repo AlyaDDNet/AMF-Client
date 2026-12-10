@@ -9,6 +9,7 @@
 #include <base/str.h>
 
 #include <engine/storage.h>
+#include <game/client/components/tclient/music_player/music_player_uia.h>
 
 #include <gtest/gtest.h>
 
@@ -233,6 +234,9 @@ public:
 
 int main(int argc, const char **argv)
 {
+	if(const auto WorkerExitCode = AmfMusicPlayerUia::RunWorkerProcessIfRequested(argc, argv))
+		return *WorkerExitCode;
+
 	CTestLogger *pTestLogger = std::make_unique<CTestLogger>(log_logger_default()).release();
 	log_set_global_logger(pTestLogger);
 

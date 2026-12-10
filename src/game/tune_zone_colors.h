@@ -7,10 +7,13 @@
 
 #include <engine/shared/config.h>
 
+#include <algorithm>
+
 namespace TuneZoneColor
 {
 enum EPreset
 {
+	// Reserved legacy value: old configs used this entry for Standard.
 	PRESET_BLUE = 0,
 	PRESET_RED,
 	PRESET_GREEN,
@@ -20,6 +23,18 @@ enum EPreset
 	PRESET_BLACK,
 	PRESET_COUNT,
 };
+
+constexpr int VISIBLE_PRESET_COUNT = PRESET_COUNT - PRESET_RED;
+
+inline int PresetFromVisibleIndex(int Selection)
+{
+	return PRESET_RED + std::clamp(Selection, 0, VISIBLE_PRESET_COUNT - 1);
+}
+
+inline int VisibleIndexFromPreset(int Preset)
+{
+	return Preset >= PRESET_RED && Preset < PRESET_COUNT ? Preset - PRESET_RED : 0;
+}
 
 // DDNet's previous first-zone runtime color: ColorHSLA(0.0f, 0.75f, 0.5f, 1.0f).
 constexpr ColorRGBA RED(0.875f, 0.125f, 0.125f, 1.0f);
@@ -47,13 +62,14 @@ inline const char *PresetName(int Preset)
 {
 	switch(NormalizePreset(Preset))
 	{
+	case PRESET_BLUE: return "legacy"; // Legacy-only value, never shown in the color picker.
 	case PRESET_RED: return "red";
 	case PRESET_GREEN: return "green";
 	case PRESET_PURPLE: return "purple";
 	case PRESET_YELLOW: return "yellow";
 	case PRESET_WHITE: return "white";
 	case PRESET_BLACK: return "black";
-	default: return "standard";
+	default: return "red";
 	}
 }
 

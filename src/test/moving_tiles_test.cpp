@@ -108,6 +108,23 @@ TEST(MovingTiles, RenderAndCollisionShareTheSameEnvelopeTransform)
 	}
 }
 
+TEST(MovingTiles, TransformQuadZeroOffsetKeepsIdentityAndRotation)
+{
+	const SQuad Quad = MakeQuad(0.0f, 0.0f);
+	const vec2 Pivot(16.0f, 16.0f);
+
+	const SQuad Unchanged = MovingTilesCollision::TransformQuad(Quad, Pivot, vec2(0.0f, 0.0f), 0.0f);
+	for(size_t Index = 0; Index < Quad.size(); Index++)
+	{
+		EXPECT_FLOAT_EQ(Unchanged[Index].x, Quad[Index].x);
+		EXPECT_FLOAT_EQ(Unchanged[Index].y, Quad[Index].y);
+	}
+
+	const SQuad Rotated = MovingTilesCollision::TransformQuad(Quad, Pivot, vec2(0.0f, 0.0f), 1.57079632679f);
+	EXPECT_NEAR(Rotated[0].x, 32.0f, 0.0001f);
+	EXPECT_NEAR(Rotated[0].y, 0.0f, 0.0001f);
+}
+
 TEST(MovingTiles, PracticeOffDoesNotApplyMovedTileOverride)
 {
 	const SQuad Original = MakeQuad(0.0f, 0.0f);

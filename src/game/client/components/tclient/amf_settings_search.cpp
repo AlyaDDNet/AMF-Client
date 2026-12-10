@@ -43,11 +43,13 @@ struct SEntry
 const SEntry gs_aCatalog[] = {
 	AMF_ENTRY("General", "AMF, Основное, Загальне", "AMF Client", CMenus::SETTINGS_AMF_CLIENT, 0, &g_Config.m_AmfInputMode),
 	AMF_ENTRY("Visual", "AMF, Визуальное, Візуальне", "AMF Client", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfSmoothHud),
+	AMF_ENTRY("Miscellaneous", "Разное, Різне, Остальное, Інше, KoG, indicators, индикаторы, індикатори", "AMF Client", CMenus::SETTINGS_AMF_CLIENT, 3, nullptr),
 	AMF_ENTRY("Information", "AMF, Информация, Інформація", "AMF Client", CMenus::SETTINGS_AMF_CLIENT, 2, nullptr),
 
 	AMF_ENTRY("Focus Mode", "Focus, Фокус, Режим фокуса", "General", CMenus::SETTINGS_AMF_CLIENT, 0, &g_Config.m_AmfFocusMode),
 	AMF_ENTRY("Run Statistics", "Impact, Run History, статистика забегов, статистика забігів", "General", CMenus::SETTINGS_AMF_CLIENT, 0, &g_Config.m_AmfImpactStatisticsAccess),
 	AMF_ENTRY("Low Priority Discord", "Discord priority, низкий приоритет Discord, низький пріоритет Discord", "General", CMenus::SETTINGS_AMF_CLIENT, 0, &g_Config.m_AmfDiscordLowPriority),
+	AMF_ENTRY("Enable Discord Integration", "Discord RPC, rich presence, интеграция Discord, інтеграція Discord, присутствие, присутність", "Integration", CMenus::SETTINGS_TCLIENT, 5, &g_Config.m_AmfDiscordRPC),
 	AMF_ENTRY("Low Priority Spotify | SoundCloud", "Spotify, SoundCloud, низкий приоритет, низький пріоритет", "General", CMenus::SETTINGS_AMF_CLIENT, 0, &g_Config.m_AmfSpotifySoundCloudLowPriority),
 	AMF_ENTRY("Finish Prediction", "finish, финиш, фініш", "General", CMenus::SETTINGS_AMF_CLIENT, 0, &g_Config.m_AmfFinishPrediction),
 	AMF_ENTRY("Gores Mode", "Gores, горес", "General", CMenus::SETTINGS_AMF_CLIENT, 0, &g_Config.m_AmfGoresMode),
@@ -65,23 +67,40 @@ const SEntry gs_aCatalog[] = {
 	AMF_ENTRY("Custom Hooks", "Whirlwind, Vortex, Black hole, hook style, вихор, вихрь, черная дыра, чорна діра", "Visual", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfHookStyle),
 	AMF_ENTRY("Whirlwind", "Vortex, вихор, вихрь", "Custom Hooks", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfHookStyle),
 	AMF_ENTRY("Black hole", "blackhole, черная дыра, чорна діра", "Custom Hooks", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfHookStyle),
+	AMF_ENTRY("Style the tip", "hook tip, tip effect, stylize tip, стилизовать кончик, стилізувати кінчик", "Custom Hooks", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfHookTip),
 	AMF_ENTRY("Custom Effects", "Air jump ring, jump ring, кольцо прыжка, кільце стрибка", "Visual", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfAirJump),
 	AMF_ENTRY("Air jump ring", "jump effect, воздушный прыжок, стрибок у повітрі", "Custom Effects", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfAirJump),
 	AMF_ENTRY("Hook lasso", "Hook effects, лассо, ласо", "Custom Effects", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfHookTether),
 	AMF_ENTRY("Hook hold", "hook effect, удержание, утримання", "Custom Effects", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfGatheredEnergy),
 	AMF_ENTRY("UI Themes", "Theme, темы, теми", "Visual", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfUiThemes),
+	AMF_ENTRY("Element speed (-1 = global)", "animate speed, text gradient speed, скорость анимации элемента, швидкість анімації елемента", "UI Themes", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfCustomUiTextAnimateSpeed),
 	AMF_ENTRY("Improved UI", "Better UI, улучшенный интерфейс, покращений інтерфейс", "Visual", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfImprovedUi),
 	AMF_ENTRY("Motion Blur", "blur, размытие, розмиття", "Visual", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfMotionBlurEnabled),
-	AMF_ENTRY("AMF Client indicators", "CAT, Presence, индикаторы, індикатори", "Visual", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfClientIndicator),
-	AMF_ENTRY("Key Indicator", "keys, клавиши, клавіші", "Visual", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfKeyIndicator),
-	AMF_ENTRY("Mouse Indicator", "mouse, мышь, миша", "Visual", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfMouseIndicator),
+	AMF_ENTRY("AMF Client indicators", "CAT, Presence, индикаторы, індикатори", "Miscellaneous", CMenus::SETTINGS_AMF_CLIENT, 3, &g_Config.m_AmfClientIndicator),
+	AMF_ENTRY("Key Indicator", "keys, клавиши, клавіші", "Miscellaneous", CMenus::SETTINGS_AMF_CLIENT, 3, &g_Config.m_AmfKeyIndicator),
+	AMF_ENTRY("Mouse Indicator", "mouse, мышь, миша", "Miscellaneous", CMenus::SETTINGS_AMF_CLIENT, 3, &g_Config.m_AmfMouseIndicator),
+	AMF_ENTRY("Display max FPS", "maximum FPS, максимальный FPS, максимальний FPS", "Miscellaneous", CMenus::SETTINGS_AMF_CLIENT, 3, &g_Config.m_ClShowfpsMax),
+	AMF_ENTRY("Show real hitbox", "tee hitbox, hitbox dot, хитбокс тии, хітбокс тії", "Miscellaneous", CMenus::SETTINGS_AMF_CLIENT, 3, &g_Config.m_AmfShowRealHitbox),
+	AMF_ENTRY("Real hitbox dot color", "hitbox color, цвет точки хитбокса, колір точки хітбокса", "Show real hitbox", CMenus::SETTINGS_AMF_CLIENT, 3, &g_Config.m_AmfRealHitboxColor),
+	AMF_ENTRY("Smart AFK", "AFK timer, sleep timer, таймер сна, таймер сну", "Miscellaneous", CMenus::SETTINGS_AMF_CLIENT, 3, &g_Config.m_ClSmartAfk),
 	AMF_ENTRY("Aspect Ratio", "resolution, aspect, соотношение сторон", "Visual", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfCustomAspectRatioMode),
+	AMF_ENTRY("Cursor as without stretch", "native cursor, cursor mapping, курсор без растяжения, курсор без розтягування", "Aspect Ratio", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfCustomAspectRatioCursorNative),
 	AMF_ENTRY("Laser Glow", "laser, свечение лазера, сяйво лазера", "Visual", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfLaserGlow),
 	AMF_ENTRY("Weather", "Atmosphere, дождь, погода, погода", "Visual", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfAtmosphere),
+	AMF_ENTRY("Snow size", "snow particle size, размер снега, розмір снігу", "Weather", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfWeatherSnowSize),
+	AMF_ENTRY("Snow speed", "snow particle speed, скорость снега, швидкість снігу", "Weather", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfWeatherSnowSpeed),
+	AMF_ENTRY("Rain size", "rain size, размер дождя, розмір дощу", "Weather", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfWeatherRainSize),
+	AMF_ENTRY("Rain speed", "rain speed, скорость дождя, швидкість дощу", "Weather", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfWeatherRainSpeed),
+	AMF_ENTRY("Rain tilt", "rain angle, наклон дождя, нахил дощу", "Weather", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfWeatherRainTilt),
+	AMF_ENTRY("Firefly size", "размер светлячков, розмір світлячків", "Weather", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfWeatherFireflySize),
+	AMF_ENTRY("Firefly speed", "скорость светлячков, швидкість світлячків", "Weather", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfWeatherFireflySpeed),
+	AMF_ENTRY("Dust size", "ambient dust size, размер пыли, розмір пилу", "Weather", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfWeatherDustSize),
+	AMF_ENTRY("Dust speed", "ambient dust speed, скорость пыли, швидкість пилу", "Weather", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfWeatherDustSpeed),
 	AMF_ENTRY("Flying Nameplates", "name plates, летающие ники, рухомі нікнейми", "Visual", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfFlyingNamePlates),
 	AMF_ENTRY("Freeze Lifestyle", "freeze pull, заморозка, заморожування", "Visual", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfFreezePull),
 	AMF_ENTRY("Physic Balls", "physics balls, физические мячи, фізичні м'ячі", "Visual", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfPhysicBallsSpawnCount),
 
+	AMF_ENTRY("Show friend icon in scoreboard", "friend mark, scoreboard friend, значок друга, иконка друга, таблица очков, позначка друга, таблиця очок", "Appearance", CMenus::SETTINGS_APPEARANCE, -1, &g_Config.m_AmfScoreboardFriendMark),
 	AMF_ENTRY("Player Indicator", "TClient, индикатор игрока", "TClient Settings", CMenus::SETTINGS_TCLIENT, 0, &g_Config.m_TcPlayerIndicator),
 	AMF_ENTRY("Tee Trails", "trails, следы, сліди", "TClient Settings", CMenus::SETTINGS_TCLIENT, 0, &g_Config.m_TcTeeTrail),
 	AMF_ENTRY("Rainbow", "rainbow hook, радуга, веселка", "TClient Settings", CMenus::SETTINGS_TCLIENT, 0, &g_Config.m_TcRainbowTees),
@@ -136,6 +155,8 @@ const char *PageLabel(const SEntry &Entry)
 			return TCLocalize("General", "AMF Client");
 		if(Entry.m_Subpage == 1)
 			return TCLocalize("Visual", "AMF Client");
+		if(Entry.m_Subpage == 3)
+			return TCLocalize("Miscellaneous", "AMF Client");
 		return TCLocalize("Information", "AMF Client");
 	}
 	if(Entry.m_SettingsPage == CMenus::SETTINGS_TCLIENT)

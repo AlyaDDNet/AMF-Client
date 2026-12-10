@@ -87,14 +87,22 @@ void CStatusBar::AngleRender()
 
 float CStatusBar::PingWidth()
 {
-	return TextRender()->TextWidth(m_FontSize, "000.0ms");
+	if(m_PlayerId < 0 || m_PlayerId >= MAX_CLIENTS || !GameClient()->m_Snap.m_apPlayerInfos[m_PlayerId])
+		return 0.0f;
+
+	return TextRender()->TextWidth(m_FontSize, "0000");
 }
 
 void CStatusBar::PingRender()
 {
+	if(m_PlayerId < 0 || m_PlayerId >= MAX_CLIENTS)
+		return;
+	const CNetObj_PlayerInfo *pInfo = GameClient()->m_Snap.m_apPlayerInfos[m_PlayerId];
+	if(!pInfo)
+		return;
+
 	char aBuf[32];
-	const int Margin = Client()->PredictionMargin();
-	str_format(aBuf, sizeof(aBuf), "%d.%dms", Margin / 10, std::abs(Margin % 10));
+	str_format(aBuf, sizeof(aBuf), "%d", pInfo->m_Latency);
 	TextRender()->Text(m_CursorX, m_CursorY, m_FontSize, aBuf);
 }
 

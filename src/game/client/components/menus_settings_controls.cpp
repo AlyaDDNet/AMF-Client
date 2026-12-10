@@ -31,19 +31,6 @@ inline constexpr float BUTTON_HEIGHT = 20.0f;
 inline constexpr float BUTTON_SPACING = 2.0f;
 inline constexpr float BIND_OPTION_SPACING = 4.0f;
 
-bool CBindSlotUiElement::operator<(const CBindSlotUiElement &Other) const
-{
-	if(m_Bind == EMPTY_BIND_SLOT)
-	{
-		return false;
-	}
-	if(Other.m_Bind == EMPTY_BIND_SLOT)
-	{
-		return true;
-	}
-	return (m_Bind.m_ModifierMask != Other.m_Bind.m_ModifierMask) ? (m_Bind.m_ModifierMask < Other.m_Bind.m_ModifierMask) : (m_Bind.m_Key < Other.m_Bind.m_Key);
-}
-
 std::vector<CBindSlotUiElement>::iterator CBindOption::GetBindSlotElement(const CBindSlot &BindSlot)
 {
 	return std::find_if(m_vCurrentBinds.begin(), m_vCurrentBinds.end(), [&](const CBindSlotUiElement &BindSlotUiElement) {
@@ -53,7 +40,8 @@ std::vector<CBindSlotUiElement>::iterator CBindOption::GetBindSlotElement(const 
 
 bool CBindOption::MatchesSearch(const char *pSearch) const
 {
-	return (m_Group != EBindOptionGroup::CUSTOM && str_utf8_find_nocase(Localize(m_pLabel), pSearch) != nullptr) ||
+	const char *pContext = m_Group == EBindOptionGroup::BESTCLIENT ? "BestClient" : "";
+	return (m_Group != EBindOptionGroup::CUSTOM && str_utf8_find_nocase(Localize(m_pLabel, pContext), pSearch) != nullptr) ||
 	       str_utf8_find_nocase(m_Command.c_str(), pSearch) != nullptr;
 }
 
@@ -94,6 +82,9 @@ void CMenusSettingsControls::OnInterfacesInit(CGameClient *pClient)
 		{EBindOptionGroup::DUMMY, Localizable("Toggle dummy"), "toggle cl_dummy 0 1"},
 		{EBindOptionGroup::DUMMY, Localizable("Dummy copy"), "toggle cl_dummy_copy_moves 0 1"},
 		{EBindOptionGroup::DUMMY, Localizable("Hammerfly dummy"), "toggle cl_dummy_hammer 0 1"},
+		{EBindOptionGroup::DUMMY, Localizable("Reset on switch"), "toggle cl_dummy_resetonswitch 0 1"},
+		{EBindOptionGroup::PRACTICE, Localizable("Teleport to cursor"), "tp_to_cursor"},
+		{EBindOptionGroup::PRACTICE, Localizable("Teleport dummy to cursor"), "tp_dummy_to_cursor"},
 		{EBindOptionGroup::AMF_CLIENT_PRACTICE, Localizable("say /r"), "say /r"},
 		{EBindOptionGroup::AMF_CLIENT_PRACTICE, Localizable("say /invincible"), "say /invincible"},
 		{EBindOptionGroup::AMF_CLIENT_PRACTICE, Localizable("say /telecursor"), "say /telecursor"},
@@ -112,6 +103,16 @@ void CMenusSettingsControls::OnInterfacesInit(CGameClient *pClient)
 		{EBindOptionGroup::MISCELLANEOUS, Localizable("Lock team"), "say /lock"},
 		{EBindOptionGroup::MISCELLANEOUS, Localizable("Show entities"), "toggle cl_overlay_entities 0 100"},
 		{EBindOptionGroup::MISCELLANEOUS, Localizable("Show HUD"), "toggle cl_showhud 0 1"},
+		{EBindOptionGroup::BESTCLIENT, Localizable("Admin Panel", "BestClient"), "toggle_admin_panel"},
+		{EBindOptionGroup::BESTCLIENT, Localizable("Dummy pseudo", "BestClient"), "+toggle cl_dummy_hammer 1 0"},
+		{EBindOptionGroup::BESTCLIENT, Localizable("Reset on switch", "BestClient"), "toggle cl_dummy_resetonswitch 0 1"},
+		{EBindOptionGroup::BESTCLIENT, Localizable("Deepfly toggle", "BestClient"), "BC_deepfly_toggle"},
+		{EBindOptionGroup::BESTCLIENT, Localizable("45 deg bind", "BestClient"), "+BC_45_degrees"},
+		{EBindOptionGroup::BESTCLIENT, Localizable("Small sens bind", "BestClient"), "BC_small_sens"},
+		{EBindOptionGroup::BESTCLIENT, Localizable("Left jump", "BestClient"), "+jump; +left"},
+		{EBindOptionGroup::BESTCLIENT, Localizable("Right jump", "BestClient"), "+jump; +right"},
+		{EBindOptionGroup::BESTCLIENT, Localizable("Find teleport", "BestClient"), "bc_goto_tele_cursor"},
+		{EBindOptionGroup::BESTCLIENT, Localizable("Find finish", "BestClient"), "bc_goto_finish_cursor"},
 	};
 	m_NumPredefinedBindOptions = m_vBindOptions.size();
 
@@ -196,8 +197,10 @@ void CMenusSettingsControls::Render(CUIRect MainView)
 	RenderSettingsBindsBlock(EBindOptionGroup::VOTING, &RightColumn, Localize("Voting"));
 	RenderSettingsBindsBlock(EBindOptionGroup::CHAT, &RightColumn, Localize("Chat"));
 	RenderSettingsBindsBlock(EBindOptionGroup::DUMMY, &RightColumn, Localize("Dummy"));
+	RenderSettingsBindsBlock(EBindOptionGroup::PRACTICE, &RightColumn, Localize("Practice"));
 	RenderSettingsBindsBlock(EBindOptionGroup::AMF_CLIENT_PRACTICE, &RightColumn, Localize("AMF Client Practice"));
 	RenderSettingsBindsBlock(EBindOptionGroup::MISCELLANEOUS, &RightColumn, Localize("Miscellaneous"));
+	RenderSettingsBindsBlock(EBindOptionGroup::BESTCLIENT, &RightColumn, Localize("BestClient"));
 	if(std::any_of(m_vBindOptions.begin(), m_vBindOptions.end(), [](const CBindOption &Option) { return Option.m_Group == EBindOptionGroup::CUSTOM; }))
 	{
 		RenderSettingsBindsBlock(EBindOptionGroup::CUSTOM, &RightColumn, Localize("Custom"));
@@ -501,6 +504,7 @@ void CMenusSettingsControls::RenderSettingsBinds(EBindOptionGroup Group, CUIRect
 			m_SettingsScrollRegion.AddRect(ScrollTarget, true);
 		}
 		SLabelProperties LabelProps = {.m_MaxWidth = Label.w, .m_EllipsisAtEnd = BindOption.m_Group == EBindOptionGroup::CUSTOM, .m_MinimumFontSize = 9.0f};
+		LabelProps.m_pTooltipId = BindOption.m_Group == EBindOptionGroup::CUSTOM ? &BindOption.m_TooltipButtonId : nullptr;
 		if(SearchMatchSelected)
 		{
 			LabelProps.SetColor(ColorRGBA(0.1f, 0.1f, 1.0f, 1.0f));
@@ -509,12 +513,14 @@ void CMenusSettingsControls::RenderSettingsBinds(EBindOptionGroup Group, CUIRect
 		{
 			LabelProps.SetColor(ColorRGBA(0.4f, 0.4f, 0.9f, 1.0f));
 		}
-		const CLabelResult LabelResult = Ui()->DoLabel(&Label, BindOption.m_Group == EBindOptionGroup::CUSTOM ? BindOption.m_Command.c_str() : Localize(BindOption.m_pLabel),
+		const char *pContext = BindOption.m_Group == EBindOptionGroup::BESTCLIENT ? "BestClient" : "";
+		const CLabelResult LabelResult = Ui()->DoLabel(&Label, BindOption.m_Group == EBindOptionGroup::CUSTOM ? BindOption.m_Command.c_str() : Localize(BindOption.m_pLabel, pContext),
 			FONT_SIZE, TEXTALIGN_ML, LabelProps);
 		if(BindOption.m_Group != EBindOptionGroup::CUSTOM || LabelResult.m_Truncated)
 		{
 			Ui()->DoButtonLogic(&BindOption.m_TooltipButtonId, 0, &Label, BUTTONFLAG_NONE);
-			GameClient()->m_Tooltips.DoToolTip(&BindOption.m_TooltipButtonId, &Label, BindOption.m_Command.c_str());
+			if(BindOption.m_Group != EBindOptionGroup::CUSTOM)
+				Ui()->DoToolTip(&BindOption.m_TooltipButtonId, &Label, BindOption.m_Command.c_str(), -1.0f);
 		}
 
 		for(CBindSlotUiElement &CurrentBind : BindOption.m_vCurrentBinds)

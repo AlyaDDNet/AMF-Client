@@ -12,6 +12,7 @@
 #include <engine/textrender.h>
 
 #include <game/client/ui_rect.h>
+#include <game/client/components/tclient/amf_features/ui_theme/animation_speed.h>
 
 #include <cmath>
 #include <vector>
@@ -117,6 +118,18 @@ inline int ThemeAnimateSpeed()
 	return g_Config.m_AmfCustomUiGradientAnimateSpeed;
 }
 
+inline int TextAnimateSpeed() { return ResolveAnimateSpeed(g_Config.m_AmfCustomUiTextAnimateSpeed, ThemeAnimateSpeed()); }
+inline int CheckboxAnimateSpeed() { return ResolveAnimateSpeed(g_Config.m_AmfCustomUiCheckboxAnimateSpeed, ThemeAnimateSpeed()); }
+inline int ScrollbarAnimateSpeed() { return ResolveAnimateSpeed(g_Config.m_AmfCustomUiScrollbarAnimateSpeed, ThemeAnimateSpeed()); }
+inline int ButtonAnimateSpeed() { return ResolveAnimateSpeed(g_Config.m_AmfCustomUiButtonAnimateSpeed, ThemeAnimateSpeed()); }
+inline int DropdownAnimateSpeed() { return ResolveAnimateSpeed(g_Config.m_AmfCustomUiDropdownAnimateSpeed, ThemeAnimateSpeed()); }
+inline int EditBoxAnimateSpeed() { return ResolveAnimateSpeed(g_Config.m_AmfCustomUiEditBoxAnimateSpeed, ThemeAnimateSpeed()); }
+inline int BlockAnimateSpeed() { return ResolveAnimateSpeed(g_Config.m_AmfCustomUiBlockAnimateSpeed, ThemeAnimateSpeed()); }
+inline int PanelAnimateSpeed() { return ResolveAnimateSpeed(g_Config.m_AmfCustomUiMainPanelAnimateSpeed, ThemeAnimateSpeed()); }
+inline int NavAnimateSpeed() { return ResolveAnimateSpeed(g_Config.m_AmfCustomUiNavTabAnimateSpeed, ThemeAnimateSpeed()); }
+inline int BadgeAnimateSpeed() { return ResolveAnimateSpeed(g_Config.m_AmfCustomUiBadgeAnimateSpeed, ThemeAnimateSpeed()); }
+inline int BindAnimateSpeed() { return ResolveAnimateSpeed(g_Config.m_AmfCustomUiBindAnimateSpeed, ThemeAnimateSpeed()); }
+
 inline int ThemeBlockOpacity()
 {
 	return IsCustomUiColor() ? g_Config.m_AmfCustomUiBlockOpacity : 25;
@@ -217,13 +230,23 @@ inline unsigned PickChromeColor(unsigned BaseColor, unsigned AccentColor, bool A
 	return (UseAccent && AccentState) ? AccentColor : BaseColor;
 }
 
-inline float UiGradientPhase()
+inline float UiGradientPhase(int Speed)
 {
-	const int Speed = ThemeAnimateSpeed();
+	Speed = ResolveAnimateSpeed(Speed, ThemeAnimateSpeed());
 	if(Speed <= 0)
 		return 0.0f;
 	const double T = (double)time_get() / (double)time_freq();
 	return (float)std::fmod(T * (Speed / 100.0), 1.0);
+}
+
+inline int QuantizeUiTextGradientPhase(float Phase)
+{
+	return (int)(Phase * 64.0f) % 64;
+}
+
+inline bool UiTextGradientCacheKeyChanged(int CachedPhaseBucket, unsigned CachedColor1, unsigned CachedColor2, int PhaseBucket, unsigned Color1, unsigned Color2)
+{
+	return CachedPhaseBucket != PhaseBucket || CachedColor1 != Color1 || CachedColor2 != Color2;
 }
 
 inline ColorRGBA SampleTwoStopColor(unsigned Color1, unsigned Color2, float Position)
@@ -245,9 +268,9 @@ inline ColorRGBA SampleTwoStopColor(unsigned Color1, unsigned Color2, float Posi
 		From.a + LocalT * (To.a - From.a));
 }
 
-inline void SampleWaveCorners(unsigned Color1, unsigned Color2, float Alpha, float Lum, ColorRGBA &TL, ColorRGBA &TR, ColorRGBA &BL, ColorRGBA &BR, bool Vertical = false)
+inline void SampleWaveCorners(unsigned Color1, unsigned Color2, float Alpha, float Lum, ColorRGBA &TL, ColorRGBA &TR, ColorRGBA &BL, ColorRGBA &BR, int AnimateSpeed, bool Vertical = false)
 {
-	const float Phase = UiGradientPhase();
+	const float Phase = UiGradientPhase(AnimateSpeed);
 	auto At = [&](float U, float V) {
 		const ColorRGBA C = SampleTwoStopColor(Color1, Color2, (Vertical ? V : U) - Phase);
 		return ColorRGBA(C.r * Lum, C.g * Lum, C.b * Lum, Alpha * C.a);
@@ -269,7 +292,7 @@ inline ColorRGBA TintAchromatic(ColorRGBA Color, unsigned ConfigColor, bool Enab
 	return ColorRGBA(C.r * Lum, C.g * Lum, C.b * Lum, Color.a * C.a);
 }
 
-inline void DrawChromeRect(const CUIRect *pRect, ColorRGBA BaseTint, unsigned CfgBase, unsigned CfgGrad, bool UseGrad, unsigned CfgAccent, bool AccentState, bool UseAccent, bool Enabled, int Corners, float Rounding, bool VerticalGrad = false)
+inline void DrawChromeRect(const CUIRect *pRect, ColorRGBA BaseTint, unsigned CfgBase, unsigned CfgGrad, bool UseGrad, unsigned CfgAccent, bool AccentState, bool UseAccent, bool Enabled, int Corners, float Rounding, int AnimateSpeed, bool VerticalGrad = false)
 {
 	if(!Enabled)
 	{
@@ -287,7 +310,7 @@ inline void DrawChromeRect(const CUIRect *pRect, ColorRGBA BaseTint, unsigned Cf
 		if(absolute(BaseTint.r - BaseTint.g) <= 0.02f && absolute(BaseTint.g - BaseTint.b) <= 0.02f)
 			Lum = BaseTint.r;
 		ColorRGBA TL, TR, BL, BR;
-		SampleWaveCorners(CfgBase, CfgGrad, BaseTint.a, Lum, TL, TR, BL, BR, VerticalGrad);
+		SampleWaveCorners(CfgBase, CfgGrad, BaseTint.a, Lum, TL, TR, BL, BR, AnimateSpeed, VerticalGrad);
 		pRect->Draw4(TL, TR, BL, BR, Corners, Rounding);
 		return;
 	}
@@ -320,7 +343,7 @@ inline std::vector<STextColorSplit> BuildUiTextGradientSplits(const char *pText)
 	if(Count == 0)
 		return vSplits;
 
-	const float Phase = UiGradientPhase();
+	const float Phase = UiGradientPhase(TextAnimateSpeed());
 	const unsigned C1 = TextColor();
 	const unsigned C2 = TextGradColor();
 	vSplits.reserve(Count);
@@ -340,7 +363,7 @@ inline std::vector<STextColorSplit> BuildUiTextGradientSplits(const char *pText)
 
 inline void DrawUiCheckbox(const CUIRect *pRect, ColorRGBA Color, bool AccentState, int Corners, float Rounding)
 {
-	DrawChromeRect(pRect, Color, CheckboxColor(), CheckboxGradColor(), CheckboxGrad(), CheckboxAccentColor(), AccentState, CheckboxAccent(), IsCustomUiCheckbox(), Corners, Rounding);
+	DrawChromeRect(pRect, Color, CheckboxColor(), CheckboxGradColor(), CheckboxGrad(), CheckboxAccentColor(), AccentState, CheckboxAccent(), IsCustomUiCheckbox(), Corners, Rounding, CheckboxAnimateSpeed());
 }
 
 inline ColorRGBA UiScrollbar(ColorRGBA Color, bool AccentState = false)
@@ -350,7 +373,7 @@ inline ColorRGBA UiScrollbar(ColorRGBA Color, bool AccentState = false)
 
 inline void DrawUiScrollbar(const CUIRect *pRect, ColorRGBA Color, bool AccentState, int Corners, float Rounding, bool VerticalGrad = false)
 {
-	DrawChromeRect(pRect, Color, ScrollbarColor(), ScrollbarGradColor(), ScrollbarGrad(), ScrollbarAccentColor(), AccentState, ScrollbarAccent(), IsCustomUiScrollbar(), Corners, Rounding, VerticalGrad);
+	DrawChromeRect(pRect, Color, ScrollbarColor(), ScrollbarGradColor(), ScrollbarGrad(), ScrollbarAccentColor(), AccentState, ScrollbarAccent(), IsCustomUiScrollbar(), Corners, Rounding, ScrollbarAnimateSpeed(), VerticalGrad);
 }
 
 inline ColorRGBA UiButton(float Alpha = 1.0f, bool AccentState = false)
@@ -365,7 +388,7 @@ inline ColorRGBA UiButton(ColorRGBA Color, bool AccentState = false)
 
 inline void DrawUiButton(const CUIRect *pRect, ColorRGBA Color, bool AccentState, int Corners, float Rounding)
 {
-	DrawChromeRect(pRect, Color, ButtonColor(), ButtonGradColor(), ButtonGrad(), ButtonAccentColor(), AccentState, ButtonAccent(), IsCustomUiButton(), Corners, Rounding);
+	DrawChromeRect(pRect, Color, ButtonColor(), ButtonGradColor(), ButtonGrad(), ButtonAccentColor(), AccentState, ButtonAccent(), IsCustomUiButton(), Corners, Rounding, ButtonAnimateSpeed());
 }
 
 inline ColorRGBA UiDropdown(float Alpha = 1.0f, bool AccentState = false)
@@ -380,12 +403,12 @@ inline ColorRGBA UiDropdown(ColorRGBA Color, bool AccentState = false)
 
 inline void DrawUiDropdown(const CUIRect *pRect, ColorRGBA Color, bool AccentState, int Corners, float Rounding)
 {
-	DrawChromeRect(pRect, Color, DropdownColor(), DropdownGradColor(), DropdownGrad(), DropdownAccentColor(), AccentState, DropdownAccent(), IsCustomUiDropdown(), Corners, Rounding);
+	DrawChromeRect(pRect, Color, DropdownColor(), DropdownGradColor(), DropdownGrad(), DropdownAccentColor(), AccentState, DropdownAccent(), IsCustomUiDropdown(), Corners, Rounding, DropdownAnimateSpeed());
 }
 
 inline void DrawUiEditBox(const CUIRect *pRect, ColorRGBA Color, bool AccentState, int Corners, float Rounding)
 {
-	DrawChromeRect(pRect, Color, EditBoxColor(), EditBoxGradColor(), EditBoxGrad(), EditBoxAccentColor(), AccentState, EditBoxAccent(), IsCustomUiEditBox(), Corners, Rounding);
+	DrawChromeRect(pRect, Color, EditBoxColor(), EditBoxGradColor(), EditBoxGrad(), EditBoxAccentColor(), AccentState, EditBoxAccent(), IsCustomUiEditBox(), Corners, Rounding, EditBoxAnimateSpeed());
 }
 
 inline ColorRGBA UiBlockColor()
@@ -408,7 +431,7 @@ inline void DrawUiBlock(const CUIRect *pRect, int Corners = IGraphics::CORNER_AL
 	if(IsCustomUiBlock() && BlockGrad() && !BlockAccent())
 	{
 		ColorRGBA TL, TR, BL, BR;
-		SampleWaveCorners(BlockColor(), BlockGradColor(), Alpha, 1.0f, TL, TR, BL, BR);
+		SampleWaveCorners(BlockColor(), BlockGradColor(), Alpha, 1.0f, TL, TR, BL, BR, BlockAnimateSpeed());
 		pRect->Draw4(TL, TR, BL, BR, Corners, Rounding);
 		return;
 	}
@@ -444,7 +467,7 @@ inline void DrawUiMainPanel(const CUIRect *pRect, ColorRGBA Base, bool AccentSta
 	{
 		const float OpacityScale = ThemePanelOpacity() / 50.0f;
 		ColorRGBA TL, TR, BL, BR;
-		SampleWaveCorners(PanelColor(), PanelGradColor(), Base.a * OpacityScale, 1.0f, TL, TR, BL, BR);
+		SampleWaveCorners(PanelColor(), PanelGradColor(), Base.a * OpacityScale, 1.0f, TL, TR, BL, BR, PanelAnimateSpeed());
 		pRect->Draw4(TL, TR, BL, BR, Corners, Rounding);
 		return;
 	}
@@ -480,7 +503,7 @@ inline void DrawUiNavTab(const CUIRect *pRect, ColorRGBA Base, bool AccentState,
 	{
 		const float OpacityScale = ThemeNavOpacity() / 50.0f;
 		ColorRGBA TL, TR, BL, BR;
-		SampleWaveCorners(NavColor(), NavGradColor(), Base.a * OpacityScale, 1.0f, TL, TR, BL, BR);
+		SampleWaveCorners(NavColor(), NavGradColor(), Base.a * OpacityScale, 1.0f, TL, TR, BL, BR, NavAnimateSpeed());
 		pRect->Draw4(TL, TR, BL, BR, Corners, Rounding);
 		return;
 	}
@@ -495,7 +518,7 @@ inline void DrawUiBadge(const CUIRect *pRect, float LeftAlpha, float RightAlpha,
 	if(IsCustomUiBadgeGradient() && !(AccentState && BadgeAccent()))
 	{
 		ColorRGBA TL, TR, BL, BR;
-		SampleWaveCorners(Base, BadgeGradColor(), 1.0f, 1.0f, TL, TR, BL, BR);
+		SampleWaveCorners(Base, BadgeGradColor(), 1.0f, 1.0f, TL, TR, BL, BR, BadgeAnimateSpeed());
 		TL.a *= LeftAlpha;
 		TR.a *= RightAlpha;
 		BL.a *= LeftAlpha;
@@ -514,7 +537,7 @@ inline void DrawUiBadge(const CUIRect *pRect, float LeftAlpha, float RightAlpha,
 
 inline void DrawUiBind(const CUIRect *pRect, ColorRGBA Color, bool AccentState, int Corners, float Rounding)
 {
-	DrawChromeRect(pRect, Color, BindColor(), BindGradColor(), BindGrad(), BindAccentColor(), AccentState, BindAccent(), IsCustomUiBind(), Corners, Rounding);
+	DrawChromeRect(pRect, Color, BindColor(), BindGradColor(), BindGrad(), BindAccentColor(), AccentState, BindAccent(), IsCustomUiBind(), Corners, Rounding, BindAnimateSpeed());
 }
 
 inline unsigned DarkenConfigColor(unsigned ConfigColor, float Factor = 0.65f)

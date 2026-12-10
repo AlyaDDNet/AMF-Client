@@ -34,6 +34,8 @@
 
 // components
 #include "components/background.h"
+#include "components/bestclient/admin_panel.h"
+#include "components/bestclient/quick_binds.h"
 #include "components/binds.h"
 #include "components/broadcast.h"
 #include "components/camera.h"
@@ -105,7 +107,6 @@
 #include "components/tclient/trails.h"
 #include "components/tclient/translate.h"
 #include "components/tclient/warlist.h"
-#include "components/tooltips.h"
 #include "components/touch_controls.h"
 #include "components/voting.h"
 
@@ -207,6 +208,7 @@ public:
 	CBroadcast m_Broadcast;
 	CGameConsole m_GameConsole;
 	CBinds m_Binds;
+	CQuickBinds m_QuickBinds;
 	CKeyBinder m_KeyBinder;
 	CParticles m_Particles;
 	CMenus m_Menus;
@@ -221,6 +223,7 @@ public:
 	CEffects m_Effects;
 	CScoreboard m_Scoreboard;
 	CStatboard m_Statboard;
+	CAdminPanel m_AdminPanel;
 	CSounds m_Sounds;
 	CEmoticon m_Emoticon;
 	CDamageInd m_DamageInd;
@@ -291,7 +294,6 @@ public:
 	CPhysicBalls m_AmfPhysicBalls;
 	CWeaponVfx m_WeaponVfx;
 
-	CTooltips m_Tooltips;
 
 	CLocalServer m_LocalServer;
 
@@ -569,6 +571,7 @@ public:
 		 */
 		int m_Country;
 		char m_aSkinName[MAX_SKIN_LENGTH];
+		bool m_HasSkinName = false;
 		int m_Team;
 		int m_Emoticon;
 		float m_EmoticonStartFraction;
@@ -810,7 +813,7 @@ public:
 	bool m_ReceivedDDNetPlayer;
 	bool m_ReceivedDDNetPlayerFinishTimes;
 	bool m_ReceivedDDNetPlayerFinishTimesMillis;
-	bool m_ReceivedPreInput = false;
+	CCloudInputOthersState m_CloudInputOthersState;
 
 	CTeamsCore m_Teams;
 
@@ -1211,7 +1214,7 @@ public:
 	bool HasCustomArrowAsset() const;
 	IGraphics::CTextureHandle ArrowTexture() const;
 	bool IsSnapTapBlockedByCommunity() const;
-	bool IsAspectRatioBlockedByFng() const;
+	bool IsAspectRatioBlocked() const;
 	void SetConnectInfo(const NETADDR *pAddress) override;
 };
 

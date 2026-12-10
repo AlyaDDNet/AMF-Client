@@ -18,8 +18,10 @@ enum class EBindOptionGroup
 	VOTING,
 	CHAT,
 	DUMMY,
+	PRACTICE,
 	AMF_CLIENT_PRACTICE,
 	MISCELLANEOUS,
+	BESTCLIENT,
 	CUSTOM,
 	NUM,
 };
@@ -32,7 +34,14 @@ public:
 	CButtonContainer m_KeyResetButton;
 	bool m_ToBeDeleted = false;
 
-	bool operator<(const CBindSlotUiElement &Other) const;
+	bool operator<(const CBindSlotUiElement &Other) const
+	{
+		if(m_Bind == EMPTY_BIND_SLOT)
+			return false;
+		if(Other.m_Bind == EMPTY_BIND_SLOT)
+			return true;
+		return (m_Bind.m_ModifierMask != Other.m_Bind.m_ModifierMask) ? (m_Bind.m_ModifierMask < Other.m_Bind.m_ModifierMask) : (m_Bind.m_Key < Other.m_Bind.m_Key);
+	}
 };
 
 class CBindOption

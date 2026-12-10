@@ -64,9 +64,9 @@ constexpr SExpectedConfig s_aExpectedAmf[] = {
 #undef MACRO_CONFIG_STR
 
 #if defined(CONF_DEBUG)
-static_assert(std::size(s_aExpectedAmf) == 310); // Four obsolete nameplate-workaround settings are not part of the AMF config.
+static_assert(std::size(s_aExpectedAmf) == 358); // Includes debug-only history preview, per-mode input debounce, UI scale migration, and thunderstorm settings.
 #else
-static_assert(std::size(s_aExpectedAmf) == 309); // cl_impact_history_preview remains debug-only.
+static_assert(std::size(s_aExpectedAmf) == 357); // cl_impact_history_preview remains debug-only; includes per-mode input debounce, UI scale migration, and thunderstorm settings.
 #endif
 static_assert(std::size(s_aExpectedTClient) == 185);
 
@@ -270,6 +270,27 @@ TEST(ConfigCompatibility, AmfAndTClientDeclarationsKeepExactMetadataAndDomains)
 		ExpectMetadataMatches(Expected, ConfigDomain::TCLIENT, vpVariables);
 	for(const SExpectedConfig &Expected : s_aExpectedAmf)
 		ExpectMetadataMatches(Expected, ConfigDomain::AMFCLIENT, vpVariables);
+	const SConfigVariable *pUiScale = FindConfigVariable(vpVariables, "ui_scale");
+	ASSERT_NE(pUiScale, nullptr);
+	EXPECT_EQ(pUiScale->m_ConfigDomain, ConfigDomain::DDNET);
+	ASSERT_EQ(pUiScale->m_Type, SConfigVariable::VAR_INT);
+	EXPECT_EQ(pUiScale->m_Flags, CFGFLAG_CLIENT | CFGFLAG_SAVE);
+	const auto *pUiScaleInt = static_cast<const SIntConfigVariable *>(pUiScale);
+	EXPECT_EQ(pUiScaleInt->m_Default, 100);
+	EXPECT_EQ(pUiScaleInt->m_Min, 50);
+	EXPECT_EQ(pUiScaleInt->m_Max, 110);
+	const SConfigVariable *pUiScaleMigration = FindConfigVariable(vpVariables, "amf_ui_scale_migration_done");
+	ASSERT_NE(pUiScaleMigration, nullptr);
+	EXPECT_EQ(pUiScaleMigration->m_ConfigDomain, ConfigDomain::AMFCLIENT);
+	EXPECT_EQ(pUiScaleMigration->m_Flags, CFGFLAG_CLIENT | CFGFLAG_SAVE);
+	EXPECT_EQ(static_cast<const SIntConfigVariable *>(pUiScaleMigration)->m_Default, 0);
+	const SConfigVariable *pScoreboardFriendMark = FindConfigVariable(vpVariables, "amf_scoreboard_friendmark");
+	ASSERT_NE(pScoreboardFriendMark, nullptr);
+	ASSERT_EQ(pScoreboardFriendMark->m_Type, SConfigVariable::VAR_INT);
+	const auto *pScoreboardFriendMarkInt = static_cast<const SIntConfigVariable *>(pScoreboardFriendMark);
+	EXPECT_EQ(pScoreboardFriendMarkInt->m_Default, 1);
+	EXPECT_EQ(pScoreboardFriendMarkInt->m_Min, 0);
+	EXPECT_EQ(pScoreboardFriendMarkInt->m_Max, 1);
 	const SConfigVariable *pExpandedNavigation = FindConfigVariable(vpVariables, "amf_settings_nav_expanded");
 	ASSERT_NE(pExpandedNavigation, nullptr);
 	ASSERT_EQ(pExpandedNavigation->m_Type, SConfigVariable::VAR_INT);
@@ -283,6 +304,149 @@ TEST(ConfigCompatibility, AmfAndTClientDeclarationsKeepExactMetadataAndDomains)
 
 	EXPECT_EQ(std::count_if(vpVariables.begin(), vpVariables.end(), [](const SConfigVariable *pVariable) { return pVariable->m_ConfigDomain == ConfigDomain::TCLIENT; }), std::size(s_aExpectedTClient));
 	EXPECT_EQ(std::count_if(vpVariables.begin(), vpVariables.end(), [](const SConfigVariable *pVariable) { return pVariable->m_ConfigDomain == ConfigDomain::AMFCLIENT; }), std::size(s_aExpectedAmf));
+}
+
+TEST(ConfigCompatibility, UiScaleMatchesDonorRangeAndPersistsAcrossRestart)
+{
+	CConfigTestRig Rig;
+	ASSERT_TRUE(Rig.Ready());
+	Rig.CleanupTestFilesOnSuccess();
+	EXPECT_EQ(g_Config.m_UiScale, 100);
+	Rig.Console()->ExecuteLine("ui_scale 111", IConsole::CLIENT_ID_UNSPECIFIED);
+	EXPECT_EQ(g_Config.m_UiScale, 110);
+	Rig.Console()->ExecuteLine("ui_scale 40", IConsole::CLIENT_ID_UNSPECIFIED);
+	EXPECT_EQ(g_Config.m_UiScale, 50);
+	Rig.Console()->ExecuteLine("ui_scale 67", IConsole::CLIENT_ID_UNSPECIFIED);
+	ASSERT_TRUE(Rig.ConfigManager()->Save());
+	EXPECT_NE(ReadStorageFile(Rig.Storage(), "settings_ddnet.cfg").find("ui_scale 67"), std::string::npos);
+	Rig.Restart();
+	ASSERT_TRUE(Rig.LoadAllConfigDomains());
+	EXPECT_EQ(g_Config.m_UiScale, 67);
+}
+
+TEST(ConfigCompatibility, UiScaleImportsBestClientPreferenceOnceAndKeepsAmfChoice)
+{
+	CConfigTestRig Rig;
+	ASSERT_TRUE(Rig.Ready());
+	Rig.CleanupTestFilesOnSuccess();
+	ASSERT_TRUE(WriteStorageFile(Rig.Storage(), "settings_BestClient.cfg", "ui_scale 77\n"));
+	CAmfConfigCompatibility Compatibility;
+	Compatibility.RegisterCommands(Rig.Console());
+	Compatibility.BeginLoad(Rig.Storage());
+	ASSERT_TRUE(Rig.LoadAllConfigDomains());
+	Compatibility.FinishLoad(Rig.ConfigManager());
+	EXPECT_EQ(g_Config.m_UiScale, 77);
+	EXPECT_EQ(g_Config.m_AmfUiScaleMigrationDone, 1);
+	EXPECT_NE(ReadStorageFile(Rig.Storage(), "settings_ddnet.cfg").find("ui_scale 77"), std::string::npos);
+	EXPECT_NE(ReadStorageFile(Rig.Storage(), "settings_amfclient.cfg").find("amf_ui_scale_migration_done 1"), std::string::npos);
+	EXPECT_EQ(ReadStorageFile(Rig.Storage(), "settings_BestClient.cfg"), "ui_scale 77\n");
+
+	Rig.Console()->ExecuteLine("ui_scale 100", IConsole::CLIENT_ID_UNSPECIFIED);
+	ASSERT_TRUE(Rig.ConfigManager()->Save());
+	Rig.Restart();
+	CAmfConfigCompatibility NextCompatibility;
+	NextCompatibility.RegisterCommands(Rig.Console());
+	NextCompatibility.BeginLoad(Rig.Storage());
+	ASSERT_TRUE(Rig.LoadAllConfigDomains());
+	NextCompatibility.FinishLoad(Rig.ConfigManager());
+	EXPECT_EQ(g_Config.m_UiScale, 100);
+	EXPECT_EQ(g_Config.m_AmfUiScaleMigrationDone, 1);
+}
+
+TEST(ConfigCompatibility, UiScaleDoesNotOverrideExistingAmfValueAndRejectsMalformedLegacyValue)
+{
+	CConfigTestRig Rig;
+	ASSERT_TRUE(Rig.Ready());
+	Rig.CleanupTestFilesOnSuccess();
+	ASSERT_TRUE(WriteStorageFile(Rig.Storage(), "settings_ddnet.cfg", "ui_scale 63\n"));
+	ASSERT_TRUE(WriteStorageFile(Rig.Storage(), "settings_BestClient.cfg", "ui_scale 81\n"));
+	CAmfConfigCompatibility Compatibility;
+	Compatibility.RegisterCommands(Rig.Console());
+	Compatibility.BeginLoad(Rig.Storage());
+	ASSERT_TRUE(Rig.LoadAllConfigDomains());
+	Compatibility.FinishLoad(Rig.ConfigManager());
+	EXPECT_EQ(g_Config.m_UiScale, 63);
+	EXPECT_EQ(g_Config.m_AmfUiScaleMigrationDone, 1);
+
+	Rig.Restart();
+	g_Config.m_UiScale = 100;
+	g_Config.m_AmfUiScaleMigrationDone = 0;
+	ASSERT_TRUE(WriteStorageFile(Rig.Storage(), "settings_ddnet.cfg", ""));
+	ASSERT_TRUE(WriteStorageFile(Rig.Storage(), "settings_amfclient.cfg", ""));
+	ASSERT_TRUE(WriteStorageFile(Rig.Storage(), "settings_BestClient.cfg", "ui_scale 90 trailing\n"));
+	CAmfConfigCompatibility InvalidCompatibility;
+	InvalidCompatibility.RegisterCommands(Rig.Console());
+	InvalidCompatibility.BeginLoad(Rig.Storage());
+	ASSERT_TRUE(Rig.LoadAllConfigDomains());
+	InvalidCompatibility.FinishLoad(Rig.ConfigManager());
+	EXPECT_EQ(g_Config.m_UiScale, 100);
+	EXPECT_EQ(g_Config.m_AmfUiScaleMigrationDone, 1);
+}
+
+TEST(ConfigCompatibility, InputDebounceDefaultsOffAndPersistsIndependentlyPerMode)
+{
+	CConfigTestRig Rig;
+	ASSERT_TRUE(Rig.Ready());
+	Rig.CleanupTestFilesOnSuccess();
+	const std::array<const char *, 9> aaCommands = {
+		"amf_input_debounce_fast", "amf_input_debounce_best", "amf_input_debounce_saiko",
+		"amf_input_debounce_saiko_plus", "amf_input_debounce_delta", "amf_input_debounce_f",
+		"amf_input_debounce_salatik", "amf_input_debounce_meow", "amf_input_debounce_cloud"};
+	const std::array<int *, 9> apValues = {
+		&g_Config.m_AmfInputDebounceFast, &g_Config.m_AmfInputDebounceBest, &g_Config.m_AmfInputDebounceSaiko,
+		&g_Config.m_AmfInputDebounceSaikoPlus, &g_Config.m_AmfInputDebounceDelta, &g_Config.m_AmfInputDebounceF,
+		&g_Config.m_AmfInputDebounceSalatik, &g_Config.m_AmfInputDebounceMeow, &g_Config.m_AmfInputDebounceCloud};
+	for(int *pValue : apValues)
+		EXPECT_EQ(*pValue, 0);
+
+	for(size_t i = 0; i < aaCommands.size(); ++i)
+	{
+		const std::string Command = std::string(aaCommands[i]) + (i % 2 == 0 ? " 1" : " 0");
+		Rig.Console()->ExecuteLine(Command.c_str(), IConsole::CLIENT_ID_UNSPECIFIED);
+	}
+	ASSERT_TRUE(Rig.ConfigManager()->SaveDomain(ConfigDomain::AMFCLIENT));
+	for(int *pValue : apValues)
+		*pValue = 0;
+	Rig.Restart();
+	ASSERT_TRUE(Rig.LoadAllConfigDomains());
+	for(size_t i = 0; i < apValues.size(); ++i)
+		EXPECT_EQ(*apValues[i], i % 2 == 0) << aaCommands[i];
+}
+
+TEST(ConfigCompatibility, HookTipSettingDefaultsOnAndPersistsWhenDisabled)
+{
+	CConfigTestRig Rig;
+	ASSERT_TRUE(Rig.Ready());
+	EXPECT_EQ(DefaultConfig::AmfHookTip, 1);
+
+	g_Config.m_AmfHookTip = 0;
+	ASSERT_TRUE(Rig.ConfigManager()->Save());
+	const std::string Saved = ReadStorageFile(Rig.Storage(), "settings_amfclient.cfg");
+	ASSERT_NE(Saved.find("amf_hook_tip 0"), std::string::npos);
+
+	g_Config.m_AmfHookTip = 1;
+	Rig.Restart();
+	ASSERT_TRUE(Rig.LoadAllConfigDomains());
+	EXPECT_EQ(g_Config.m_AmfHookTip, 0);
+	Rig.CleanupTestFilesOnSuccess();
+}
+
+TEST(ConfigCompatibility, IndicatorCatStyleDefaultsClassicAndPersistsAcrossRestart)
+{
+	CConfigTestRig Rig;
+	ASSERT_TRUE(Rig.Ready());
+	EXPECT_EQ(DefaultConfig::AmfClientIndicatorCatStyle, 0);
+
+	g_Config.m_AmfClientIndicatorCatStyle = 1;
+	ASSERT_TRUE(Rig.ConfigManager()->Save());
+	const std::string Saved = ReadStorageFile(Rig.Storage(), "settings_amfclient.cfg");
+	ASSERT_NE(Saved.find("amf_client_indicator_cat_style 1"), std::string::npos);
+
+	g_Config.m_AmfClientIndicatorCatStyle = 0;
+	Rig.Restart();
+	ASSERT_TRUE(Rig.LoadAllConfigDomains());
+	EXPECT_EQ(g_Config.m_AmfClientIndicatorCatStyle, 1);
+	Rig.CleanupTestFilesOnSuccess();
 }
 
 TEST(ConfigCompatibility, PredictionMarginUsesVanillaConfigUnitsAndRemovesWorkaroundSettings)
@@ -319,23 +483,27 @@ TEST(ConfigCompatibility, AmfSettingsTabHidingSharesPersistentMaskAndKeepsInform
 	ASSERT_TRUE(WriteStorageFile(Rig.Storage(), "settings_tclient.cfg", "tc_tclient_settings_tabs 18\n"));
 	ASSERT_TRUE(Rig.LoadAllConfigDomains());
 	EXPECT_EQ(g_Config.m_TcTClientSettingsTabs, ExistingTClientMask);
+	EXPECT_FALSE(AmfSettingsTabPolicy::IsHidden(g_Config.m_TcTClientSettingsTabs, AmfSettingsTabPolicy::PAGE_MISCELLANEOUS));
 
 	int Mask = g_Config.m_TcTClientSettingsTabs;
 	Mask = AmfSettingsTabPolicy::SetHidden(Mask, AmfSettingsTabPolicy::PAGE_GENERAL, true);
 	Mask = AmfSettingsTabPolicy::SetHidden(Mask, AmfSettingsTabPolicy::PAGE_VISUAL, true);
+	Mask = AmfSettingsTabPolicy::SetHidden(Mask, AmfSettingsTabPolicy::PAGE_MISCELLANEOUS, true);
 	EXPECT_EQ(Mask & ExistingTClientMask, ExistingTClientMask);
 	EXPECT_TRUE(AmfSettingsTabPolicy::IsHidden(Mask, AmfSettingsTabPolicy::PAGE_GENERAL));
 	EXPECT_TRUE(AmfSettingsTabPolicy::IsHidden(Mask, AmfSettingsTabPolicy::PAGE_VISUAL));
+	EXPECT_TRUE(AmfSettingsTabPolicy::IsHidden(Mask, AmfSettingsTabPolicy::PAGE_MISCELLANEOUS));
 	EXPECT_FALSE(AmfSettingsTabPolicy::IsHidden(Mask, AmfSettingsTabPolicy::PAGE_INFORMATION));
 	EXPECT_EQ(AmfSettingsTabPolicy::SetHidden(Mask, AmfSettingsTabPolicy::PAGE_INFORMATION, true), Mask);
 	EXPECT_EQ(AmfSettingsTabPolicy::ResolvePage(Mask, AmfSettingsTabPolicy::PAGE_GENERAL), AmfSettingsTabPolicy::PAGE_INFORMATION);
 	EXPECT_EQ(AmfSettingsTabPolicy::ResolvePage(Mask, AmfSettingsTabPolicy::PAGE_VISUAL), AmfSettingsTabPolicy::PAGE_INFORMATION);
+	EXPECT_EQ(AmfSettingsTabPolicy::ResolvePage(Mask, AmfSettingsTabPolicy::PAGE_MISCELLANEOUS), AmfSettingsTabPolicy::PAGE_INFORMATION);
 	EXPECT_EQ(AmfSettingsTabPolicy::ResolvePage(Mask, AmfSettingsTabPolicy::PAGE_INFORMATION), AmfSettingsTabPolicy::PAGE_INFORMATION);
 	EXPECT_EQ(AmfSettingsTabPolicy::SetHidden(Mask, AmfSettingsTabPolicy::PAGE_GENERAL, true), Mask);
 
 	g_Config.m_TcTClientSettingsTabs = Mask;
 	ASSERT_TRUE(Rig.ConfigManager()->Save());
-	EXPECT_NE(ReadStorageFile(Rig.Storage(), "settings_tclient.cfg").find("tc_tclient_settings_tabs 210"), std::string::npos);
+	EXPECT_NE(ReadStorageFile(Rig.Storage(), "settings_tclient.cfg").find("tc_tclient_settings_tabs 466"), std::string::npos);
 
 	Rig.Restart();
 	ASSERT_TRUE(Rig.LoadAllConfigDomains());
@@ -343,7 +511,34 @@ TEST(ConfigCompatibility, AmfSettingsTabHidingSharesPersistentMaskAndKeepsInform
 	EXPECT_EQ(g_Config.m_TcTClientSettingsTabs & ExistingTClientMask, ExistingTClientMask);
 	EXPECT_TRUE(AmfSettingsTabPolicy::IsHidden(g_Config.m_TcTClientSettingsTabs, AmfSettingsTabPolicy::PAGE_GENERAL));
 	EXPECT_TRUE(AmfSettingsTabPolicy::IsHidden(g_Config.m_TcTClientSettingsTabs, AmfSettingsTabPolicy::PAGE_VISUAL));
+	EXPECT_TRUE(AmfSettingsTabPolicy::IsHidden(g_Config.m_TcTClientSettingsTabs, AmfSettingsTabPolicy::PAGE_MISCELLANEOUS));
 	EXPECT_FALSE(AmfSettingsTabPolicy::IsHidden(g_Config.m_TcTClientSettingsTabs, AmfSettingsTabPolicy::PAGE_INFORMATION));
+}
+
+TEST(ConfigCompatibility, SettingsMainAndNestedTabsPersistAcrossRestart)
+{
+	CConfigTestRig Rig;
+	ASSERT_TRUE(Rig.Ready());
+	Rig.CleanupTestFilesOnSuccess();
+	std::vector<const SConfigVariable *> vpVariables;
+	Rig.ConfigManager()->PossibleConfigVariables("", -1, CollectConfigVariable, &vpVariables);
+	const SConfigVariable *pMainPage = FindConfigVariable(vpVariables, "ui_settings_page");
+	ASSERT_NE(pMainPage, nullptr);
+	const auto *pMainPageInt = static_cast<const SIntConfigVariable *>(pMainPage);
+	EXPECT_EQ(pMainPageInt->m_Max, 13);
+	EXPECT_NE(FindConfigVariable(vpVariables, "ui_settings_tclient_tab"), nullptr);
+	EXPECT_NE(FindConfigVariable(vpVariables, "ui_settings_amf_tab"), nullptr);
+
+	// Page 11 is AMF; nested values 4 and 1 represent TClient Status Bar and AMF Visual.
+	g_Config.m_UiSettingsPage = 11;
+	g_Config.m_UiSettingsTClientTab = 4;
+	g_Config.m_UiSettingsAmfTab = 1;
+	ASSERT_TRUE(Rig.ConfigManager()->Save());
+	Rig.Restart();
+	ASSERT_TRUE(Rig.LoadAllConfigDomains());
+	EXPECT_EQ(g_Config.m_UiSettingsPage, 11);
+	EXPECT_EQ(g_Config.m_UiSettingsTClientTab, 4);
+	EXPECT_EQ(g_Config.m_UiSettingsAmfTab, 1);
 }
 
 TEST(ConfigCompatibility, ProfileAssetSelectionKeepsLegacySettingsAndSupportsIndependentAssets)
@@ -454,6 +649,20 @@ TEST(ConfigCompatibility, LegacyFilesLoadSaveReloadAndRemainRoutedIdempotently)
 	char aResolvedPath[IO_MAX_PATH_LENGTH];
 	Rig.Storage()->GetCompletePath(IStorage::TYPE_SAVE, "settings_ddnet.cfg", aResolvedPath, sizeof(aResolvedPath));
 	EXPECT_NE(std::string(aResolvedPath).find(Rig.TestDirectory()), std::string::npos) << "Config compatibility tests must use only CTestInfo temporary storage";
+}
+
+TEST(ConfigCompatibility, NicknameGradientAnimationSpeedPersistsAcrossRestart)
+{
+	CConfigTestRig Rig;
+	ASSERT_TRUE(Rig.Ready());
+	Rig.CleanupTestFilesOnSuccess();
+	Rig.Console()->ExecuteLine("amf_gradient_nickname_animate_speed 62", IConsole::CLIENT_ID_UNSPECIFIED);
+	EXPECT_EQ(g_Config.m_AmfGradientNicknameAnimateSpeed, 62);
+	ASSERT_TRUE(Rig.ConfigManager()->Save());
+	EXPECT_NE(ReadStorageFile(Rig.Storage(), "settings_amfclient.cfg").find("amf_gradient_nickname_animate_speed 62"), std::string::npos);
+	Rig.Restart();
+	ASSERT_TRUE(Rig.LoadAllConfigDomains());
+	EXPECT_EQ(g_Config.m_AmfGradientNicknameAnimateSpeed, 62);
 }
 
 TEST(ConfigCompatibility, IntegerBoundsAndInvalidInputKeepNativeConsoleSemantics)
@@ -855,6 +1064,11 @@ TEST(ConfigCompatibility, TuneZoneColorPresetsMapToRuntimeColors)
 	static_assert(TuneZoneColor::PRESET_YELLOW == 4);
 	static_assert(TuneZoneColor::PRESET_WHITE == 5);
 	static_assert(TuneZoneColor::PRESET_BLACK == 6);
+	static_assert(TuneZoneColor::VISIBLE_PRESET_COUNT == 6);
+	EXPECT_EQ(TuneZoneColor::PresetFromVisibleIndex(0), TuneZoneColor::PRESET_RED);
+	EXPECT_EQ(TuneZoneColor::PresetFromVisibleIndex(5), TuneZoneColor::PRESET_BLACK);
+	EXPECT_EQ(TuneZoneColor::VisibleIndexFromPreset(TuneZoneColor::PRESET_RED), 0);
+	EXPECT_EQ(TuneZoneColor::VisibleIndexFromPreset(TuneZoneColor::PRESET_BLACK), 5);
 
 	struct SRestoreTuneZoneColors
 	{
@@ -877,7 +1091,7 @@ TEST(ConfigCompatibility, TuneZoneColorPresetsMapToRuntimeColors)
 		TuneZoneColor::WHITE,
 		TuneZoneColor::BLACK};
 	const std::array<const char *, TuneZoneColor::PRESET_COUNT> aExpectedNames = {
-		"standard", "red", "green", "purple", "yellow", "white", "black"};
+		"legacy", "red", "green", "purple", "yellow", "white", "black"};
 
 	for(int Preset = TuneZoneColor::PRESET_BLUE; Preset < TuneZoneColor::PRESET_COUNT; ++Preset)
 	{
@@ -893,7 +1107,7 @@ TEST(ConfigCompatibility, TuneZoneColorPresetsMapToRuntimeColors)
 		}
 	}
 
-	EXPECT_EQ(TuneZoneColor::BLUE, ColorRGBA(0.25f, 0.50f, 0.95f, 1.0f)); // Standard retains the previous Blue value.
+	EXPECT_EQ(TuneZoneColor::BLUE, ColorRGBA(0.25f, 0.50f, 0.95f, 1.0f)); // Legacy index 0 retains its old tint for config compatibility.
 	EXPECT_EQ(TuneZoneColor::YELLOW, ColorRGBA(0.875f, 0.875f, 0.125f, 1.0f)); // Red's canonical HSL base rotated 60 degrees.
 	EXPECT_EQ(TuneZoneColor::WHITE, ColorRGBA(1.0f, 1.0f, 1.0f, 1.0f));
 	EXPECT_EQ(TuneZoneColor::BLACK, ColorRGBA(0.0f, 0.0f, 0.0f, 1.0f));
@@ -902,6 +1116,33 @@ TEST(ConfigCompatibility, TuneZoneColorPresetsMapToRuntimeColors)
 	g_Config.m_AmfTuneZoneColors = 0;
 	for(const int TuneColorIndex : {0, 1, 127, 255})
 		EXPECT_EQ(TuneZoneColor::ColorForIndex(TuneColorIndex), TuneZoneColor::WHITE);
+}
+
+TEST(ConfigCompatibility, LegacyStandardTuneZoneChoiceDisablesCustomColorsWithoutShiftingPresets)
+{
+	struct SRestoreTuneZoneColors
+	{
+		int m_Enabled;
+		int m_Preset;
+		~SRestoreTuneZoneColors()
+		{
+			g_Config.m_AmfTuneZoneColors = m_Enabled;
+			g_Config.m_AmfTuneZoneColorPreset = m_Preset;
+		}
+	} Restore{g_Config.m_AmfTuneZoneColors, g_Config.m_AmfTuneZoneColorPreset};
+
+	g_Config.m_AmfTuneZoneColors = 1;
+	g_Config.m_AmfTuneZoneColorPreset = TuneZoneColor::PRESET_BLUE;
+	ClientConfigMigrations::MigrateLegacyTuneZoneStandard(g_Config);
+	EXPECT_EQ(g_Config.m_AmfTuneZoneColors, 0);
+	EXPECT_EQ(g_Config.m_AmfTuneZoneColorPreset, TuneZoneColor::PRESET_BLUE);
+	EXPECT_EQ(TuneZoneColor::ColorForIndex(1), TuneZoneColor::WHITE);
+
+	g_Config.m_AmfTuneZoneColors = 1;
+	g_Config.m_AmfTuneZoneColorPreset = TuneZoneColor::PRESET_BLACK;
+	ClientConfigMigrations::MigrateLegacyTuneZoneStandard(g_Config);
+	EXPECT_EQ(g_Config.m_AmfTuneZoneColors, 1);
+	EXPECT_EQ(g_Config.m_AmfTuneZoneColorPreset, TuneZoneColor::PRESET_BLACK);
 }
 
 TEST(ConfigCompatibility, TuneZoneColorTexturePresetsUseOneColorPipeline)

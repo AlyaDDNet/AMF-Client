@@ -333,3 +333,154 @@ TEST_F(MovingTilesCharacterTest, FractionalUnfreezeUsesNativeCharacterPath)
 	EXPECT_EQ(pCharacter->m_TileIndex, TILE_UNFREEZE);
 	EXPECT_EQ(pCharacter->m_FreezeTime, 0) << "fractional QUnFr must call native Unfreeze through HandleTiles";
 }
+
+TEST_F(MovingTilesCharacterTest, PredictionWorldCopyReusesEntitiesAndRestoresParentLinks)
+{
+	CGameWorld SourceWorld;
+	CGameWorld CopyWorld;
+	InitWorld(SourceWorld);
+	InitWorld(CopyWorld);
+
+	CNetObj_Character NetCharacter{};
+	NetCharacter.m_X = 128;
+	NetCharacter.m_Y = 128;
+	NetCharacter.m_HookedPlayer = -1;
+	NetCharacter.m_HookState = HOOK_RETRACTED;
+	NetCharacter.m_Weapon = WEAPON_HAMMER;
+	CCharacter *pSourceCharacter = new CCharacter(&SourceWorld, 0, &NetCharacter);
+	SourceWorld.InsertEntity(pSourceCharacter);
+
+	CopyWorld.CopyWorld(&SourceWorld);
+	CCharacter *pFirstCopy = CopyWorld.GetCharacterById(0);
+	ASSERT_NE(pFirstCopy, nullptr);
+	EXPECT_EQ(pFirstCopy->GameWorld(), &CopyWorld);
+	EXPECT_EQ(pSourceCharacter->m_pChild, pFirstCopy);
+	EXPECT_EQ(pFirstCopy->m_pParent, pSourceCharacter);
+
+	pSourceCharacter->m_Pos = vec2(256.0f, 160.0f);
+	CopyWorld.CopyWorld(&SourceWorld);
+	CCharacter *pSecondCopy = CopyWorld.GetCharacterById(0);
+	ASSERT_NE(pSecondCopy, nullptr);
+	EXPECT_EQ(pSecondCopy, pFirstCopy);
+	EXPECT_EQ(pSecondCopy->GameWorld(), &CopyWorld);
+	EXPECT_EQ(pSecondCopy->m_pParent, pSourceCharacter);
+	EXPECT_EQ(pSourceCharacter->m_pChild, pSecondCopy);
+	EXPECT_EQ(pSecondCopy->m_Pos, pSourceCharacter->m_Pos);
+}
+
+TEST_F(MovingTilesCharacterTest, CleanPredictionWorldCopyReusesEntitiesWithoutParentLinks)
+{
+	CGameWorld SourceWorld;
+	CGameWorld CopyWorld;
+	InitWorld(SourceWorld);
+	InitWorld(CopyWorld);
+
+	CNetObj_Character NetCharacter{};
+	NetCharacter.m_X = 128;
+	NetCharacter.m_Y = 128;
+	NetCharacter.m_HookedPlayer = -1;
+	NetCharacter.m_HookState = HOOK_RETRACTED;
+	NetCharacter.m_Weapon = WEAPON_HAMMER;
+	CCharacter *pSourceCharacter = new CCharacter(&SourceWorld, 0, &NetCharacter);
+	SourceWorld.InsertEntity(pSourceCharacter);
+
+	CopyWorld.CopyWorldClean(&SourceWorld);
+	CCharacter *pFirstCopy = CopyWorld.GetCharacterById(0);
+	ASSERT_NE(pFirstCopy, nullptr);
+	EXPECT_EQ(pFirstCopy->GameWorld(), &CopyWorld);
+	EXPECT_EQ(pFirstCopy->m_pParent, nullptr);
+	EXPECT_EQ(pSourceCharacter->m_pChild, nullptr);
+
+	pSourceCharacter->m_Pos = vec2(256.0f, 160.0f);
+	CopyWorld.CopyWorldClean(&SourceWorld);
+	CCharacter *pSecondCopy = CopyWorld.GetCharacterById(0);
+	ASSERT_NE(pSecondCopy, nullptr);
+	EXPECT_EQ(pSecondCopy, pFirstCopy);
+	EXPECT_EQ(pSecondCopy->m_pParent, nullptr);
+	EXPECT_EQ(pSecondCopy->m_Pos, pSourceCharacter->m_Pos);
+}
+
+TEST_F(MovingTilesCharacterTest, SpectatorCameraDirectInputPreservesAimButUpdatesControls)
+{
+	vec2 Position;
+	vec2 OtherPosition;
+	ASSERT_TRUE(FindAirCellPair(Position, OtherPosition));
+	CGameWorld World;
+	InitWorld(World);
+	EXPECT_LT(m_Collision.GetMapIndex(OtherPosition), 0);
+	CNetObj_Character NetCharacter{};
+	NetCharacter.m_X = round_to_int(Position.x);
+	NetCharacter.m_Y = round_to_int(Position.y);
+	NetCharacter.m_HookedPlayer = -1;
+	NetCharacter.m_HookState = HOOK_RETRACTED;
+	NetCharacter.m_Weapon = WEAPON_HAMMER;
+	NetCharacter.m_Emote = EMOTE_NORMAL;
+	World.InsertEntity(new CCharacter(&World, 0, &NetCharacter));
+	CCharacter *pCharacter = World.GetCharacterById(0);
+	ASSERT_NE(pCharacter, nullptr);
+
+	CNetObj_PlayerInput Previous{};
+	Previous.m_TargetX = 321;
+	Previous.m_TargetY = -123;
+	Previous.m_Direction = -1;
+	pCharacter->RebaseInput(&Previous);
+
+	CNetObj_PlayerInput SpectatorInput = Previous;
+	SpectatorInput.m_PlayerFlags = PLAYERFLAG_SPEC_CAM;
+	SpectatorInput.m_TargetX = 5000;
+	SpectatorInput.m_TargetY = 4000;
+	SpectatorInput.m_Direction = 1;
+	pCharacter->OnDirectInput(&SpectatorInput);
+	EXPECT_EQ(pCharacter->LatestInput()->m_TargetX, Previous.m_TargetX);
+	EXPECT_EQ(pCharacter->LatestInput()->m_TargetY, Previous.m_TargetY);
+	EXPECT_EQ(pCharacter->LatestInput()->m_Direction, SpectatorInput.m_Direction);
+
+	SpectatorInput.m_PlayerFlags = 0;
+	SpectatorInput.m_TargetX = -777;
+	SpectatorInput.m_TargetY = 888;
+	pCharacter->OnDirectInput(&SpectatorInput);
+	EXPECT_EQ(pCharacter->LatestInput()->m_TargetX, SpectatorInput.m_TargetX);
+	EXPECT_EQ(pCharacter->LatestInput()->m_TargetY, SpectatorInput.m_TargetY);
+}
+
+TEST_F(MovingTilesCharacterTest, SpectatorCameraPredictedInputPreservesAimAtCoreConsumer)
+{
+	vec2 Position;
+	vec2 OtherPosition;
+	ASSERT_TRUE(FindAirCellPair(Position, OtherPosition));
+	CGameWorld World;
+	InitWorld(World);
+	EXPECT_LT(m_Collision.GetMapIndex(OtherPosition), 0);
+	CNetObj_Character NetCharacter{};
+	NetCharacter.m_X = round_to_int(Position.x);
+	NetCharacter.m_Y = round_to_int(Position.y);
+	NetCharacter.m_HookedPlayer = -1;
+	NetCharacter.m_HookState = HOOK_RETRACTED;
+	NetCharacter.m_Weapon = WEAPON_HAMMER;
+	NetCharacter.m_Emote = EMOTE_NORMAL;
+	World.InsertEntity(new CCharacter(&World, 0, &NetCharacter));
+	CCharacter *pCharacter = World.GetCharacterById(0);
+	ASSERT_NE(pCharacter, nullptr);
+
+	CNetObj_PlayerInput Previous{};
+	Previous.m_TargetX = -321;
+	Previous.m_TargetY = 123;
+	pCharacter->RebaseInput(&Previous);
+
+	CNetObj_PlayerInput SpectatorInput = Previous;
+	SpectatorInput.m_PlayerFlags = PLAYERFLAG_SPEC_CAM;
+	SpectatorInput.m_TargetX = 9000;
+	SpectatorInput.m_TargetY = -7000;
+	SpectatorInput.m_Direction = 1;
+	pCharacter->OnPredictedInput(&SpectatorInput);
+	SpectatorInput.m_TargetX = -6000;
+	SpectatorInput.m_TargetY = 8000;
+	SpectatorInput.m_Direction = -1;
+	pCharacter->OnPredictedInput(&SpectatorInput);
+
+	Tick(World);
+	const CCharacterCore Core = pCharacter->GetCore();
+	EXPECT_EQ(Core.m_Input.m_TargetX, Previous.m_TargetX);
+	EXPECT_EQ(Core.m_Input.m_TargetY, Previous.m_TargetY);
+	EXPECT_EQ(Core.m_Input.m_Direction, SpectatorInput.m_Direction);
+}

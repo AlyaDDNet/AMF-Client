@@ -25,6 +25,9 @@ CParticles::CParticles()
 
 void CParticles::OnReset()
 {
+	m_FrictionFraction = 0.0f;
+	m_RenderClock.Reset();
+
 	// reset particles
 	for(int i = 0; i < MAX_PARTICLES; i++)
 	{
@@ -147,13 +150,10 @@ void CParticles::OnRender()
 
 	set_new_tick();
 	const int64_t Now = time();
+	const int64_t DeltaTicks = m_RenderClock.Advance(Now);
 	if(GameClient()->OptimizerDisableParticles())
-	{
-		m_LastRenderTime = Now;
 		return;
-	}
-	Update((float)((Now - m_LastRenderTime) / (double)time_freq()) * GameClient()->GetAnimationPlaybackSpeed());
-	m_LastRenderTime = Now;
+	Update((float)(DeltaTicks / (double)time_freq()) * GameClient()->GetAnimationPlaybackSpeed());
 }
 
 void CParticles::OnInit()

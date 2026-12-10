@@ -30,6 +30,7 @@ public:
 	static void DrawRune(IGraphics *pGraphics, vec2 Center, float Size, float Angle, int Glyph, float Width, ColorRGBA Color);
 
 private:
+	bool m_WasActive = false;
 	static constexpr int NUM_RUNES = 12;
 	static constexpr int MAX_FLYING_RUNES = 128;
 

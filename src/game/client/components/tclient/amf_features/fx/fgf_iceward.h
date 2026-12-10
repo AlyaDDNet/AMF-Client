@@ -19,8 +19,26 @@ public:
 	void OnRender() override;
 
 private:
+	bool m_WasActive = false;
 	static constexpr int MAX_STRANDS = 8;
 	static constexpr int SCAN = 5;
+	static constexpr int MAX_CACHED_TILES = 256;
+
+	struct CTile
+	{
+		int m_X = 0;
+		int m_Y = 0;
+	};
+
+	struct CScan
+	{
+		vec2 m_Pos = vec2(0.0f, 0.0f);
+		float m_Reach = 0.0f;
+		int m_Num = 0;
+		bool m_Valid = false;
+		bool m_Overflow = false;
+		CTile m_aTiles[MAX_CACHED_TILES];
+	};
 
 	struct CStrand
 	{
@@ -45,10 +63,13 @@ private:
 	CWard m_aWards[MAX_CLIENTS];
 	CStrand m_aStrands[MAX_CLIENTS][MAX_STRANDS];
 	int m_aNumStrands[MAX_CLIENTS];
+	CScan m_aScans[MAX_CLIENTS];
 	CGlowParticles m_Frost;
 	float m_LastTime = 0.0f;
 
 	bool FreezeAt(vec2 Pos) const;
+	bool UseTileCache(int ClientId, vec2 Pos, float Reach);
+	void ConsiderTile(int ClientId, int TileX, int TileY, vec2 Pos, float Reach, int MaxStrands);
 	void Gather(int ClientId, vec2 Pos, float Reach);
 	void DrawStrands(int ClientId, vec2 TeePos, float Alpha, ColorRGBA Color, float Time);
 	void DrawShield(int ClientId, vec2 TeePos, float Alpha, ColorRGBA Color, float Time);

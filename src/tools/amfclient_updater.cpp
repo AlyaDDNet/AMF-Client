@@ -19,6 +19,10 @@
 
 #include <zlib.h>
 
+#include "updater_client_launch.h"
+
+#include <engine/client/updater_archive_policy.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -193,22 +197,8 @@ struct SEntry
 
 bool IsSafeEntryName(const std::string &Name)
 {
-	if(Name.empty() || Name.size() > 512 || Name.front() == '/')
-		return false;
-	if(Name.size() >= 2 && Name[1] == ':')
-		return false;
-	size_t Begin = 0;
-	while(Begin < Name.size())
-	{
-		size_t End = Name.find('/', Begin);
-		if(End == std::string::npos)
-			End = Name.size();
-		const std::string Component = Name.substr(Begin, End - Begin);
-		if(Component == ".." || Component.find(':') != std::string::npos || Component.find('\0') != std::string::npos)
-			return false;
-		Begin = End + 1;
-	}
-	return true;
+	std::string Normalized = Name;
+	return UpdaterArchivePolicy::IsSafeRelativeEntryName(Normalized);
 }
 
 std::wstring Widen(const std::string &Utf8)
@@ -414,6 +404,9 @@ bool Extract(const std::wstring &Archive, const std::wstring &Destination, const
 	std::vector<SEntry> vEntries;
 	if(!ReadFileBytes(Archive, vZip) || !ReadCentralDirectory(vZip, vEntries))
 		return false;
+	const std::wstring CanonicalDestination = FullPath(Destination.c_str());
+	if(CanonicalDestination.empty())
+		return false;
 	int Done = 0;
 	for(const SEntry &Entry : vEntries)
 	{
@@ -424,6 +417,9 @@ bool Extract(const std::wstring &Archive, const std::wstring &Destination, const
 		for(wchar_t &Character : Output)
 			if(Character == L'/')
 				Character = L'\\';
+		const std::wstring CanonicalOutput = FullPath(Output.c_str());
+		if(!IsPathWithin(CanonicalDestination, CanonicalOutput))
+			return false;
 		const bool IsDirectory = !Entry.m_Name.empty() && Entry.m_Name.back() == '/';
 		if(IsDirectory)
 		{
@@ -448,15 +444,9 @@ std::wstring RelativePath(const std::wstring &Root, const std::wstring &Path)
 	return Start <= Path.size() ? Path.substr(Start) : std::wstring();
 }
 
-bool ShouldSkipUpdateFile(const std::wstring &SourceRoot, const std::wstring &Source)
-{
-	const std::wstring Relative = RelativePath(SourceRoot, Source);
-	return _wcsicmp(Relative.c_str(), L"amfclient-updater.exe") == 0;
-}
-
 using FFileCallback = std::function<void()>;
 
-bool CopyTree(const std::wstring &Source, const std::wstring &Destination, const std::wstring &SourceRoot, bool SkipUpdater, const FFileCallback &PerFile = {})
+bool CopyTree(const std::wstring &Source, const std::wstring &Destination, const FFileCallback &PerFile = {})
 {
 	if(!EnsureDirectories(Destination + L"\\") || (!CreateDirectoryW(Destination.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS))
 		return false;
@@ -473,13 +463,13 @@ bool CopyTree(const std::wstring &Source, const std::wstring &Destination, const
 		const std::wstring DestinationPath = JoinPath(Destination, FindData.cFileName);
 		if(FindData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
 		{
-			if(!CopyTree(SourcePath, DestinationPath, SourceRoot, SkipUpdater, PerFile))
+			if(!CopyTree(SourcePath, DestinationPath, PerFile))
 			{
 				Success = false;
 				break;
 			}
 		}
-		else if(!SkipUpdater || !ShouldSkipUpdateFile(SourceRoot, SourcePath))
+		else
 		{
 			if(!EnsureDirectories(DestinationPath) || !CopyFileW(SourcePath.c_str(), DestinationPath.c_str(), FALSE))
 			{
@@ -500,11 +490,11 @@ bool CopyAny(const std::wstring &Source, const std::wstring &Destination)
 	if(Attr == INVALID_FILE_ATTRIBUTES)
 		return true;
 	if(Attr & FILE_ATTRIBUTE_DIRECTORY)
-		return CopyTree(Source, Destination, Source, false);
+		return CopyTree(Source, Destination);
 	return EnsureDirectories(Destination) && CopyFileW(Source.c_str(), Destination.c_str(), FALSE) != FALSE;
 }
 
-bool BackupOverwrittenFiles(const std::wstring &Staged, const std::wstring &Install, const std::wstring &Rollback, const std::wstring &SourceRoot)
+bool BackupOverwrittenFiles(const std::wstring &Staged, const std::wstring &Install, const std::wstring &Rollback)
 {
 	WIN32_FIND_DATAW FindData;
 	HANDLE Find = FindFirstFileW(JoinPath(Staged, L"*").c_str(), &FindData);
@@ -520,13 +510,13 @@ bool BackupOverwrittenFiles(const std::wstring &Staged, const std::wstring &Inst
 		const std::wstring RollbackPath = JoinPath(Rollback, FindData.cFileName);
 		if(FindData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
 		{
-			if(!BackupOverwrittenFiles(StagedPath, InstallPath, RollbackPath, SourceRoot))
+			if(!BackupOverwrittenFiles(StagedPath, InstallPath, RollbackPath))
 			{
 				Success = false;
 				break;
 			}
 		}
-		else if(!ShouldSkipUpdateFile(SourceRoot, StagedPath) && FileExists(InstallPath) && !CopyAny(InstallPath, RollbackPath))
+		else if(FileExists(InstallPath) && !CopyAny(InstallPath, RollbackPath))
 		{
 			Success = false;
 			break;
@@ -536,7 +526,7 @@ bool BackupOverwrittenFiles(const std::wstring &Staged, const std::wstring &Inst
 	return Success;
 }
 
-bool RemoveNewFiles(const std::wstring &Staged, const std::wstring &Install, const std::wstring &Rollback, const std::wstring &SourceRoot)
+bool RemoveNewFiles(const std::wstring &Staged, const std::wstring &Install, const std::wstring &Rollback)
 {
 	WIN32_FIND_DATAW FindData;
 	HANDLE Find = FindFirstFileW(JoinPath(Staged, L"*").c_str(), &FindData);
@@ -552,9 +542,9 @@ bool RemoveNewFiles(const std::wstring &Staged, const std::wstring &Install, con
 		const std::wstring RollbackPath = JoinPath(Rollback, FindData.cFileName);
 		if(FindData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
 		{
-			Success &= RemoveNewFiles(StagedPath, InstallPath, RollbackPath, SourceRoot);
+			Success &= RemoveNewFiles(StagedPath, InstallPath, RollbackPath);
 		}
-		else if(!ShouldSkipUpdateFile(SourceRoot, StagedPath) && !FileExists(RollbackPath) && FileExists(InstallPath))
+		else if(!FileExists(RollbackPath) && FileExists(InstallPath))
 		{
 			Success &= DeleteFileW(InstallPath.c_str()) != FALSE;
 		}
@@ -563,7 +553,7 @@ bool RemoveNewFiles(const std::wstring &Staged, const std::wstring &Install, con
 	return Success;
 }
 
-int CountFiles(const std::wstring &Path, const std::wstring &SourceRoot)
+int CountFiles(const std::wstring &Path)
 {
 	WIN32_FIND_DATAW FindData;
 	HANDLE Find = FindFirstFileW(JoinPath(Path, L"*").c_str(), &FindData);
@@ -576,8 +566,8 @@ int CountFiles(const std::wstring &Path, const std::wstring &SourceRoot)
 			continue;
 		const std::wstring Child = JoinPath(Path, FindData.cFileName);
 		if(FindData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-			Count += CountFiles(Child, SourceRoot);
-		else if(!ShouldSkipUpdateFile(SourceRoot, Child))
+			Count += CountFiles(Child);
+		else
 			++Count;
 	} while(FindNextFileW(Find, &FindData));
 	FindClose(Find);
@@ -763,14 +753,15 @@ bool ValidateStagedDistribution(const std::wstring &CopyRoot, const std::set<std
 		return false;
 	std::set<std::wstring> StagedFiles = ActualFiles;
 	StagedFiles.erase(L"amf_distribution_manifest.txt");
-	return ManifestFiles == StagedFiles && ManifestFiles.contains(L"ddnet.exe") &&
-		ManifestFiles.contains(L"amfclient-updater.exe") && ManifestFiles.contains(L"amfclient-install-helper.exe");
+	return ManifestFiles == StagedFiles && UpdaterArchivePolicy::HasRequiredUpdaterFiles(
+		ManifestFiles.contains(L"ddnet.exe"), ManifestFiles.contains(L"amfclient-updater-v2.exe"),
+		ManifestFiles.contains(L"amfclient-install-helper.exe"));
 }
 
 bool RestorePreviousInstall(const std::wstring &CopyRoot, const std::wstring &Install, const std::wstring &Rollback, const std::wstring &Preserve, const std::set<std::wstring> &OldFiles, const std::set<std::wstring> &NewFiles)
 {
-	bool Success = RemoveNewFiles(CopyRoot, Install, Rollback, CopyRoot);
-	Success = CopyTree(Rollback, Install, Rollback, false) && Success;
+	bool Success = RemoveNewFiles(CopyRoot, Install, Rollback);
+	Success = CopyTree(Rollback, Install) && Success;
 	Success = PreserveUserData(Preserve, Install, OldFiles, NewFiles) && Success;
 	return Success;
 }
@@ -779,6 +770,8 @@ bool BackupObsoleteDistributionFiles(const std::vector<std::wstring> &Obsolete, 
 {
 	for(const std::wstring &Relative : Obsolete)
 	{
+		if(UpdaterArchivePolicy::IsLegacyUpdaterAlias(Relative))
+			continue; // A locked legacy alias is left in place for the client's next-start cleanup.
 		const std::wstring Source = JoinPath(Install, Relative);
 		if(GetFileAttributesW(Source.c_str()) != INVALID_FILE_ATTRIBUTES && !CopyAny(Source, JoinPath(Rollback, Relative)))
 			return false;
@@ -791,7 +784,7 @@ bool RemoveObsoleteDistributionFiles(const std::vector<std::wstring> &Obsolete, 
 	for(const std::wstring &Relative : Obsolete)
 	{
 		const std::wstring Path = JoinPath(Install, Relative);
-		if(GetFileAttributesW(Path.c_str()) != INVALID_FILE_ATTRIBUTES && !DeleteTree(Path))
+		if(GetFileAttributesW(Path.c_str()) != INVALID_FILE_ATTRIBUTES && !DeleteTree(Path) && !UpdaterArchivePolicy::IsLegacyUpdaterAlias(Relative))
 			return false;
 	}
 	return true;
@@ -803,44 +796,44 @@ std::wstring ResolveCopyRoot(const std::wstring &Extract)
 	HANDLE Find = FindFirstFileW(JoinPath(Extract, L"*").c_str(), &FindData);
 	if(Find == INVALID_HANDLE_VALUE)
 		return {};
-	int Count = 0;
-	std::wstring First;
-	DWORD FirstAttributes = 0;
+	std::vector<UpdaterLaunchPolicy::SArchiveTopLevelEntry> vEntries;
 	do
 	{
 		if(wcscmp(FindData.cFileName, L".") == 0 || wcscmp(FindData.cFileName, L"..") == 0)
 			continue;
-		++Count;
-		if(Count == 1)
-		{
-			First = FindData.cFileName;
-			FirstAttributes = FindData.dwFileAttributes;
-		}
+		vEntries.push_back({FindData.cFileName, (FindData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0});
 	} while(FindNextFileW(Find, &FindData));
 	FindClose(Find);
-	if(Count == 1 && (FirstAttributes & FILE_ATTRIBUTE_DIRECTORY))
-		return JoinPath(Extract, First);
-	return Extract;
+	return UpdaterLaunchPolicy::ResolveArchiveCopyRoot(Extract, vEntries);
 }
 
 struct SWorkerArgs
 {
 	DWORD m_Pid = 0;
+	DWORD m_BootstrapPid = 0;
 	std::wstring m_Archive;
 	std::wstring m_InstallDirectory;
 	std::wstring m_ClientExecutable;
 	bool m_NoLaunch = false;
 };
 
-bool LaunchClient(const SWorkerArgs &Args)
+UpdaterLaunchPolicy::EClientLaunchResult LaunchClient(const SWorkerArgs &Args, DWORD &ErrorCode)
 {
-	SHELLEXECUTEINFOW ExecuteInfo{};
-	ExecuteInfo.cbSize = sizeof(ExecuteInfo);
-	ExecuteInfo.lpVerb = L"open";
-	ExecuteInfo.lpFile = Args.m_ClientExecutable.c_str();
-	ExecuteInfo.lpDirectory = Args.m_InstallDirectory.c_str();
-	ExecuteInfo.nShow = SW_SHOWNORMAL;
-	return ShellExecuteExW(&ExecuteInfo) != FALSE && reinterpret_cast<INT_PTR>(ExecuteInfo.hInstApp) > 32;
+	return UpdaterLaunchPolicy::TryLaunchClient(
+		[&]() {
+			if(FileExists(Args.m_ClientExecutable))
+				return true;
+			ErrorCode = GetLastError();
+			return false;
+		},
+		[&]() {
+			PROCESS_INFORMATION ProcessInfo{};
+			if(!UpdaterClientLaunch::Start(Args.m_ClientExecutable, Args.m_InstallDirectory, ProcessInfo, ErrorCode))
+				return false;
+			CloseHandle(ProcessInfo.hThread);
+			CloseHandle(ProcessInfo.hProcess);
+			return true;
+		});
 }
 
 std::wstring ParentPath(const std::wstring &Path)
@@ -876,7 +869,14 @@ bool GetCurrentExecutablePath(std::wstring &Path)
 	return true;
 }
 
-bool LaunchDetached(const std::wstring &Executable, const std::wstring &Parameters)
+void ScheduleCurrentExecutableDeletion()
+{
+	std::wstring CurrentExecutable;
+	if(GetCurrentExecutablePath(CurrentExecutable))
+		MoveFileExW(CurrentExecutable.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+}
+
+bool LaunchDetached(const std::wstring &Executable, const std::wstring &Parameters, int ShowState)
 {
 	// ShellExecuteExW retains these pointers for the duration of the call. Keep
 	// the working-directory string alive instead of passing c_str() from a
@@ -889,11 +889,87 @@ bool LaunchDetached(const std::wstring &Executable, const std::wstring &Paramete
 	ExecuteInfo.lpFile = Executable.c_str();
 	ExecuteInfo.lpParameters = Parameters.c_str();
 	ExecuteInfo.lpDirectory = WorkingDirectory.c_str();
-	ExecuteInfo.nShow = SW_HIDE;
+	ExecuteInfo.nShow = ShowState;
 	const bool Success = ShellExecuteExW(&ExecuteInfo) != FALSE && reinterpret_cast<INT_PTR>(ExecuteInfo.hInstApp) > 32;
+	const DWORD ErrorCode = Success ? ERROR_SUCCESS : GetLastError();
 	if(ExecuteInfo.hProcess)
 		CloseHandle(ExecuteInfo.hProcess);
+	if(!Success)
+		SetLastError(ErrorCode);
 	return Success;
+}
+
+bool IsValidUpdatePaths(const SWorkerArgs &Args)
+{
+	const size_t ClientNameSeparator = Args.m_ClientExecutable.find_last_of(L"\\/");
+	const bool ValidClientName = ClientNameSeparator != std::wstring::npos &&
+		_wcsicmp(Args.m_ClientExecutable.c_str() + ClientNameSeparator + 1, L"DDNet.exe") == 0;
+	return DirectoryExists(Args.m_InstallDirectory) && FileExists(Args.m_Archive) &&
+		IsPathWithin(Args.m_InstallDirectory, Args.m_Archive) &&
+		IsPathWithin(Args.m_InstallDirectory, Args.m_ClientExecutable) && ValidClientName;
+}
+
+bool RunUpdateBootstrap(DWORD ClientPid, const std::wstring &Archive, const std::wstring &Install, const std::wstring &ClientExecutable, bool NoLaunch)
+{
+	SWorkerArgs Args;
+	Args.m_Pid = ClientPid;
+	Args.m_Archive = Archive;
+	Args.m_InstallDirectory = Install;
+	Args.m_ClientExecutable = ClientExecutable;
+	Args.m_NoLaunch = NoLaunch;
+	if(!IsValidUpdatePaths(Args))
+		return false;
+
+	std::wstring CurrentExecutable;
+	if(!GetCurrentExecutablePath(CurrentExecutable))
+		return false;
+	wchar_t aTempDirectory[MAX_PATH];
+	const DWORD TempPathLength = GetTempPathW(static_cast<DWORD>(std::size(aTempDirectory)), aTempDirectory);
+	if(TempPathLength == 0 || TempPathLength >= std::size(aTempDirectory))
+		return false;
+	const std::wstring TempDirectory(aTempDirectory, TempPathLength);
+	std::wstring TemporaryUpdater;
+	for(unsigned Attempt = 0; Attempt < 8; ++Attempt)
+	{
+		TemporaryUpdater = JoinPath(TempDirectory, L"AMFClientUpdaterV2-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+			std::to_wstring(GetTickCount64()) + L"-" + std::to_wstring(Attempt) + L".exe");
+		if(CopyFileW(CurrentExecutable.c_str(), TemporaryUpdater.c_str(), TRUE))
+			break;
+		TemporaryUpdater.clear();
+	}
+	if(TemporaryUpdater.empty())
+		return false;
+
+	std::wstring Parameters = L"--update-worker " + std::to_wstring(GetCurrentProcessId()) + L" " +
+		std::to_wstring(ClientPid) + L" " + QuoteArgument(Archive) + L" " + QuoteArgument(Install) + L" " + QuoteArgument(ClientExecutable);
+	if(NoLaunch)
+		Parameters += L" --no-launch";
+	if(!LaunchDetached(TemporaryUpdater, Parameters, SW_SHOW))
+	{
+		DeleteFileW(TemporaryUpdater.c_str());
+		return false;
+	}
+	return true;
+}
+
+void ReportClientLaunchFailure(const std::wstring &Executable, DWORD ErrorCode, const wchar_t *pContext)
+{
+	wchar_t *pSystemMessage = nullptr;
+	FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+		nullptr, ErrorCode, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), reinterpret_cast<wchar_t *>(&pSystemMessage), 0, nullptr);
+	std::wstring Message = pContext;
+	Message += L"\n\nExecutable: ";
+	Message += Executable;
+	Message += L"\nWindows error: ";
+	Message += std::to_wstring(ErrorCode);
+	if(pSystemMessage && pSystemMessage[0])
+	{
+		Message += L"\n";
+		Message += pSystemMessage;
+	}
+	if(pSystemMessage)
+		LocalFree(pSystemMessage);
+	MessageBoxW(g_hWindow, Message.c_str(), L"AMF Client Updater", MB_OK | MB_ICONERROR);
 }
 
 bool ExplorerLocationPath(IWebBrowser2 *pBrowser, std::wstring &Path)
@@ -958,7 +1034,8 @@ bool IsPortableRename(const std::wstring &Install, const std::wstring &Target, c
 {
 	return DirectoryExists(Install) && !DirectoryExists(Target) &&
 		_wcsicmp(ParentPath(Install).c_str(), ParentPath(Target).c_str()) == 0 &&
-		FileExists(JoinPath(Install, L"DDNet.exe")) && _wcsicmp(JoinPath(Target, L"DDNet.exe").c_str(), ClientExecutable.c_str()) == 0;
+		FileExists(JoinPath(Install, L"DDNet.exe")) && FileExists(JoinPath(Install, L"amfclient-updater-v2.exe")) &&
+		_wcsicmp(JoinPath(Target, L"DDNet.exe").c_str(), ClientExecutable.c_str()) == 0;
 }
 
 int RunInstallMigrationWorker(DWORD ClientPid, DWORD BootstrapPid, const std::wstring &Install, const std::wstring &Target, const std::wstring &TargetClient, bool NoLaunch)
@@ -982,15 +1059,47 @@ int RunInstallMigrationWorker(DWORD ClientPid, DWORD BootstrapPid, const std::ws
 		Sleep(50);
 	}
 	if(!Renamed)
-		return NoLaunch || LaunchDetached(JoinPath(Install, L"DDNet.exe"), L"") ? 0 : 1;
+	{
+		if(NoLaunch)
+			return 0;
+		SWorkerArgs Args;
+		Args.m_InstallDirectory = Install;
+		Args.m_ClientExecutable = UpdaterLaunchPolicy::InstalledClientPath(Install);
+		DWORD ErrorCode = ERROR_SUCCESS;
+		const auto LaunchResult = LaunchClient(Args, ErrorCode);
+		if(LaunchResult != UpdaterLaunchPolicy::EClientLaunchResult::STARTED)
+		{
+			if(LaunchResult == UpdaterLaunchPolicy::EClientLaunchResult::EXECUTABLE_MISSING && ErrorCode == ERROR_SUCCESS)
+				ErrorCode = ERROR_FILE_NOT_FOUND;
+			ReportClientLaunchFailure(Args.m_ClientExecutable, ErrorCode, L"The portable folder could not be moved. Windows also could not restart the existing client; its files were left in place.");
+			return 1;
+		}
+		return 0;
+	}
 
-	// `steam_api.lib` was a 1.0.x package-only build artifact. Delete only this
-	// known legacy distribution file; unknown user files are kept intact.
-	DeleteFileW(JoinPath(Target, L"steam_api.lib").c_str());
-	const std::wstring NewUpdater = JoinPath(Target, L"amfclient-install-helper.exe");
-	if(FileExists(NewUpdater))
-		CopyFileW(NewUpdater.c_str(), JoinPath(Target, L"amfclient-updater.exe").c_str(), FALSE);
-	return NoLaunch || LaunchDetached(TargetClient, L"") ? 0 : 1;
+	// Older portable packages carried `steam_api.lib` as a build-only artifact.
+	// Keep or remove it according to the distribution that was just installed.
+	// A fixed-name deletion here can otherwise remove a file listed by the new
+	// package manifest during the 2.0.1 -> 2.1 folder migration.
+	std::set<std::wstring> TargetDistributionFiles;
+	const bool HasValidTargetManifest = ReadDistributionManifest(JoinPath(Target, L"amf_distribution_manifest.txt"), TargetDistributionFiles);
+	if(UpdaterArchivePolicy::ShouldDeleteLegacySteamApiLibrary(HasValidTargetManifest, TargetDistributionFiles.contains(L"steam_api.lib")))
+		DeleteFileW(JoinPath(Target, L"steam_api.lib").c_str());
+	if(NoLaunch)
+		return 0;
+	SWorkerArgs Args;
+	Args.m_InstallDirectory = Target;
+	Args.m_ClientExecutable = TargetClient;
+	DWORD ErrorCode = ERROR_SUCCESS;
+	const auto LaunchResult = LaunchClient(Args, ErrorCode);
+	if(LaunchResult != UpdaterLaunchPolicy::EClientLaunchResult::STARTED)
+	{
+		if(LaunchResult == UpdaterLaunchPolicy::EClientLaunchResult::EXECUTABLE_MISSING && ErrorCode == ERROR_SUCCESS)
+			ErrorCode = ERROR_FILE_NOT_FOUND;
+		ReportClientLaunchFailure(TargetClient, ErrorCode, L"The portable folder was moved successfully, but Windows could not start AMF Client. The installation remains in the new folder; launch DDNet.exe manually.");
+		return 1;
+	}
+	return 0;
 }
 
 int RunInstallMigrationBootstrap(DWORD ClientPid, const std::wstring &Install, const std::wstring &Target, const std::wstring &TargetClient, bool NoLaunch)
@@ -1009,7 +1118,7 @@ int RunInstallMigrationBootstrap(DWORD ClientPid, const std::wstring &Install, c
 		return 1;
 	const std::wstring Parameters = L"--migrate-install-worker " + std::to_wstring(ClientPid) + L" " + std::to_wstring(GetCurrentProcessId()) + L" " +
 		QuoteArgument(Install) + L" " + QuoteArgument(Target) + L" " + QuoteArgument(TargetClient) + (NoLaunch ? L" --no-launch" : L"");
-	if(LaunchDetached(TemporaryHelper, Parameters))
+	if(LaunchDetached(TemporaryHelper, Parameters, SW_HIDE))
 		return 0;
 	DeleteFileW(TemporaryHelper.c_str());
 	return 1;
@@ -1020,6 +1129,8 @@ DWORD WINAPI WorkerThread(LPVOID pUser)
 	std::unique_ptr<SWorkerArgs> pArgs(static_cast<SWorkerArgs *>(pUser));
 	SetStatus(L"Waiting for AMF Client to close...");
 	SetPercent(2);
+	if(pArgs->m_BootstrapPid != 0)
+		WaitForProcess(pArgs->m_BootstrapPid);
 	if(HANDLE Process = OpenProcess(SYNCHRONIZE, FALSE, pArgs->m_Pid))
 	{
 		WaitForSingleObject(Process, INFINITE);
@@ -1082,7 +1193,7 @@ DWORD WINAPI WorkerThread(LPVOID pUser)
 
 	SetStatus(L"Protecting AMF Client data...");
 	if(!PreserveUserData(pArgs->m_InstallDirectory, PreserveDirectory, OldDistributionFiles, NewDistributionFiles) ||
-		!BackupOverwrittenFiles(CopyRoot, pArgs->m_InstallDirectory, RollbackDirectory, CopyRoot) ||
+		!BackupOverwrittenFiles(CopyRoot, pArgs->m_InstallDirectory, RollbackDirectory) ||
 		!BackupObsoleteDistributionFiles(ObsoleteDistributionFiles, pArgs->m_InstallDirectory, RollbackDirectory))
 	{
 		DeleteTree(ExtractDirectory);
@@ -1094,9 +1205,9 @@ DWORD WINAPI WorkerThread(LPVOID pUser)
 	SetPercent(50);
 
 	SetStatus(L"Installing AMF Client update...");
-	const int TotalFiles = std::max(1, CountFiles(CopyRoot, CopyRoot));
+	const int TotalFiles = std::max(1, CountFiles(CopyRoot));
 	int DoneFiles = 0;
-	const bool Installed = CopyTree(CopyRoot, pArgs->m_InstallDirectory, CopyRoot, true, [&]() {
+	const bool Installed = CopyTree(CopyRoot, pArgs->m_InstallDirectory, [&]() {
 		++DoneFiles;
 		SetPercent(50 + DoneFiles * 35 / TotalFiles);
 	});
@@ -1125,12 +1236,20 @@ DWORD WINAPI WorkerThread(LPVOID pUser)
 	}
 	SetPercent(95);
 
-	if(!pArgs->m_NoLaunch && (!FileExists(pArgs->m_ClientExecutable) || !LaunchClient(*pArgs)))
+	if(!pArgs->m_NoLaunch)
 	{
-		SetStatus(L"Restoring previous AMF Client files...");
-		const bool Restored = RestorePreviousInstall(CopyRoot, pArgs->m_InstallDirectory, RollbackDirectory, PreserveDirectory, OldDistributionFiles, NewDistributionFiles);
-		Fail(Restored ? L"Updated AMF Client could not be launched. The previous version was restored." : L"Client launch failed and rollback was incomplete. Keep the update backup and repair the installation.");
-		return 1;
+		DWORD ErrorCode = ERROR_SUCCESS;
+		const auto LaunchResult = LaunchClient(*pArgs, ErrorCode);
+		if(LaunchResult != UpdaterLaunchPolicy::EClientLaunchResult::STARTED)
+		{
+			if(LaunchResult == UpdaterLaunchPolicy::EClientLaunchResult::EXECUTABLE_MISSING && ErrorCode == ERROR_SUCCESS)
+				ErrorCode = ERROR_FILE_NOT_FOUND;
+			Fail(L"Update installed, but DDNet.exe could not be started. The installed files and rollback backup were kept.");
+			ReportClientLaunchFailure(pArgs->m_ClientExecutable, ErrorCode, L"The update was installed, but Windows could not start AMF Client. The updated installation and rollback backup were kept.");
+			DeleteTree(ExtractDirectory);
+			DeleteTree(PreserveDirectory);
+			return 1;
+		}
 	}
 
 	SetStatus(pArgs->m_NoLaunch ? L"Updater test completed." : L"Starting updated AMF Client...");
@@ -1279,73 +1398,78 @@ int WINAPI WinMain(HINSTANCE Instance, HINSTANCE, LPSTR, int)
 			FullPath(ppArguments[5]),
 			FullPath(ppArguments[6]),
 			ArgumentCount == 8);
-		std::wstring CurrentExecutable;
-		if(GetCurrentExecutablePath(CurrentExecutable))
-			MoveFileExW(CurrentExecutable.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+		ScheduleCurrentExecutableDeletion();
 		LocalFree(ppArguments);
 		return Result;
 	}
-
-	InitializeCriticalSection(&g_StatusLock);
-	if(!ppArguments || ArgumentCount < 5)
+	if(ppArguments && (ArgumentCount == 7 || (ArgumentCount == 8 && _wcsicmp(ppArguments[7], L"--no-launch") == 0)) && _wcsicmp(ppArguments[1], L"--update-worker") == 0)
 	{
-		MessageBoxW(nullptr, L"Usage: amfclient-updater.exe <pid> <archive> <install_dir> <client_exe> [--no-launch]", L"AMF Client Updater", MB_ICONERROR);
-		if(ppArguments)
-			LocalFree(ppArguments);
+		auto *pArgs = new SWorkerArgs;
+		pArgs->m_BootstrapPid = static_cast<DWORD>(_wtol(ppArguments[2]));
+		pArgs->m_Pid = static_cast<DWORD>(_wtol(ppArguments[3]));
+		pArgs->m_Archive = FullPath(ppArguments[4]);
+		pArgs->m_InstallDirectory = FullPath(ppArguments[5]);
+		pArgs->m_ClientExecutable = FullPath(ppArguments[6]);
+		pArgs->m_NoLaunch = ArgumentCount == 8;
+		LocalFree(ppArguments);
+		if(!IsValidUpdatePaths(*pArgs) || pArgs->m_BootstrapPid == 0 || pArgs->m_Pid == 0)
+		{
+			MessageBoxW(nullptr, L"The updater received invalid paths.", L"AMF Client Updater", MB_ICONERROR);
+			delete pArgs;
+			ScheduleCurrentExecutableDeletion();
+			return 1;
+		}
+
+		InitializeCriticalSection(&g_StatusLock);
+		WNDCLASSEXW WindowClass{};
+		WindowClass.cbSize = sizeof(WindowClass);
+		WindowClass.lpfnWndProc = WindowProc;
+		WindowClass.hInstance = Instance;
+		WindowClass.hCursor = LoadCursor(nullptr, IDC_ARROW);
+		WindowClass.lpszClassName = L"AMFClientUpdater";
+		WindowClass.hIcon = LoadIcon(nullptr, IDI_APPLICATION);
+		RegisterClassExW(&WindowClass);
+		const int X = (GetSystemMetrics(SM_CXSCREEN) - WINDOW_WIDTH) / 2;
+		const int Y = (GetSystemMetrics(SM_CYSCREEN) - WINDOW_HEIGHT) / 2;
+		g_hWindow = CreateWindowExW(WS_EX_APPWINDOW, WindowClass.lpszClassName, L"AMF Client Updater", WS_POPUP | WS_VISIBLE, X, Y, WINDOW_WIDTH, WINDOW_HEIGHT, nullptr, nullptr, Instance, nullptr);
+		if(!g_hWindow)
+		{
+			delete pArgs;
+			DeleteCriticalSection(&g_StatusLock);
+			ScheduleCurrentExecutableDeletion();
+			return 1;
+		}
+		HANDLE Thread = CreateThread(nullptr, 0, WorkerThread, pArgs, 0, nullptr);
+		if(Thread)
+			CloseHandle(Thread);
+		else
+		{
+			delete pArgs;
+			Fail(L"Failed to start updater worker.");
+		}
+		MSG Message;
+		while(GetMessageW(&Message, nullptr, 0, 0))
+		{
+			TranslateMessage(&Message);
+			DispatchMessageW(&Message);
+		}
 		DeleteCriticalSection(&g_StatusLock);
-		return 1;
+		ScheduleCurrentExecutableDeletion();
+		return 0;
+	}
+	if(ppArguments && (ArgumentCount == 5 || (ArgumentCount == 6 && _wcsicmp(ppArguments[5], L"--no-launch") == 0)))
+	{
+		const bool Started = RunUpdateBootstrap(
+			static_cast<DWORD>(_wtol(ppArguments[1])), FullPath(ppArguments[2]), FullPath(ppArguments[3]),
+			FullPath(ppArguments[4]), ArgumentCount == 6);
+		LocalFree(ppArguments);
+		if(!Started)
+			MessageBoxW(nullptr, L"The protected updater worker could not be started. The update was not applied.", L"AMF Client Updater", MB_ICONERROR);
+		return Started ? 0 : 1;
 	}
 
-	auto *pArgs = new SWorkerArgs;
-	pArgs->m_Pid = static_cast<DWORD>(_wtol(ppArguments[1]));
-	pArgs->m_Archive = FullPath(ppArguments[2]);
-	pArgs->m_InstallDirectory = FullPath(ppArguments[3]);
-	pArgs->m_ClientExecutable = FullPath(ppArguments[4]);
-	pArgs->m_NoLaunch = ArgumentCount >= 6 && _wcsicmp(ppArguments[5], L"--no-launch") == 0;
-	LocalFree(ppArguments);
-	const size_t ClientNameSeparator = pArgs->m_ClientExecutable.find_last_of(L"\\/");
-	const bool ValidClientName = ClientNameSeparator != std::wstring::npos && _wcsicmp(pArgs->m_ClientExecutable.c_str() + ClientNameSeparator + 1, L"DDNet.exe") == 0;
-	if(!DirectoryExists(pArgs->m_InstallDirectory) || !FileExists(pArgs->m_Archive) || !IsPathWithin(pArgs->m_InstallDirectory, pArgs->m_Archive) ||
-		!IsPathWithin(pArgs->m_InstallDirectory, pArgs->m_ClientExecutable) || !ValidClientName)
-	{
-		MessageBoxW(nullptr, L"The updater received invalid paths.", L"AMF Client Updater", MB_ICONERROR);
-		delete pArgs;
-		DeleteCriticalSection(&g_StatusLock);
-		return 1;
-	}
-
-	WNDCLASSEXW WindowClass{};
-	WindowClass.cbSize = sizeof(WindowClass);
-	WindowClass.lpfnWndProc = WindowProc;
-	WindowClass.hInstance = Instance;
-	WindowClass.hCursor = LoadCursor(nullptr, IDC_ARROW);
-	WindowClass.lpszClassName = L"AMFClientUpdater";
-	WindowClass.hIcon = LoadIcon(nullptr, IDI_APPLICATION);
-	RegisterClassExW(&WindowClass);
-	const int X = (GetSystemMetrics(SM_CXSCREEN) - WINDOW_WIDTH) / 2;
-	const int Y = (GetSystemMetrics(SM_CYSCREEN) - WINDOW_HEIGHT) / 2;
-	g_hWindow = CreateWindowExW(WS_EX_APPWINDOW, WindowClass.lpszClassName, L"AMF Client Updater", WS_POPUP | WS_VISIBLE, X, Y, WINDOW_WIDTH, WINDOW_HEIGHT, nullptr, nullptr, Instance, nullptr);
-	if(!g_hWindow)
-	{
-		delete pArgs;
-		DeleteCriticalSection(&g_StatusLock);
-		return 1;
-	}
-	HANDLE Thread = CreateThread(nullptr, 0, WorkerThread, pArgs, 0, nullptr);
-	if(Thread)
-		CloseHandle(Thread);
-	else
-	{
-		delete pArgs;
-		Fail(L"Failed to start updater worker.");
-	}
-
-	MSG Message;
-	while(GetMessageW(&Message, nullptr, 0, 0))
-	{
-		TranslateMessage(&Message);
-		DispatchMessageW(&Message);
-	}
-	DeleteCriticalSection(&g_StatusLock);
-	return 0;
+	if(ppArguments)
+		LocalFree(ppArguments);
+	MessageBoxW(nullptr, L"Usage: amfclient-updater-v2.exe <pid> <archive> <install_dir> <client_exe> [--no-launch]", L"AMF Client Updater", MB_ICONERROR);
+	return 1;
 }

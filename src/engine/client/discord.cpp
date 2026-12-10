@@ -13,7 +13,7 @@
 #if defined(CONF_DISCORD)
 #include <discord_game_sdk.h>
 
-constexpr const char *AMF_DISCORD_LARGE_IMAGE_KEY = "discord_logo_nova_edition";
+constexpr const char *AMF_DISCORD_LARGE_IMAGE_KEY = "cat_logo";
 
 typedef enum EDiscordResult(DISCORD_API *FDiscordCreate)(DiscordVersion, struct DiscordCreateParams *, struct IDiscordCore **);
 
@@ -268,7 +268,7 @@ public:
 		mem_zero(&m_Activity, sizeof(DiscordActivity));
 
 		str_copy(m_Activity.assets.large_image, AMF_DISCORD_LARGE_IMAGE_KEY, sizeof(m_Activity.assets.large_image));
-		str_copy(m_Activity.assets.large_text, CLIENT_NAME " " CLIENT_RELEASE_VERSION_DISPLAY, sizeof(m_Activity.assets.large_text));
+		str_copy(m_Activity.assets.large_text, CLIENT_TITLE, sizeof(m_Activity.assets.large_text));
 		m_Activity.timestamps.start = time_timestamp();
 		str_copy(m_Activity.name, "AMF Client", sizeof(m_Activity.name));
 		str_copy(m_Activity.details, pSafeDetails, sizeof(m_Activity.details));
@@ -284,7 +284,7 @@ public:
 		mem_zero(&m_Activity, sizeof(DiscordActivity));
 
 		str_copy(m_Activity.assets.large_image, AMF_DISCORD_LARGE_IMAGE_KEY, sizeof(m_Activity.assets.large_image));
-		str_copy(m_Activity.assets.large_text, CLIENT_NAME " " CLIENT_RELEASE_VERSION_DISPLAY, sizeof(m_Activity.assets.large_text));
+		str_copy(m_Activity.assets.large_text, CLIENT_TITLE, sizeof(m_Activity.assets.large_text));
 		m_Activity.timestamps.start = time_timestamp();
 		str_copy(m_Activity.name, "AMF Client", sizeof(m_Activity.name));
 		m_Activity.instance = true;

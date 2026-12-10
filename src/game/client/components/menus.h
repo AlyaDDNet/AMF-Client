@@ -108,6 +108,10 @@ public:
 
 		IGraphics::CTextureHandle m_RenderTexture;
 		float m_PreviewAspect = 1.0f;
+		bool m_PreviewAttempted = false;
+		bool m_PreviewCacheManaged = false;
+		size_t m_PreviewCacheBytes = 0;
+		unsigned long long m_PreviewLastUsedFrame = 0;
 		int m_FavoriteButtonId = 0;
 		int m_DeleteButtonId = 0;
 		int m_CardButtonId = 0;
@@ -125,6 +129,9 @@ public:
 			IGraphics::CTextureHandle m_Texture;
 		};
 		SEntitiesImage m_aImages[MAP_IMAGE_MOD_TYPE_COUNT];
+		bool m_HasImageFolder = false;
+		bool m_EntityPreviewFallbackAttempted = false;
+		int m_EntityPreviewImageIndex = 0;
 	};
 
 	struct SCustomGame : public SCustomItem
@@ -193,6 +200,8 @@ protected:
 	static void ConfigSaveCallback(IConfigManager *pConfigManager, void *pUserData);
 
 	void ClearCustomItems(int CurTab);
+	void LoadCustomAssetPreview(SCustomItem *pItem, int Tab);
+	void TrimCustomAssetPreviewCache(size_t RequiredBytes, const SCustomItem *pKeepItem);
 	void SyncAssetOrganizer(int Tab);
 	void OnConfigSave(IConfigManager *pConfigManager);
 	void AddFavoriteAsset(const char *pTab, const char *pName);
@@ -263,12 +272,13 @@ protected:
 	{
 	public:
 		std::chrono::nanoseconds m_LastRender{0};
-		int m_Current;
-		int m_Total;
+		int m_Current = 0;
+		int m_Total = 0;
 	};
 	CLoadingState m_LoadingState;
 
 	int m_AmfSettingsPage = 0;
+	bool m_SettingsSubpagesInitialized = false;
 	int m_AmfSettingsSearchTemporaryPage = -1;
 	bool m_AmfSettingsSearchNavigationActive = false;
 	int m_TClientSettingsSearchTemporaryTab = -1;
@@ -625,6 +635,7 @@ protected:
 	int m_SelectedIndex;
 	bool m_ServerBrowserShouldRevealSelection;
 	std::vector<CUIElement *> m_avpServerBrowserUiElements[IServerBrowser::NUM_TYPES];
+	std::vector<char> m_vServerbrowserElementIds[IServerBrowser::NUM_TYPES];
 	void RenderServerbrowserServerList(CUIRect View, bool &WasListboxItemActivated);
 	void RenderServerbrowserStatusBox(CUIRect StatusBox, bool WasListboxItemActivated);
 	void RenderServerbrowserAmfPresence(CUIRect View);
@@ -889,8 +900,6 @@ public:
 
 		CGhostItem() :
 			m_Slot(-1), m_Own(false) { m_aFilename[0] = 0; }
-
-		bool operator<(const CGhostItem &Other) const { return m_Time < Other.m_Time; }
 
 		bool Active() const { return m_Slot != -1; }
 		bool HasFile() const { return m_aFilename[0]; }

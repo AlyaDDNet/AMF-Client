@@ -4,11 +4,17 @@
 #include <base/sphore.h>
 #include <base/str.h>
 #include <base/thread.h>
+#include <base/time.h>
 
 #include <engine/client/backend_sdl.h>
 #include <engine/client/graphics_threaded.h>
 #include <engine/graphics.h>
 #include <engine/shared/config.h>
+
+#include <chrono>
+#include <cstdlib>
+#include <functional>
+#include <thread>
 
 #if defined(CONF_VIDEORECORDER) && !defined(BACKEND_NO_SDL)
 #include <engine/shared/video.h>
@@ -175,7 +181,7 @@ void CGraphicsBackend_Threaded::ProcessError(const SGfxErrorContainer &Error)
 			m_FatalError.append("\n");
 		}
 		if(ErrStr.m_RequiresTranslation)
-			m_FatalError.append(m_TranslateFunc(ErrStr.m_Err.c_str(), ""));
+			m_FatalError.append(m_TranslateFunc(ErrStr.m_Err.c_str(), "Graphics error"));
 		else
 			m_FatalError.append(ErrStr.m_Err);
 	}

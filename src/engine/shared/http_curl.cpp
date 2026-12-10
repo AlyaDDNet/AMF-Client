@@ -68,13 +68,13 @@ bool CHttpRequestCurl::ConfigureHandle(CURL *pHandle)
 		return false;
 	}
 
-	if(g_Config.m_DbgHttp)
+	if(g_Config.m_DbgHttp && m_AllowCurlVerbose)
 	{
 		curl_easy_setopt(pHandle, CURLOPT_VERBOSE, 1L);
 		curl_easy_setopt(pHandle, CURLOPT_DEBUGFUNCTION, CurlDebug);
 	}
 	long Protocols = CURLPROTO_HTTPS;
-	if(g_Config.m_HttpAllowInsecure)
+	if(g_Config.m_HttpAllowInsecure || m_AllowHttp)
 	{
 		Protocols |= CURLPROTO_HTTP;
 	}
@@ -102,6 +102,8 @@ bool CHttpRequestCurl::ConfigureHandle(CURL *pHandle)
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 #endif
 	curl_easy_setopt(pHandle, CURLOPT_PROTOCOLS, Protocols);
+	// Note that ‘CURLOPT_REDIR_PROTOCOLS’ does not need to be set explicitly,
+	// as redirects are only allowed for the same protocols specified above.
 #ifdef __GNUC__
 #pragma GCC diagnostic pop
 #endif
@@ -112,6 +114,12 @@ bool CHttpRequestCurl::ConfigureHandle(CURL *pHandle)
 		curl_easy_setopt(pHandle, CURLOPT_FAILONERROR, 1L);
 	}
 	curl_easy_setopt(pHandle, CURLOPT_URL, m_aUrl);
+	if(m_aCookieFile[0] != '\0')
+	{
+		// Reuse KoG's session cookie across its homepage, token, and lookup requests.
+		curl_easy_setopt(pHandle, CURLOPT_COOKIEFILE, m_aCookieFile);
+		curl_easy_setopt(pHandle, CURLOPT_COOKIEJAR, m_aCookieFile);
+	}
 	curl_easy_setopt(pHandle, CURLOPT_NOSIGNAL, 1L);
 	curl_easy_setopt(pHandle, CURLOPT_USERAGENT, USER_AGENT_STRING);
 	curl_easy_setopt(pHandle, CURLOPT_ACCEPT_ENCODING, ""); // Use any compression algorithm supported by libcurl.
@@ -176,12 +184,29 @@ bool CHttpRequestCurl::ConfigureHandle(CURL *pHandle)
 	return true;
 }
 
+static void CopyHttpResponseHeaderValue(char *pDestination, size_t DestinationSize, const char *pHeader, size_t HeaderSize, const char *pName)
+{
+	if(DestinationSize == 0)
+		return;
+	pDestination[0] = '\0';
+	const size_t NameLength = str_length(pName);
+	if(HeaderSize <= NameLength || !str_startswith_nocase(pHeader, pName) || pHeader[NameLength] != ':')
+		return;
+	size_t Start = NameLength + 1;
+	while(Start < HeaderSize && (pHeader[Start] == ' ' || pHeader[Start] == '\t'))
+		++Start;
+	size_t End = HeaderSize;
+	while(End > Start && (pHeader[End - 1] == '\r' || pHeader[End - 1] == '\n' || pHeader[End - 1] == ' ' || pHeader[End - 1] == '\t'))
+		--End;
+	str_truncate(pDestination, DestinationSize, pHeader + Start, End - Start);
+}
+
 size_t CHttpRequestCurl::OnHeader(char *pHeader, size_t HeaderSize)
 {
 	// `pHeader` is NOT null-terminated.
 	// `pHeader` has a trailing newline.
 
-	if(HeaderSize <= 1)
+	if(HeaderSize <= 1 || (HeaderSize == 2 && pHeader[0] == '\r' && pHeader[1] == '\n'))
 	{
 		m_ResponseHeadersEnded = true;
 		return HeaderSize;
@@ -192,7 +217,11 @@ size_t CHttpRequestCurl::OnHeader(char *pHeader, size_t HeaderSize)
 		m_ResponseHeadersEnded = false;
 		m_ResultDate = {};
 		m_ResultLastModified = {};
+		m_aResponseContentType[0] = '\0';
+		m_aResponseCfMitigated[0] = '\0';
 	}
+	CopyHttpResponseHeaderValue(m_aResponseContentType, sizeof(m_aResponseContentType), pHeader, HeaderSize, "Content-Type");
+	CopyHttpResponseHeaderValue(m_aResponseCfMitigated, sizeof(m_aResponseCfMitigated), pHeader, HeaderSize, "Cf-Mitigated");
 
 	static const char DATE[] = "Date: ";
 	static const char LAST_MODIFIED[] = "Last-Modified: ";
@@ -431,14 +460,15 @@ void CHttpCurl::RunLoop()
 		{
 			if(pMsg->msg == CURLMSG_DONE)
 			{
-				auto RequestIt = m_RunningRequests.find(pMsg->easy_handle);
+				CURL *pEasyHandle = pMsg->easy_handle;
+				auto RequestIt = m_RunningRequests.find(pEasyHandle);
 				dbg_assert(RequestIt != m_RunningRequests.end(), "Running handle not added to map");
 				auto pRequest = std::move(RequestIt->second);
 				m_RunningRequests.erase(RequestIt);
 
-				pRequest->OnCompletionInternal(pMsg->easy_handle, pMsg->data.result);
-				curl_multi_remove_handle(m_pMultiH, pMsg->easy_handle);
-				curl_easy_cleanup(pMsg->easy_handle);
+				pRequest->OnCompletionInternal(pEasyHandle, pMsg->data.result);
+				curl_multi_remove_handle(m_pMultiH, pEasyHandle);
+				curl_easy_cleanup(pEasyHandle);
 			}
 		}
 
@@ -479,7 +509,7 @@ void CHttpCurl::RunLoop()
 			{
 				curl_easy_cleanup(pEH);
 				str_copy(pRequest->m_aErr, "Failed to initialize request");
-				pRequest->OnCompletionInternal(nullptr, CURLE_ABORTED_BY_CALLBACK);
+				pRequest->OnCompletionInternal(nullptr, CURLE_FAILED_INIT);
 				NewRequests.pop_front();
 				continue;
 			}

@@ -46,6 +46,55 @@
 // main render thread. See AllocateVulkanMemory().
 static thread_local bool s_ThreadIsRenderWorker = false;
 
+static void LogVulkanFailure(const char *pOperation, int Result, uint32_t CanvasWidth, uint32_t CanvasHeight, bool Paused, uint32_t SwapWidth, uint32_t SwapHeight)
+{
+	log_error("gfx/vulkan", "%s failed (VkResult=%d, fullscreen=%d, borderless=%d, canvas=%ux%u, paused=%d, swap=%ux%u)", pOperation, Result, g_Config.m_GfxFullscreen, g_Config.m_GfxBorderless, CanvasWidth, CanvasHeight, Paused ? 1 : 0, SwapWidth, SwapHeight);
+}
+
+static const char *VulkanPresentModeName(VkPresentModeKHR Mode)
+{
+	switch(Mode)
+	{
+	case VK_PRESENT_MODE_IMMEDIATE_KHR: return "immediate";
+	case VK_PRESENT_MODE_MAILBOX_KHR: return "mailbox";
+	case VK_PRESENT_MODE_FIFO_KHR: return "fifo";
+	case VK_PRESENT_MODE_FIFO_RELAXED_KHR: return "fifo-relaxed";
+	default: return "other";
+	}
+}
+
+static const char *VulkanCompositeAlphaName(VkCompositeAlphaFlagBitsKHR Alpha)
+{
+	switch(Alpha)
+	{
+	case VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR: return "opaque";
+	case VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR: return "pre-multiplied";
+	case VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR: return "post-multiplied";
+	case VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR: return "inherit";
+	default: return "other";
+	}
+}
+
+static void LogVulkanSwapChain(VkPresentModeKHR PresentMode, VkCompositeAlphaFlagBitsKHR Alpha, uint32_t SwapWidth, uint32_t SwapHeight, SDL_Window *pWindow)
+{
+	int WindowWidth = 0;
+	int WindowHeight = 0;
+	int DesktopWidth = 0;
+	int DesktopHeight = 0;
+	if(pWindow != nullptr)
+	{
+		SDL_GetWindowSize(pWindow, &WindowWidth, &WindowHeight);
+		const int DisplayIndex = SDL_GetWindowDisplayIndex(pWindow);
+		SDL_DisplayMode DesktopMode;
+		if(DisplayIndex >= 0 && SDL_GetDesktopDisplayMode(DisplayIndex, &DesktopMode) == 0)
+		{
+			DesktopWidth = DesktopMode.w;
+			DesktopHeight = DesktopMode.h;
+		}
+	}
+	log_info("gfx/vulkan", "Swap chain: backend=%s present=%s alpha=%s window=%dx%d desktop=%dx%d swap=%ux%u fullscreen=%d borderless=%d vsync=%d", g_Config.m_GfxBackend, VulkanPresentModeName(PresentMode), VulkanCompositeAlphaName(Alpha), WindowWidth, WindowHeight, DesktopWidth, DesktopHeight, SwapWidth, SwapHeight, g_Config.m_GfxFullscreen, g_Config.m_GfxBorderless, g_Config.m_GfxVsync);
+}
+
 #ifndef VK_API_VERSION_MAJOR
 #define VK_API_VERSION_MAJOR VK_VERSION_MAJOR
 #define VK_API_VERSION_MINOR VK_VERSION_MINOR
@@ -2400,6 +2449,7 @@ protected:
 		if(QueueSubmitRes != VK_SUCCESS)
 		{
 			const char *pCritErrorMsg = CheckVulkanCriticalError(QueueSubmitRes);
+			LogVulkanFailure("Submitting to graphics queue", static_cast<int>(QueueSubmitRes), m_CanvasWidth, m_CanvasHeight, m_RenderingPaused, m_VKSwapImgAndViewportExtent.m_SwapImageViewport.width, m_VKSwapImgAndViewportExtent.m_SwapImageViewport.height);
 			if(pCritErrorMsg != nullptr)
 			{
 				SetError(EGfxErrorType::GFX_ERROR_TYPE_RENDER_SUBMIT_FAILED, "Submitting to graphics queue failed.", pCritErrorMsg);
@@ -2427,6 +2477,8 @@ protected:
 		if(QueuePresentRes != VK_SUCCESS && QueuePresentRes != VK_SUBOPTIMAL_KHR)
 		{
 			const char *pCritErrorMsg = CheckVulkanCriticalError(QueuePresentRes);
+			if(QueuePresentRes != VK_ERROR_OUT_OF_DATE_KHR)
+				LogVulkanFailure("Presenting graphics queue", static_cast<int>(QueuePresentRes), m_CanvasWidth, m_CanvasHeight, m_RenderingPaused, m_VKSwapImgAndViewportExtent.m_SwapImageViewport.width, m_VKSwapImgAndViewportExtent.m_SwapImageViewport.height);
 			if(pCritErrorMsg != nullptr)
 			{
 				SetError(EGfxErrorType::GFX_ERROR_TYPE_SWAP_FAILED, "Presenting graphics queue failed.", pCritErrorMsg);
@@ -2454,6 +2506,8 @@ protected:
 		{
 			if(AcqResult == VK_ERROR_OUT_OF_DATE_KHR || m_RecreateSwapChain)
 			{
+				if(AcqResult != VK_ERROR_OUT_OF_DATE_KHR)
+					LogVulkanFailure("Acquiring next swap-chain image", static_cast<int>(AcqResult), m_CanvasWidth, m_CanvasHeight, m_RenderingPaused, m_VKSwapImgAndViewportExtent.m_SwapImageViewport.width, m_VKSwapImgAndViewportExtent.m_SwapImageViewport.height);
 				m_RecreateSwapChain = false;
 				if(IsVerbose())
 				{
@@ -2467,13 +2521,18 @@ protected:
 				const char *pCritErrorMsg = CheckVulkanCriticalError(AcqResult);
 				if(pCritErrorMsg != nullptr)
 				{
+					LogVulkanFailure("Acquiring next swap-chain image", static_cast<int>(AcqResult), m_CanvasWidth, m_CanvasHeight, m_RenderingPaused, m_VKSwapImgAndViewportExtent.m_SwapImageViewport.width, m_VKSwapImgAndViewportExtent.m_SwapImageViewport.height);
 					SetError(EGfxErrorType::GFX_ERROR_TYPE_SWAP_FAILED, "Acquiring next image failed.", pCritErrorMsg);
 					return false;
 				}
-				else if(AcqResult == VK_ERROR_SURFACE_LOST_KHR)
+				else
 				{
-					m_RenderingPaused = true;
-					return true;
+					LogVulkanFailure("Acquiring next swap-chain image", static_cast<int>(AcqResult), m_CanvasWidth, m_CanvasHeight, m_RenderingPaused, m_VKSwapImgAndViewportExtent.m_SwapImageViewport.width, m_VKSwapImgAndViewportExtent.m_SwapImageViewport.height);
+					if(AcqResult == VK_ERROR_SURFACE_LOST_KHR)
+					{
+						m_RenderingPaused = true;
+						return true;
+					}
 				}
 			}
 		}
@@ -4375,6 +4434,8 @@ public:
 		{
 			return false;
 		}
+		if(IsVerbose())
+			LogVulkanSwapChain(PresentMode, SwapInfo.compositeAlpha, SwapInfo.imageExtent.width, SwapInfo.imageExtent.height, m_pWindow);
 
 		return true;
 	}

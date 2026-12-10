@@ -35,6 +35,7 @@ class CGameClient;
 namespace AmfImpact
 {
 	class CActivePersistenceQueue;
+	class CHistoryPersistenceQueue;
 
 	// Local-only gate for Impact runtime collection. It intentionally carries no
 	// participant/network state: once an observer has seen START while collection
@@ -274,12 +275,22 @@ namespace AmfImpact
 		};
 		CImpactRun m_CurrentRun;
 		std::shared_ptr<CActivePersistenceQueue> m_pActivePersistenceQueue;
+		std::shared_ptr<CHistoryPersistenceQueue> m_pHistoryPersistenceQueue;
 		bool m_HasCurrentRun = false;
 		bool m_bImpactPersistenceShuttingDown = false;
 		std::deque<SPendingSaveRun> m_vPendingSaveRuns;
-		std::vector<SRunSnapshot> m_vHistory;
+		std::vector<SRunSnapshot> m_vPendingHistoryRuns;
+		std::vector<uint64_t> m_vPendingHistoryDeletes;
+		std::vector<uint64_t> m_vQueuedHistoryRunIds;
+		std::vector<uint64_t> m_vQueuedHistoryDeleteIds;
+		int64_t m_HistoryPersistenceRetryAt = 0;
+		std::vector<SRunHistoryIndexEntry> m_vPersistentHistoryIndex;
+		std::vector<SRunHistoryIndexEntry> m_vHistoryIndex;
+		SRunSnapshot m_HistoryDetailCache;
+		uint64_t m_HistoryDetailCacheRunId = 0;
+		bool m_HistoryDetailCacheValid = false;
+		bool m_HistoryIndexReady = false;
 		std::vector<SRunParticipantCosmetic> m_vRunParticipantCosmetics;
-		bool m_HistoryLoadSucceeded = false;
 		SLocalResetSnapshot m_LocalResetSnapshot;
 		SRunCompletionToast m_RunCompletionToast;
 		bool m_LocalProcessingToggleInitialized = false;
@@ -316,23 +327,17 @@ namespace AmfImpact
 		std::array<bool, MAX_CLIENTS> m_aStartOnTile{};
 		std::array<int, MAX_CLIENTS> m_aStartLastCharacterTick{};
 		std::array<uint32_t, MAX_CLIENTS> m_aStartDebugGeneration{};
-		std::array<int, MAX_CLIENTS> m_aLastFrameDebugState{};
 		CImpactPhase2 m_Phase2;
 		std::vector<SImpactGameplayMessage> m_vGameplayMessages;
 		std::vector<SImpactGameplayMessage> m_vRecentNetworkMessages;
 		uint64_t m_NextGameplayMessageId = 1;
-		IOHANDLE m_hImpactDebugLog = nullptr;
-		bool m_ImpactDebugLogOpenFailed = false;
 		bool m_ImpactDebugSessionStarted = false;
-		bool m_ImpactDebugEnabled = false;
 		std::array<uint32_t, MAX_CLIENTS> m_aLastDebugUiFallGeneration{};
 		std::array<int, MAX_CLIENTS> m_aLastDebugUiFalls{};
-		std::array<int, MAX_CLIENTS> m_aLastDebugFrameTeam{};
 		std::array<int, MAX_CLIENTS> m_aLastDebugFreezeState{};
 		std::array<int, MAX_CLIENTS> m_aLastDebugHookKnown{};
 		std::array<int, MAX_CLIENTS> m_aLastDebugHookState{};
 		std::array<int, MAX_CLIENTS> m_aLastDebugHookedPlayer{};
-		int m_LastDebugFrameCount = -1;
 		// This pending flag covers both the explicit debug capture command and the
 		// bounded automatic KoG metadata request. The automatic/manual distinction
 		// is kept separately so a manual capture never consumes retry budget.
@@ -343,15 +348,7 @@ namespace AmfImpact
 		int64_t m_MapInfoNextRequestTick = -1;
 		bool m_MapInfoRequestExhausted = false;
 		std::string m_MapInfoSessionKey;
-		std::string m_MapMetadataLastDiagnosticKey;
-		std::string m_KogCategoryLastDiagnosticKey;
-		std::string m_KogCategoryContextLastDiagnosticKey;
-		std::string m_KogDifficultyResultLastDiagnosticKey;
-		std::string m_KogDifficultyUiLastDiagnosticKey;
-		std::string m_KogVoteRatingLastDiagnosticKey;
 		std::vector<SKogMapMetadataCacheEntry> m_vKogMapMetadataCache;
-		uint64_t m_ShadowSimulationCount = 0;
-		uint64_t m_ShadowSimulationTotalTicks = 0;
 		std::array<std::string, MAX_CLIENTS> m_aLastAledActionLogKey;
 		std::array<std::string, MAX_CLIENTS> m_aLastAledStateLogKey;
 		std::array<std::string, MAX_CLIENTS> m_aLastAledRestoreLogKey;
@@ -360,7 +357,6 @@ namespace AmfImpact
 
 		static void ConDeleteRun(IConsole::IResult *pResult, void *pUserData);
 #if defined(CONF_DEBUG)
-		static void ConCaptureMapInfo(IConsole::IResult *pResult, void *pUserData);
 #endif
 		int64_t CurrentTick() const;
 		int CurrentLocalTeamId() const;
@@ -391,18 +387,18 @@ namespace AmfImpact
 		void FinalizeRunSnapshot(const SRunSnapshot &SnapshotData, bool RemoveActiveFile = true);
 		void QueuePendingSaveRun(const SRunSnapshot &SnapshotData);
 		void ExpirePendingSaveRuns();
-		bool HistoryContainsRun(uint64_t RunId) const;
+		bool HistoryContainsRun(uint64_t RunId);
 		bool AppendHistoryRun(const SRunSnapshot &SnapshotData);
+		bool QueueHistoryRun(const SRunSnapshot &SnapshotData, bool AlreadyPersistedToOutbox = false);
+		void QueuePendingHistoryOperations();
+		void PumpHistoryPersistence();
+		void RetryPendingHistoryOperations();
+		void RebuildVisibleHistoryIndex();
+		void RemovePendingHistoryRun(uint64_t RunId);
 		void SaveActiveCheckpoint(bool Force);
 		void RemoveActiveCheckpoint();
-		void SaveHistory();
 		void DiscardActiveAnalysis();
 		void RemoveCurrentRun();
-		void ImpactDebugLog(const char *pFmt, ...);
-		void WriteImpactDebugLine(const char *pLine);
-		void CloseImpactDebugLog();
-		void LogPhase2Debug(const SImpactPhase2Debug &Debug);
-		void LogLiveFrameTransitions(const std::vector<SImpactGameplayFrame> &vFrames);
 		void LogRawAuthoritativeDiagnostics(const std::vector<SImpactGameplayFrame> &vFrames);
 		void LogRawHookActionObservation(const SImpactGameplayFrame &Actor, const SImpactGameplayFrame &Target);
 		void RunShadowAutonomousDiagnostics(std::vector<SImpactGameplayFrame> &vFrames);
@@ -417,7 +413,7 @@ namespace AmfImpact
 		void LogAledGeometryProbe(const SAledResearchGeometryProbeRecord &Record);
 		void LogAledGeometryResult(const SAledResearchGeometryProbeRecord &Record, const SImpactPhase2Debug &Debug);
 		void LogAledGeometryV2(SAledResearchGeometryProbeRecord &Record);
-		void ResetDiagnosticLogDeduplication();
+		void ResetAledResearchState();
 		void LoadKogMapMetadataCache();
 		bool SaveKogMapMetadataCache() const;
 		const SMapDifficultyMetadata *FindKogMapMetadata(const char *pMapName) const;
@@ -428,12 +424,6 @@ namespace AmfImpact
 		void ApplyKogVoteListRating();
 		void ApplyResolvedMapMetadata(const SMapDifficultyMetadata &Metadata, const char *pSource = "MAPINFO_CHAT");
 		bool IsCurrentServerContext() const;
-		void LogMapMetadataResolution(const char *pSource, const SRunContext &Context, int Attempt, const char *pReason = nullptr);
-		void LogKogCategoryResolve(const SRunContext &Context, const char *pCandidateMap, const char *pExistingCategory, const char *pExistingSource,
-			const char *pCandidateCategory, const char *pCandidateSource, const char *pStatus, const char *pReason);
-		void LogKogVoteRatingLookup(const char *pMapName, int OptionsTotal, int ExactNameMatches, const char *pStatus, const char *pReason, const char *pRawOption, int Rating);
-		void LogDifficultyResult(const char *pEvent, const SRunSnapshot &SnapshotData, const char *pSource, const char *pStatus, const char *pReason);
-
 	public:
 		int Sizeof() const override { return sizeof(*this); }
 		void OnConsoleInit() override;
@@ -1080,9 +1070,12 @@ namespace AmfImpact
 			// beyond the start tile.
 			return CrossedStart || ((FirstReliableObservation || !PreviousCharacterKnown) && OnStartTile);
 		}
-		static bool IsParticipantSlotObserved(bool PlayerInfoKnown, bool CurrentCharacterKnown, bool PreviousCharacterKnown)
+		static bool IsParticipantSlotObserved(bool PlayerInfoKnown, bool CurrentCharacterKnown, bool PreviousCharacterKnown, bool SpecCharKnown)
 		{
-			return PlayerInfoKnown || CurrentCharacterKnown || PreviousCharacterKnown;
+			// DDNet emits SpecChar only for a real paused CCharacter. Keep that
+			// participant generation alive across a spectator snapshot even when the
+			// ordinary PlayerInfo/Character items are temporarily absent.
+			return PlayerInfoKnown || CurrentCharacterKnown || PreviousCharacterKnown || SpecCharKnown;
 		}
 		static bool IsCurrentTeamRosterEntry(bool SlotActive, bool PlayerInfoKnown, bool Spectator, int MemberTeamId,
 			int RunTeamId, uint32_t ParticipantGeneration)
@@ -1259,11 +1252,12 @@ namespace AmfImpact
 		const CImpactRun *CurrentRun() const { return m_HasCurrentRun ? &m_CurrentRun : nullptr; }
 		const CImpactRun *LocalViewRun() const;
 		bool HasLocalViewRun() const { return LocalViewRun() != nullptr; }
-		const SRunSnapshot *LocalResetSnapshot() const;
+		const SRunSnapshot *LocalResetSnapshot();
 		const SRunSnapshot *PendingSaveRun() const { return m_vPendingSaveRuns.empty() ? nullptr : &m_vPendingSaveRuns.front().m_Snapshot; }
-		const std::vector<SRunSnapshot> &History() const { return m_vHistory; }
+		const std::vector<SRunHistoryIndexEntry> &HistoryIndex() const { return m_vHistoryIndex; }
+		bool HistoryIndexReady() const { return m_HistoryIndexReady; }
+		const SRunSnapshot *HistoryRun(uint64_t RunId);
 		const SRunCompletionToast &RunCompletionToast() const { return m_RunCompletionToast; }
-		void LogDifficultyUiSource(const char *pSource, uint64_t RunId, const SRunContext &Context, const char *pReason = "UI_READ");
 		int TeamMemberCount() const;
 		int StartedParticipantCount() const;
 		int EngagedParticipantCount() const;

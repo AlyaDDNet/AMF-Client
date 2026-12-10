@@ -4,12 +4,33 @@
 #define GAME_CLIENT_COMPONENTS_PLAYERS_H
 #include <generated/protocol.h>
 
+#include <engine/textrender.h>
+
 #include <game/client/component.h>
 #include <game/client/render.h>
+
+#include <cstdint>
+#include <optional>
 
 class CPlayers : public CComponent
 {
 	friend class CGhost;
+	friend class CNamePlatePartName;
+
+	struct SSmartAfkTimer
+	{
+		bool m_Active = false;
+		bool m_Afk = false;
+		bool m_LateJoin = false;
+		int64_t m_AfkStartTime = 0;
+		int m_LastDisplayedSeconds = -1;
+		float m_LastFontSize = -1.0f;
+		float m_TextWidth = 0.0f;
+		float m_TextHeight = 0.0f;
+		char m_aName[MAX_NAME_LENGTH]{};
+		char m_aClan[MAX_CLAN_LENGTH]{};
+		std::optional<STextContainerIndex> m_TextContainerIndex;
+	};
 
 	void RenderHand6(const CTeeRenderInfo *pInfo, vec2 HandPos, float HandAngle, float Alpha);
 	void RenderHand7(const CTeeRenderInfo *pInfo, vec2 HandPos, float HandAngle, float Alpha);
@@ -45,6 +66,15 @@ class CPlayers : public CComponent
 
 	int m_WeaponEmoteQuadContainerIndex;
 	int m_aWeaponSpriteMuzzleQuadContainerIndex[NUM_WEAPONS];
+	SSmartAfkTimer m_aSmartAfkTimers[MAX_CLIENTS];
+	bool m_SmartAfkTrackingEnabled = false;
+	int64_t m_SmartAfkRenderTime = 0;
+
+	void ResetSmartAfkTimer(int ClientId);
+	void ResetSmartAfkTimers();
+	void SyncSmartAfkSetting();
+	void UpdateSmartAfkTimers();
+	float RenderSmartAfkTimer(int ClientId, vec2 NicknameCenter, float NicknameHeight, float NameFontSize, float Alpha);
 
 	void CreateNinjaTeeRenderInfo();
 	void CreateSpectatorTeeRenderInfo();
@@ -61,6 +91,11 @@ public:
 
 	int Sizeof() const override { return sizeof(*this); }
 	void OnInit() override;
+	void OnShutdown() override;
+	void OnReset() override;
+	void OnMapLoad() override;
+	void OnWindowResize() override;
+	void OnNewSnapshot() override;
 	void OnRender() override;
 
 	const std::shared_ptr<CManagedTeeRenderInfo> &NinjaTeeRenderInfo() const { return m_pNinjaTeeRenderInfo; }

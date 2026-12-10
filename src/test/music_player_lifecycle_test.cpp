@@ -1,6 +1,100 @@
 #include <game/client/components/tclient/music_player/visualizer/service.h>
-
+#include <game/client/components/tclient/music_player/media_session_lifecycle.h>
 #include <gtest/gtest.h>
+
+TEST(MusicPlayerLifecycle, CoalescedSoundCloudEventIsDeliveredWithoutAnotherEvent)
+{
+	AmfMusicPlayerMediaSession::CSoundCloudUiaResyncCoalescer Events;
+	EXPECT_TRUE(Events.OnEvent(10000, 1));
+	EXPECT_FALSE(Events.OnEvent(10100, 1));
+	EXPECT_FALSE(Events.OnEvent(10500, 1));
+	EXPECT_FALSE(Events.TakeDue(10999, 1));
+	EXPECT_TRUE(Events.TakeDue(11000, 1));
+	EXPECT_FALSE(Events.TakeDue(12000, 1));
+	EXPECT_FALSE(Events.OnEvent(11100, 1));
+	EXPECT_FALSE(Events.TakeDue(12000, 2));
+	EXPECT_TRUE(Events.OnEvent(13000, 2));
+}
+
+TEST(MusicPlayerLifecycle, OrdinarySoundCloudTimelineTicksDoNotRequestUiaSync)
+{
+	using AmfMusicPlayerMediaSession::ESoundCloudUiaSyncTrigger;
+	EXPECT_FALSE(AmfMusicPlayerMediaSession::ShouldRequestSoundCloudUiaSync(ESoundCloudUiaSyncTrigger::TIMELINE_TICK));
+	EXPECT_TRUE(AmfMusicPlayerMediaSession::ShouldRequestSoundCloudUiaSync(ESoundCloudUiaSyncTrigger::DISCRETE_CHANGE));
+	EXPECT_FALSE(AmfMusicPlayerMediaSession::ShouldResetSoundCloudFailureRetries(ESoundCloudUiaSyncTrigger::TIMELINE_TICK));
+	EXPECT_TRUE(AmfMusicPlayerMediaSession::ShouldResetSoundCloudFailureRetries(ESoundCloudUiaSyncTrigger::DISCRETE_CHANGE));
+}
+
+TEST(MusicPlayerLifecycle, MediaPropertiesAreFetchedInitiallyAndInvalidatedByTheirEvent)
+{
+	using AmfMusicPlayerMediaSession::ShouldQueryMediaProperties;
+	EXPECT_TRUE(ShouldQueryMediaProperties(false, false, true));
+	EXPECT_FALSE(ShouldQueryMediaProperties(true, false, true));
+	EXPECT_TRUE(ShouldQueryMediaProperties(true, true, true));
+	EXPECT_TRUE(ShouldQueryMediaProperties(true, false, false));
+}
+
+TEST(MusicPlayerLifecycle, AlbumMetadataChangeDoesNotDiscardVerifiedSoundCloudClock)
+{
+	using AmfMusicPlayerMediaSession::HasSameVerifiedSoundCloudTrack;
+	EXPECT_TRUE(HasSameVerifiedSoundCloudTrack(true, true, 9, 9,
+		"Soundcloud", "Soundcloud", "Track", "Track", "Artist", "Artist"));
+	EXPECT_FALSE(HasSameVerifiedSoundCloudTrack(true, true, 9, 10,
+		"Soundcloud", "Soundcloud", "Track", "Track", "Artist", "Artist"));
+	EXPECT_FALSE(HasSameVerifiedSoundCloudTrack(true, true, 9, 9,
+		"Soundcloud", "Soundcloud", "Track", "New track", "Artist", "Artist"));
+	EXPECT_FALSE(HasSameVerifiedSoundCloudTrack(true, false, 9, 9,
+		"Soundcloud", "Soundcloud", "Track", "Track", "Artist", "Artist"));
+}
+
+TEST(MusicPlayerLifecycle, RecoverableUiaFailureRefreshesCachedTrackProperties)
+{
+	using AmfMusicPlayerMediaSession::ShouldInvalidateMediaPropertiesAfterSoundCloudUiaFailure;
+	using AmfMusicPlayerMediaSession::ShouldQueryMediaProperties;
+	bool Dirty = false;
+	const bool HasEventSubscription = true;
+	const bool HasAttemptedQuery = true;
+
+	EXPECT_FALSE(ShouldQueryMediaProperties(HasAttemptedQuery, Dirty, HasEventSubscription));
+	EXPECT_TRUE(ShouldInvalidateMediaPropertiesAfterSoundCloudUiaFailure("worker-response-timeout"));
+	EXPECT_TRUE(ShouldInvalidateMediaPropertiesAfterSoundCloudUiaFailure("worker-response-pipe-closed"));
+	EXPECT_TRUE(ShouldInvalidateMediaPropertiesAfterSoundCloudUiaFailure("soundcloud-track-title-not-found"));
+	EXPECT_FALSE(ShouldInvalidateMediaPropertiesAfterSoundCloudUiaFailure("worker-stopping"));
+	EXPECT_FALSE(ShouldInvalidateMediaPropertiesAfterSoundCloudUiaFailure("request-superseded"));
+	Dirty = ShouldInvalidateMediaPropertiesAfterSoundCloudUiaFailure("worker-response-timeout");
+	EXPECT_TRUE(ShouldQueryMediaProperties(HasAttemptedQuery, Dirty, HasEventSubscription));
+	Dirty = false;
+	EXPECT_FALSE(ShouldQueryMediaProperties(HasAttemptedQuery, Dirty, HasEventSubscription));
+	Dirty = ShouldInvalidateMediaPropertiesAfterSoundCloudUiaFailure("soundcloud-track-title-not-found");
+	EXPECT_TRUE(ShouldQueryMediaProperties(HasAttemptedQuery, Dirty, HasEventSubscription));
+}
+
+TEST(MusicPlayerLifecycle, SoundCloudFailureRetriesAreTrackScopedFiniteAndSparse)
+{
+	AmfMusicPlayerMediaSession::CSoundCloudUiaFailureRetry Retry;
+	EXPECT_EQ(Retry.Schedule(10000, 7, 3, "track-a"), 1);
+	EXPECT_EQ(Retry.DueMs(), 11000);
+	EXPECT_FALSE(Retry.TakeDue(10999, 7, 3, "track-a"));
+	EXPECT_TRUE(Retry.TakeDue(11000, 7, 3, "track-a"));
+
+	EXPECT_EQ(Retry.Schedule(12000, 7, 3, "track-a"), 2);
+	EXPECT_EQ(Retry.DueMs(), 16000);
+	EXPECT_TRUE(Retry.TakeDue(16000, 7, 3, "track-a"));
+	EXPECT_EQ(Retry.Schedule(17000, 7, 3, "track-a"), 0);
+	if(AmfMusicPlayerMediaSession::ShouldResetSoundCloudFailureRetries(AmfMusicPlayerMediaSession::ESoundCloudUiaSyncTrigger::DISCRETE_CHANGE))
+		Retry.Reset();
+	EXPECT_EQ(Retry.Schedule(17500, 7, 3, "track-a"), 1);
+	EXPECT_EQ(Retry.Schedule(18000, 7, 3, "track-b"), 1);
+	EXPECT_FALSE(Retry.TakeDue(18499, 7, 3, "track-a"));
+	EXPECT_TRUE(Retry.TakeDue(19000, 7, 3, "track-b"));
+
+	Retry.Reset();
+	EXPECT_EQ(Retry.Schedule(20000, 7, 3, "track-a"), 1);
+	EXPECT_FALSE(Retry.TakeDue(21000, 8, 3, "track-a"));
+	EXPECT_EQ(Retry.DueMs(), 0);
+	Retry.Reset();
+	EXPECT_EQ(Retry.Schedule(22000, 7, 4, "track-b"), 1);
+}
 
 #include <atomic>
 #include <chrono>
@@ -145,4 +239,81 @@ TEST(MusicPlayerLifecycle, DestroyingActivePipelineJoinsCaptureWorker)
 	EXPECT_EQ(pCounts->m_Active.load(), 0);
 	EXPECT_EQ(pCounts->m_Started.load(), 1);
 	EXPECT_EQ(pCounts->m_Stopped.load(), 1);
+}
+
+TEST(MusicPlayerMediaSession, DisappearingOnlySessionRequestsAuthoritativeClear)
+{
+	AmfMusicPlayerMediaSession::CSessionLifecycle Lifecycle;
+	Lifecycle.SetEnabled(true);
+	ASSERT_TRUE(Lifecycle.TakeRefreshRequest());
+	const uint64_t Generation = Lifecycle.ReconcileSelection(101);
+	ASSERT_TRUE(Lifecycle.CanPublish(Generation, 101, Lifecycle.EventRevision()));
+
+	Lifecycle.ConfirmEmpty(true);
+	EXPECT_FALSE(Lifecycle.CanPublish(Generation, 101, Lifecycle.EventRevision()));
+	EXPECT_TRUE(Lifecycle.ConsumeAuthoritativeEmpty());
+	EXPECT_FALSE(Lifecycle.ConsumeAuthoritativeEmpty());
+}
+
+TEST(MusicPlayerMediaSession, RemovingActiveSessionSelectsReplacementAndRejectsOldResult)
+{
+	AmfMusicPlayerMediaSession::CSessionLifecycle Lifecycle;
+	Lifecycle.SetEnabled(true);
+	Lifecycle.TakeRefreshRequest();
+	const uint64_t OldGeneration = Lifecycle.ReconcileSelection(101);
+	const uint64_t Revision = Lifecycle.EventRevision();
+
+	Lifecycle.NotifyNativeChange(); // SessionsChanged, followed by a new active session.
+	EXPECT_FALSE(Lifecycle.CanPublish(OldGeneration, 101, Revision));
+	const uint64_t NewGeneration = Lifecycle.ReconcileSelection(202);
+	EXPECT_TRUE(Lifecycle.CanPublish(NewGeneration, 202, Lifecycle.EventRevision()));
+	EXPECT_FALSE(Lifecycle.CanPublish(OldGeneration, 101, Lifecycle.EventRevision()));
+	EXPECT_FALSE(Lifecycle.ConsumeAuthoritativeEmpty());
+}
+
+TEST(MusicPlayerMediaSession, PauseDoesNotClearAnExistingSession)
+{
+	AmfMusicPlayerMediaSession::CSessionLifecycle Lifecycle;
+	Lifecycle.SetEnabled(true);
+	Lifecycle.TakeRefreshRequest();
+	const uint64_t Generation = Lifecycle.ReconcileSelection(303);
+
+	// PlaybackInfoChanged can refresh the snapshot, but a pause keeps the same
+	// session identity; only an authoritative removal/reset clears it.
+	Lifecycle.NotifyNativeChange();
+	const uint64_t RefreshedGeneration = Lifecycle.ReconcileSelection(303);
+	EXPECT_EQ(Generation, RefreshedGeneration);
+	EXPECT_FALSE(Lifecycle.ConsumeAuthoritativeEmpty());
+}
+
+TEST(MusicPlayerMediaSession, EventInvalidatesLateArtworkAndQuickSwitchResults)
+{
+	AmfMusicPlayerMediaSession::CSessionLifecycle Lifecycle;
+	Lifecycle.SetEnabled(true);
+	Lifecycle.TakeRefreshRequest();
+	const uint64_t FirstGeneration = Lifecycle.ReconcileSelection(404);
+	const uint64_t FirstRevision = Lifecycle.EventRevision();
+
+	Lifecycle.NotifyNativeChange();
+	EXPECT_FALSE(Lifecycle.CanPublish(FirstGeneration, 404, FirstRevision));
+	const uint64_t SecondGeneration = Lifecycle.ReconcileSelection(505);
+	EXPECT_TRUE(Lifecycle.CanPublish(SecondGeneration, 505, Lifecycle.EventRevision()));
+	EXPECT_FALSE(Lifecycle.CanPublish(FirstGeneration, 404, Lifecycle.EventRevision()));
+}
+
+TEST(MusicPlayerMediaSession, DisableInvalidatesCallbacksAndReenableRequestsRefresh)
+{
+	AmfMusicPlayerMediaSession::CSessionLifecycle Lifecycle;
+	Lifecycle.SetEnabled(true);
+	Lifecycle.TakeRefreshRequest();
+	const uint64_t Generation = Lifecycle.ReconcileSelection(606);
+	const uint64_t Revision = Lifecycle.EventRevision();
+
+	Lifecycle.SetEnabled(false);
+	Lifecycle.NotifyNativeChange();
+	EXPECT_FALSE(Lifecycle.CanPublish(Generation, 606, Revision));
+	EXPECT_FALSE(Lifecycle.TakeRefreshRequest());
+	Lifecycle.SetEnabled(true);
+	EXPECT_TRUE(Lifecycle.TakeRefreshRequest());
+	EXPECT_TRUE(Lifecycle.ConsumeAuthoritativeEmpty());
 }

@@ -11,6 +11,7 @@
 
 #include <game/client/components/menu_background.h>
 #include <game/client/components/tclient/amf_features/settings_policy.h>
+#include <game/client/components/tclient/amf_font_policy.h>
 #include <game/client/components/tclient/amf_settings_search.h>
 #include <game/client/components/tclient/amf_features/ui_theme/style.h>
 #include <game/client/components/tclient/amf_features/ui_theme/settings_animation.h>
@@ -65,6 +66,7 @@ struct SThemeElement
 	int *m_pAccent;
 	unsigned *m_pAccentColor;
 	int *m_pOpacity;
+	int *m_pAnimateSpeed;
 	unsigned m_DefaultColor;
 };
 
@@ -117,7 +119,8 @@ bool ParseThemeElementLine(const char *pLine, SThemeElement &Element)
 			ParseColorToken(aToken, "gradient_color", Element.m_pGradientColor) ||
 			ParseIntToken(aToken, "accent", Element.m_pAccent) ||
 			ParseColorToken(aToken, "accent_color", Element.m_pAccentColor) ||
-			(Element.m_pOpacity != nullptr && ParseIntToken(aToken, "opacity", Element.m_pOpacity));
+			(Element.m_pOpacity != nullptr && ParseIntToken(aToken, "opacity", Element.m_pOpacity)) ||
+			(Element.m_pAnimateSpeed != nullptr && ParseIntToken(aToken, "animate_speed", Element.m_pAnimateSpeed));
 	}
 	return !First;
 }
@@ -142,6 +145,7 @@ bool ImportTheme(const char *pText, std::array<SThemeElement, AmfUiTheme::UI_THE
 		if(str_startswith(aLine, "animate_speed="))
 		{
 			g_Config.m_AmfCustomUiGradientAnimateSpeed = std::clamp(str_toint(aLine + 14), 0, 100);
+			AmfUiTheme::SetAllElementAnimateSpeeds(aElements, g_Config.m_AmfCustomUiGradientAnimateSpeed);
 			continue;
 		}
 		if(str_startswith(aLine, "background="))
@@ -164,12 +168,17 @@ bool ImportTheme(const char *pText, std::array<SThemeElement, AmfUiTheme::UI_THE
 	g_Config.m_AmfCustomUiBlockOpacity = std::clamp(g_Config.m_AmfCustomUiBlockOpacity, 0, 100);
 	g_Config.m_AmfCustomUiMainPanelOpacity = std::clamp(g_Config.m_AmfCustomUiMainPanelOpacity, 0, 100);
 	g_Config.m_AmfCustomUiNavTabOpacity = std::clamp(g_Config.m_AmfCustomUiNavTabOpacity, 0, 100);
+	for(SThemeElement &Element : aElements)
+	{
+		if(Element.m_pAnimateSpeed != nullptr)
+			*Element.m_pAnimateSpeed = std::clamp(*Element.m_pAnimateSpeed, -1, 100);
+	}
 	return true;
 }
 
 void ExportTheme(IInput *pInput, const std::array<SThemeElement, AmfUiTheme::UI_THEME_ELEM_NUM> &aElements)
 {
-	char aBuffer[4096] = "AMF_UI_THEME_EXPORT v1\n";
+	char aBuffer[4096] = "AMF_UI_THEME_EXPORT v2\n";
 	char aLine[256];
 	str_format(aLine, sizeof(aLine), "animate_speed=%d\nbackground=%d\nui_color=$%08X\n",
 		g_Config.m_AmfCustomUiGradientAnimateSpeed, g_Config.m_AmfCustomUiBackground, g_Config.m_UiColor);
@@ -177,11 +186,11 @@ void ExportTheme(IInput *pInput, const std::array<SThemeElement, AmfUiTheme::UI_
 	for(const SThemeElement &Element : aElements)
 	{
 		if(Element.m_pOpacity != nullptr)
-			str_format(aLine, sizeof(aLine), "%s enable=%d color=$%08X gradient=%d gradient_color=$%08X accent=%d accent_color=$%08X opacity=%d\n",
-				Element.m_pName, *Element.m_pEnabled, *Element.m_pColor, *Element.m_pGradient, *Element.m_pGradientColor, *Element.m_pAccent, *Element.m_pAccentColor, *Element.m_pOpacity);
+			str_format(aLine, sizeof(aLine), "%s enable=%d color=$%08X gradient=%d gradient_color=$%08X accent=%d accent_color=$%08X opacity=%d animate_speed=%d\n",
+				Element.m_pName, *Element.m_pEnabled, *Element.m_pColor, *Element.m_pGradient, *Element.m_pGradientColor, *Element.m_pAccent, *Element.m_pAccentColor, *Element.m_pOpacity, *Element.m_pAnimateSpeed);
 		else
-			str_format(aLine, sizeof(aLine), "%s enable=%d color=$%08X gradient=%d gradient_color=$%08X accent=%d accent_color=$%08X\n",
-				Element.m_pName, *Element.m_pEnabled, *Element.m_pColor, *Element.m_pGradient, *Element.m_pGradientColor, *Element.m_pAccent, *Element.m_pAccentColor);
+			str_format(aLine, sizeof(aLine), "%s enable=%d color=$%08X gradient=%d gradient_color=$%08X accent=%d accent_color=$%08X animate_speed=%d\n",
+				Element.m_pName, *Element.m_pEnabled, *Element.m_pColor, *Element.m_pGradient, *Element.m_pGradientColor, *Element.m_pAccent, *Element.m_pAccentColor, *Element.m_pAnimateSpeed);
 		str_append(aBuffer, aLine, sizeof(aBuffer));
 	}
 	pInput->SetClipboardText(aBuffer);
@@ -195,6 +204,8 @@ void ResetTheme(std::array<SThemeElement, AmfUiTheme::UI_THEME_ELEM_NUM> &aEleme
 	g_Config.m_UiColor = DefaultConfig::UiColor;
 	for(SThemeElement &Element : aElements)
 	{
+		if(Element.m_pAnimateSpeed != nullptr)
+			*Element.m_pAnimateSpeed = -1;
 		*Element.m_pEnabled = 0;
 		*Element.m_pGradient = 0;
 		*Element.m_pAccent = 0;
@@ -224,10 +235,21 @@ void ResetWeather()
 {
 	g_Config.m_AmfWeather = DefaultConfig::AmfWeather;
 	g_Config.m_AmfWeatherAmount = DefaultConfig::AmfWeatherAmount;
+	g_Config.m_AmfWeatherSnowSize = DefaultConfig::AmfWeatherSnowSize;
+	g_Config.m_AmfWeatherSnowSpeed = DefaultConfig::AmfWeatherSnowSpeed;
 	g_Config.m_AmfWeatherSnowColor = DefaultConfig::AmfWeatherSnowColor;
 	g_Config.m_AmfWeatherSnowflakes = DefaultConfig::AmfWeatherSnowflakes;
+	g_Config.m_AmfWeatherRainSize = DefaultConfig::AmfWeatherRainSize;
+	g_Config.m_AmfWeatherRainSpeed = DefaultConfig::AmfWeatherRainSpeed;
+	g_Config.m_AmfWeatherRainTilt = DefaultConfig::AmfWeatherRainTilt;
 	g_Config.m_AmfWeatherRainColor = DefaultConfig::AmfWeatherRainColor;
+	g_Config.m_AmfWeatherLightningIntensity = DefaultConfig::AmfWeatherLightningIntensity;
+	g_Config.m_AmfWeatherThunder = DefaultConfig::AmfWeatherThunder;
+	g_Config.m_AmfWeatherFireflySize = DefaultConfig::AmfWeatherFireflySize;
+	g_Config.m_AmfWeatherFireflySpeed = DefaultConfig::AmfWeatherFireflySpeed;
 	g_Config.m_AmfWeatherFireflyColor = DefaultConfig::AmfWeatherFireflyColor;
+	g_Config.m_AmfWeatherDustSize = DefaultConfig::AmfWeatherDustSize;
+	g_Config.m_AmfWeatherDustSpeed = DefaultConfig::AmfWeatherDustSpeed;
 	g_Config.m_AmfAmbientDust = DefaultConfig::AmfAmbientDust;
 	g_Config.m_AmfAmbientDustAmount = DefaultConfig::AmfAmbientDustAmount;
 	g_Config.m_AmfAmbientDustColor = DefaultConfig::AmfAmbientDustColor;
@@ -237,6 +259,7 @@ void ResetHookStyle()
 {
 	g_Config.m_AmfHookStyle = DefaultConfig::AmfHookStyle;
 	g_Config.m_AmfHookRope = DefaultConfig::AmfHookRope;
+	g_Config.m_AmfHookTip = DefaultConfig::AmfHookTip;
 	g_Config.m_AmfHookChargeTime = DefaultConfig::AmfHookChargeTime;
 	g_Config.m_AmfHookSize = DefaultConfig::AmfHookSize;
 	g_Config.m_AmfHookWindColor = DefaultConfig::AmfHookWindColor;
@@ -309,7 +332,7 @@ void ResetFreezeLifestyle()
 
 void RefreshImprovedFont(ITextRender *pTextRender, CGameClient *pGameClient)
 {
-	pTextRender->SetCustomFace(g_Config.m_AmfImprovedUi && g_Config.m_AmfImprovedUiFont ? "ActayWide Bold" : g_Config.m_TcCustomFont);
+	pTextRender->SetCustomFace(AmfFontPolicy::EffectiveFace(g_Config.m_AmfImprovedUi != 0, g_Config.m_AmfImprovedUiFont != 0, g_Config.m_TcCustomFont));
 	pTextRender->OnPreWindowResize();
 	pGameClient->OnWindowResize();
 	if(pGameClient->Editor() != nullptr)
@@ -383,7 +406,7 @@ void CMenus::RenderAmfBestFeatureVisuals(CUIRect &LeftColumn, CUIRect &RightColu
 	const auto AddResetButton = [&](CUIRect &Button, CButtonContainer *pId, const auto &ResetFn) {
 		if(Ui()->DoButton_FontIcon(pId, FontIcon::ARROW_ROTATE_LEFT, 0, &Button, BUTTONFLAG_LEFT))
 			ResetFn();
-		GameClient()->m_Tooltips.DoToolTip(pId, &Button, TCLocalize("Reset to defaults", "AMF Client"));
+		Ui()->DoToolTip(pId, &Button, TCLocalize("Reset to defaults", "AMF Client"));
 	};
 	if(HeaderOnly)
 	{
@@ -399,10 +422,7 @@ void CMenus::RenderAmfBestFeatureVisuals(CUIRect &LeftColumn, CUIRect &RightColu
 		static CButtonContainer s_ImprovedUi;
 		const int OldStyle = g_Config.m_AmfImprovedUi;
 		if(DoButton_CheckBoxAutoVMarginAndSet(&s_ImprovedUi, TCLocalize("Enable better UI", "AMF Client"), &g_Config.m_AmfImprovedUi, &Body, LINE_HEIGHT) && OldStyle != g_Config.m_AmfImprovedUi)
-		{
-			g_Config.m_AmfImprovedUiFont = g_Config.m_AmfImprovedUi != 0;
 			RefreshImprovedFont(TextRender(), GameClient());
-		}
 		if(s_ImprovedUiSettingsSection.IsVisible())
 		{
 			CUIRect Details, Clip;
@@ -434,17 +454,17 @@ void CMenus::RenderAmfBestFeatureVisuals(CUIRect &LeftColumn, CUIRect &RightColu
 	}
 
 	static std::array<SThemeElement, AmfUiTheme::UI_THEME_ELEM_NUM> s_aThemeElements = {{
-		{"text", &g_Config.m_AmfCustomUiText, &g_Config.m_AmfCustomUiTextColor, &g_Config.m_AmfCustomUiTextGradient, &g_Config.m_AmfCustomUiTextGradientColor, &g_Config.m_AmfCustomUiTextUseAccent, &g_Config.m_AmfCustomUiTextAccentColor, nullptr, 0xFFFFFFFFU},
-		{"checkbox", &g_Config.m_AmfCustomUiCheckbox, &g_Config.m_AmfCustomUiCheckboxColor, &g_Config.m_AmfCustomUiCheckboxGradient, &g_Config.m_AmfCustomUiCheckboxGradientColor, &g_Config.m_AmfCustomUiCheckboxUseAccent, &g_Config.m_AmfCustomUiCheckboxAccentColor, nullptr, 0xFFFFFFFFU},
-		{"scrollbar", &g_Config.m_AmfCustomUiScrollbar, &g_Config.m_AmfCustomUiScrollbarColor, &g_Config.m_AmfCustomUiScrollbarGradient, &g_Config.m_AmfCustomUiScrollbarGradientColor, &g_Config.m_AmfCustomUiScrollbarUseAccent, &g_Config.m_AmfCustomUiScrollbarAccentColor, nullptr, 0xFFFFFFFFU},
-		{"button", &g_Config.m_AmfCustomUiButton, &g_Config.m_AmfCustomUiButtonColor, &g_Config.m_AmfCustomUiButtonGradient, &g_Config.m_AmfCustomUiButtonGradientColor, &g_Config.m_AmfCustomUiButtonUseAccent, &g_Config.m_AmfCustomUiButtonAccentColor, nullptr, 0xFFFFFFFFU},
-		{"droplist", &g_Config.m_AmfCustomUiDropdown, &g_Config.m_AmfCustomUiDropdownColor, &g_Config.m_AmfCustomUiDropdownGradient, &g_Config.m_AmfCustomUiDropdownGradientColor, &g_Config.m_AmfCustomUiDropdownUseAccent, &g_Config.m_AmfCustomUiDropdownAccentColor, nullptr, 0xFFFFFFFFU},
-		{"input", &g_Config.m_AmfCustomUiEditBox, &g_Config.m_AmfCustomUiEditBoxColor, &g_Config.m_AmfCustomUiEditBoxGradient, &g_Config.m_AmfCustomUiEditBoxGradientColor, &g_Config.m_AmfCustomUiEditBoxUseAccent, &g_Config.m_AmfCustomUiEditBoxAccentColor, nullptr, 0xFFFFFFFFU},
-		{"block", &g_Config.m_AmfCustomUiBlock, &g_Config.m_AmfCustomUiBlockColor, &g_Config.m_AmfCustomUiBlockGradient, &g_Config.m_AmfCustomUiBlockGradientColor, &g_Config.m_AmfCustomUiBlockUseAccent, &g_Config.m_AmfCustomUiBlockAccentColor, &g_Config.m_AmfCustomUiBlockOpacity, 0xFF000000U},
-		{"panel", &g_Config.m_AmfCustomUiMainPanel, &g_Config.m_AmfCustomUiMainPanelColor, &g_Config.m_AmfCustomUiMainPanelGradient, &g_Config.m_AmfCustomUiMainPanelGradientColor, &g_Config.m_AmfCustomUiMainPanelUseAccent, &g_Config.m_AmfCustomUiMainPanelAccentColor, &g_Config.m_AmfCustomUiMainPanelOpacity, 0xFF000000U},
-		{"nav", &g_Config.m_AmfCustomUiNavTab, &g_Config.m_AmfCustomUiNavTabColor, &g_Config.m_AmfCustomUiNavTabGradient, &g_Config.m_AmfCustomUiNavTabGradientColor, &g_Config.m_AmfCustomUiNavTabUseAccent, &g_Config.m_AmfCustomUiNavTabAccentColor, &g_Config.m_AmfCustomUiNavTabOpacity, 0xFF000000U},
-		{"badge", &g_Config.m_AmfCustomUiBadge, &g_Config.m_AmfCustomUiBadgeColor, &g_Config.m_AmfCustomUiBadgeGradient, &g_Config.m_AmfCustomUiBadgeGradientColor, &g_Config.m_AmfCustomUiBadgeUseAccent, &g_Config.m_AmfCustomUiBadgeAccentColor, nullptr, 0xFFFFFFFFU},
-		{"binds", &g_Config.m_AmfCustomUiBind, &g_Config.m_AmfCustomUiBindColor, &g_Config.m_AmfCustomUiBindGradient, &g_Config.m_AmfCustomUiBindGradientColor, &g_Config.m_AmfCustomUiBindUseAccent, &g_Config.m_AmfCustomUiBindAccentColor, nullptr, 0xFFFFFFFFU},
+		{"text", &g_Config.m_AmfCustomUiText, &g_Config.m_AmfCustomUiTextColor, &g_Config.m_AmfCustomUiTextGradient, &g_Config.m_AmfCustomUiTextGradientColor, &g_Config.m_AmfCustomUiTextUseAccent, &g_Config.m_AmfCustomUiTextAccentColor, nullptr, &g_Config.m_AmfCustomUiTextAnimateSpeed, 0xFFFFFFFFU},
+		{"checkbox", &g_Config.m_AmfCustomUiCheckbox, &g_Config.m_AmfCustomUiCheckboxColor, &g_Config.m_AmfCustomUiCheckboxGradient, &g_Config.m_AmfCustomUiCheckboxGradientColor, &g_Config.m_AmfCustomUiCheckboxUseAccent, &g_Config.m_AmfCustomUiCheckboxAccentColor, nullptr, &g_Config.m_AmfCustomUiCheckboxAnimateSpeed, 0xFFFFFFFFU},
+		{"scrollbar", &g_Config.m_AmfCustomUiScrollbar, &g_Config.m_AmfCustomUiScrollbarColor, &g_Config.m_AmfCustomUiScrollbarGradient, &g_Config.m_AmfCustomUiScrollbarGradientColor, &g_Config.m_AmfCustomUiScrollbarUseAccent, &g_Config.m_AmfCustomUiScrollbarAccentColor, nullptr, &g_Config.m_AmfCustomUiScrollbarAnimateSpeed, 0xFFFFFFFFU},
+		{"button", &g_Config.m_AmfCustomUiButton, &g_Config.m_AmfCustomUiButtonColor, &g_Config.m_AmfCustomUiButtonGradient, &g_Config.m_AmfCustomUiButtonGradientColor, &g_Config.m_AmfCustomUiButtonUseAccent, &g_Config.m_AmfCustomUiButtonAccentColor, nullptr, &g_Config.m_AmfCustomUiButtonAnimateSpeed, 0xFFFFFFFFU},
+		{"droplist", &g_Config.m_AmfCustomUiDropdown, &g_Config.m_AmfCustomUiDropdownColor, &g_Config.m_AmfCustomUiDropdownGradient, &g_Config.m_AmfCustomUiDropdownGradientColor, &g_Config.m_AmfCustomUiDropdownUseAccent, &g_Config.m_AmfCustomUiDropdownAccentColor, nullptr, &g_Config.m_AmfCustomUiDropdownAnimateSpeed, 0xFFFFFFFFU},
+		{"input", &g_Config.m_AmfCustomUiEditBox, &g_Config.m_AmfCustomUiEditBoxColor, &g_Config.m_AmfCustomUiEditBoxGradient, &g_Config.m_AmfCustomUiEditBoxGradientColor, &g_Config.m_AmfCustomUiEditBoxUseAccent, &g_Config.m_AmfCustomUiEditBoxAccentColor, nullptr, &g_Config.m_AmfCustomUiEditBoxAnimateSpeed, 0xFFFFFFFFU},
+		{"block", &g_Config.m_AmfCustomUiBlock, &g_Config.m_AmfCustomUiBlockColor, &g_Config.m_AmfCustomUiBlockGradient, &g_Config.m_AmfCustomUiBlockGradientColor, &g_Config.m_AmfCustomUiBlockUseAccent, &g_Config.m_AmfCustomUiBlockAccentColor, &g_Config.m_AmfCustomUiBlockOpacity, &g_Config.m_AmfCustomUiBlockAnimateSpeed, 0xFF000000U},
+		{"panel", &g_Config.m_AmfCustomUiMainPanel, &g_Config.m_AmfCustomUiMainPanelColor, &g_Config.m_AmfCustomUiMainPanelGradient, &g_Config.m_AmfCustomUiMainPanelGradientColor, &g_Config.m_AmfCustomUiMainPanelUseAccent, &g_Config.m_AmfCustomUiMainPanelAccentColor, &g_Config.m_AmfCustomUiMainPanelOpacity, &g_Config.m_AmfCustomUiMainPanelAnimateSpeed, 0xFF000000U},
+		{"nav", &g_Config.m_AmfCustomUiNavTab, &g_Config.m_AmfCustomUiNavTabColor, &g_Config.m_AmfCustomUiNavTabGradient, &g_Config.m_AmfCustomUiNavTabGradientColor, &g_Config.m_AmfCustomUiNavTabUseAccent, &g_Config.m_AmfCustomUiNavTabAccentColor, &g_Config.m_AmfCustomUiNavTabOpacity, &g_Config.m_AmfCustomUiNavTabAnimateSpeed, 0xFF000000U},
+		{"badge", &g_Config.m_AmfCustomUiBadge, &g_Config.m_AmfCustomUiBadgeColor, &g_Config.m_AmfCustomUiBadgeGradient, &g_Config.m_AmfCustomUiBadgeGradientColor, &g_Config.m_AmfCustomUiBadgeUseAccent, &g_Config.m_AmfCustomUiBadgeAccentColor, nullptr, &g_Config.m_AmfCustomUiBadgeAnimateSpeed, 0xFFFFFFFFU},
+		{"binds", &g_Config.m_AmfCustomUiBind, &g_Config.m_AmfCustomUiBindColor, &g_Config.m_AmfCustomUiBindGradient, &g_Config.m_AmfCustomUiBindGradientColor, &g_Config.m_AmfCustomUiBindUseAccent, &g_Config.m_AmfCustomUiBindAccentColor, nullptr, &g_Config.m_AmfCustomUiBindAnimateSpeed, 0xFFFFFFFFU},
 	}};
 	static char s_aSavedMenuMap[sizeof(g_Config.m_ClMenuMap)] = "";
 	static bool s_HasSavedMenuMap = false;
@@ -538,6 +558,7 @@ void CMenus::RenderAmfBestFeatureVisuals(CUIRect &LeftColumn, CUIRect &RightColu
 					static CButtonContainer s_aGradientReset[AmfUiTheme::UI_THEME_ELEM_NUM];
 					AddColor(GradientDetails, &s_aGradientReset[CurrentElement], "Gradient color", Current.m_pGradientColor, Current.m_pOpacity != nullptr ? 0xFF000000U : 0xFFA0A0A0U, true);
 					AddSlider(GradientDetails, &g_Config.m_AmfCustomUiGradientAnimateSpeed, "Animate speed", 0, 100, "%");
+					AddSlider(GradientDetails, Current.m_pAnimateSpeed, "Element speed (-1 = global)", -1, 100, "%");
 					Ui()->ClipDisable();
 				}
 				const int OldAccent = *Current.m_pAccent;
@@ -585,7 +606,7 @@ void CMenus::RenderAmfBestFeatureVisuals(CUIRect &LeftColumn, CUIRect &RightColu
 				ExportTheme(Input(), s_aThemeElements);
 				s_ExportTime = Now;
 			}
-			GameClient()->m_Tooltips.DoToolTip(&s_Export, &ExportRect, TCLocalize("Copy theme to clipboard", "AMF Client"));
+			Ui()->DoToolTip(&s_Export, &ExportRect, TCLocalize("Copy theme to clipboard", "AMF Client"));
 			if(DoButton_Menu(&s_Import, pImport, 0, &ImportRect))
 			{
 				const std::string ClipboardText = Input()->GetClipboardText();
@@ -595,7 +616,7 @@ void CMenus::RenderAmfBestFeatureVisuals(CUIRect &LeftColumn, CUIRect &RightColu
 					s_ImportTime = Now;
 				}
 			}
-			GameClient()->m_Tooltips.DoToolTip(&s_Import, &ImportRect, TCLocalize("Paste theme from clipboard", "AMF Client"));
+			Ui()->DoToolTip(&s_Import, &ImportRect, TCLocalize("Paste theme from clipboard", "AMF Client"));
 			Ui()->ClipDisable();
 		}
 	}
@@ -603,10 +624,10 @@ void CMenus::RenderAmfBestFeatureVisuals(CUIRect &LeftColumn, CUIRect &RightColu
 	return;
 	}
 
-	// Weather: master, four donor modes and the corresponding per-mode options.
+	// Weather: master, selectable weather modes and corresponding per-mode options.
 	{
-		const int Kind = std::clamp(g_Config.m_AmfWeather, 0, 3);
-		const int DetailRows = Kind == 0 ? 2 : 1;
+		const int Kind = std::clamp(g_Config.m_AmfWeather, 0, 4);
+		const int DetailRows = Kind == 4 ? 6 : Kind == 0 || Kind == 1 ? 4 : 3;
 		const float WeatherDetailsHeight = ROW_HEIGHT + DetailRows * ROW_HEIGHT + COLOR_ROW_HEIGHT;
 		static CSmoothUiSectionAnimation s_WeatherDetailsSection;
 		const float WeatherProgress = s_WeatherDetailsSection.Update(g_Config.m_AmfAtmosphere != 0, FeatureDeltaTime, FeatureSectionDuration, AnimateFeatureSections);
@@ -622,26 +643,44 @@ void CMenus::RenderAmfBestFeatureVisuals(CUIRect &LeftColumn, CUIRect &RightColu
 			BeginAnimatedDetails(Body, WeatherDetailsHeight, WeatherProgress, Details, Clip);
 			static CUi::SDropDownState s_WeatherState, s_SnowState;
 			static CScrollRegion s_WeatherScroll, s_SnowScroll;
-			static const char *s_apWeather[] = {"Snow", "Rain", "Fireflies", "Dust"};
+			static const char *s_apWeather[] = {"Snow", "Rain", "Fireflies", "Dust", "Thunderstorm"};
 			static const char *s_apSnow[] = {"Dots", "Snowflakes"};
-			std::array<const char *, 4> aWeather{};
-			for(int i = 0; i < 4; ++i)
+			std::array<const char *, 5> aWeather{};
+			for(int i = 0; i < 5; ++i)
 				aWeather[i] = TCLocalize(s_apWeather[i], "AMF Client");
-			AddChoice(Details, "Weather type", &g_Config.m_AmfWeather, aWeather.data(), 4, s_WeatherState, s_WeatherScroll);
+			AddChoice(Details, "Weather type", &g_Config.m_AmfWeather, aWeather.data(), 5, s_WeatherState, s_WeatherScroll);
 			if(g_Config.m_AmfWeather == 3)
 			{
 				AddSlider(Details, &g_Config.m_AmfAmbientDustAmount, "Amount", 25, 200, "%");
+				AddSlider(Details, &g_Config.m_AmfWeatherDustSize, "Size", 25, 300, "%");
+				AddSlider(Details, &g_Config.m_AmfWeatherDustSpeed, "Speed", 25, 300, "%");
 				AddColor(Details, &s_WeatherColorReset, "Dust color", &g_Config.m_AmfAmbientDustColor, DefaultConfig::AmfAmbientDustColor);
 			}
 			else
 			{
 				AddSlider(Details, &g_Config.m_AmfWeatherAmount, "Amount", 25, 300, "%");
-				if(g_Config.m_AmfWeather == 1)
+				if(g_Config.m_AmfWeather == 1 || g_Config.m_AmfWeather == 4)
+				{
+					AddSlider(Details, &g_Config.m_AmfWeatherRainSize, "Size", 25, 300, "%");
+					AddSlider(Details, &g_Config.m_AmfWeatherRainSpeed, "Speed", 25, 300, "%");
+					AddSlider(Details, &g_Config.m_AmfWeatherRainTilt, "Tilt", -75, 75, "°");
 					AddColor(Details, &s_WeatherColorReset, "Rain color", &g_Config.m_AmfWeatherRainColor, DefaultConfig::AmfWeatherRainColor);
+					if(g_Config.m_AmfWeather == 4)
+					{
+						AddSlider(Details, &g_Config.m_AmfWeatherLightningIntensity, "Lightning intensity", 25, 300, "%");
+						AddCheck(Details, &g_Config.m_AmfWeatherThunder, "Thunder sound");
+					}
+				}
 				else if(g_Config.m_AmfWeather == 2)
+				{
+					AddSlider(Details, &g_Config.m_AmfWeatherFireflySize, "Size", 25, 300, "%");
+					AddSlider(Details, &g_Config.m_AmfWeatherFireflySpeed, "Speed", 25, 300, "%");
 					AddColor(Details, &s_WeatherColorReset, "Firefly color", &g_Config.m_AmfWeatherFireflyColor, DefaultConfig::AmfWeatherFireflyColor);
+				}
 				else
 				{
+					AddSlider(Details, &g_Config.m_AmfWeatherSnowSize, "Size", 25, 300, "%");
+					AddSlider(Details, &g_Config.m_AmfWeatherSnowSpeed, "Speed", 25, 300, "%");
 					static std::array<const char *, 2> aSnow{};
 					aSnow[0] = TCLocalize(s_apSnow[0], "AMF Client");
 					aSnow[1] = TCLocalize(s_apSnow[1], "AMF Client");
@@ -672,7 +711,7 @@ void CMenus::RenderAmfBestFeatureVisuals(CUIRect &LeftColumn, CUIRect &RightColu
 		case 8: ModeRows = 4; break;
 		default: break;
 		}
-		const int SharedRows = DisplayStyle == 0 ? 0 : 3;
+		const int SharedRows = DisplayStyle == 0 ? 0 : 4;
 		const float HookStyleDetailsHeight = (SharedRows + ModeRows) * ROW_HEIGHT + (DisplayStyle == 1 || DisplayStyle == 2 || DisplayStyle == 3 || DisplayStyle == 4 || DisplayStyle == 7 || DisplayStyle == 8 ? COLOR_ROW_HEIGHT : 0.0f);
 		static CSmoothUiSectionAnimation s_HookStyleSection;
 		const float HookStyleProgress = s_HookStyleSection.Update(Style != 0, FeatureDeltaTime, FeatureSectionDuration, AnimateFeatureSections);
@@ -693,6 +732,7 @@ void CMenus::RenderAmfBestFeatureVisuals(CUIRect &LeftColumn, CUIRect &RightColu
 			CUIRect Details, Clip;
 			BeginAnimatedDetails(Body, HookStyleDetailsHeight, HookStyleProgress, Details, Clip);
 			AddCheck(Details, &g_Config.m_AmfHookRope, "Style the hook");
+			AddCheck(Details, &g_Config.m_AmfHookTip, "Style the tip");
 			AddSlider(Details, &g_Config.m_AmfHookChargeTime, "Grow time", 200, 4000, "ms");
 			AddSlider(Details, &g_Config.m_AmfHookSize, "Size", 50, 200, "%");
 			if(DisplayStyle == 1)
@@ -852,7 +892,7 @@ void CMenus::RenderAmfBestFeatureVisuals(CUIRect &LeftColumn, CUIRect &RightColu
 		static CButtonContainer s_ClearBalls;
 		if(Ui()->DoButton_FontIcon(&s_ClearBalls, FontIcon::TRASH, 0, &ClearButton, BUTTONFLAG_LEFT))
 			GameClient()->m_AmfPhysicBalls.OnReset();
-		GameClient()->m_Tooltips.DoToolTip(&s_ClearBalls, &ClearButton, TCLocalize("Clear all balls", "AMF Client"));
+		Ui()->DoToolTip(&s_ClearBalls, &ClearButton, TCLocalize("Clear all balls", "AMF Client"));
 		Body.HSplitTop(GAP, nullptr, &Body);
 		CUIRect SkinRow, SkinLabel, SkinBox;
 		Body.HSplitTop(LINE_HEIGHT, &SkinRow, &Body);

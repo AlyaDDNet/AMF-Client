@@ -100,6 +100,9 @@ TEST(Network, UnpackChunks)
 
 	CPacketChunkUnpacker Unpacker;
 	Unpacker.FeedPacket(NETADDR{}, Packet, &Connection, 0);
+	// The receive buffer is reused immediately after feeding the unpacker. Its
+	// chunks must remain intact until every chunk has been consumed.
+	memset(Packet.m_aChunkData, 0xff, sizeof(Packet.m_aChunkData));
 	for(int i = 0; i < NumChunks; i++)
 	{
 		CNetChunk Chunk;

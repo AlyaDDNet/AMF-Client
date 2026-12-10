@@ -11,6 +11,7 @@
 #include <game/client/animstate.h>
 #include <game/client/components/player_render_state.h>
 #include <game/client/components/tclient/amf_gradient.h>
+#include <game/client/components/tclient/amf_bestclient_port_policy.h>
 #include <game/client/components/countryflags.h>
 #include <game/client/components/tclient/warlist.h>
 #include <game/client/gameclient.h>
@@ -95,6 +96,7 @@ protected:
 	STextContainerIndex m_TextContainerIndex;
 	virtual bool UpdateNeeded(CGameClient &This, const CNamePlateData &Data) = 0;
 	virtual void UpdateText(CGameClient &This, const CNamePlateData &Data) = 0;
+	virtual bool SoftUpdate() const { return false; }
 	ColorRGBA m_Color = ColorRGBA(1.0f, 1.0f, 1.0f, 1.0f);
 	CNamePlatePartText(CGameClient &This) :
 		CNamePlatePart(This)
@@ -119,7 +121,8 @@ public:
 			// Create text at standard zoom
 			CScreenRect ScreenRect = This.Graphics()->GetScreen();
 			This.Graphics()->MapScreenToInterface(This.m_Camera.m_Center.x, This.m_Camera.m_Center.y);
-			This.TextRender()->DeleteTextContainer(m_TextContainerIndex);
+			if(!SoftUpdate())
+				This.TextRender()->DeleteTextContainer(m_TextContainerIndex);
 			UpdateText(This, Data);
 			This.Graphics()->MapScreen(ScreenRect);
 		}
@@ -224,7 +227,7 @@ public:
 
 		m_NameVisible = Data.m_ShowName;
 		m_NameWidth = This.TextRender()->TextWidth(Data.m_FontSize, Data.m_aName);
-		m_IconHeight = std::clamp(Data.m_FontSize * 1.05f, 19.5f, 34.0f);
+		m_IconHeight = AmfClientIndicatorPolicy::NameplateIconHeight(Data.m_FontSize);
 		m_IconWidth = m_IconHeight * (327.0f / 287.0f);
 		m_LocalPlayer = false;
 		for(const int LocalId : This.m_aLocalIds)
@@ -450,13 +453,18 @@ class CNamePlatePartName : public CNamePlatePartText
 private:
 	char m_aText[std::max((size_t)MAX_NAME_LENGTH, (size_t)protocol7::MAX_NAME_ARRAY_SIZE)] = "";
 	float m_FontSize = -INFINITY;
+	int m_ClientId = -1;
 	bool m_Gradient = false;
+	bool m_GradientAnimated = false;
+	float m_LastPhase = -1.0f;
+	float m_AnimationPhase = -1.0f;
 	ColorRGBA m_GradientLeft = ColorRGBA(1.0f, 1.0f, 1.0f, 1.0f);
 	ColorRGBA m_GradientRight = ColorRGBA(1.0f, 1.0f, 1.0f, 1.0f);
 
 protected:
 	bool UpdateNeeded(CGameClient &This, const CNamePlateData &Data) override
 	{
+		m_ClientId = Data.m_ClientId;
 		m_Visible = Data.m_ShowName;
 		if(!m_Visible)
 			return false;
@@ -477,12 +485,25 @@ protected:
 		ColorRGBA GradientLeft, GradientRight;
 		if(Gradient)
 			AmfGradient::GetNicknameColors(Data.m_ClientId, &This, m_Color, GradientLeft, GradientRight);
-		const bool GradientChanged = m_Gradient != Gradient ||
+		bool GradientChanged = m_Gradient != Gradient ||
 			(Gradient && (m_GradientLeft != GradientLeft || m_GradientRight != GradientRight));
 		m_Gradient = Gradient;
 		m_GradientLeft = GradientLeft;
 		m_GradientRight = GradientRight;
+		const bool Animated = Gradient && g_Config.m_AmfGradientNicknameAnimateSpeed > 0;
+		const float Phase = AmfGradient::NicknameAnimationPhase(This.Client()->GlobalTime(), g_Config.m_AmfGradientNicknameAnimateSpeed);
+		if(AmfGradient::ShouldUpdateNicknameAnimation(Animated, m_GradientAnimated, m_LastPhase, Phase))
+			GradientChanged = true;
+		m_GradientAnimated = Animated;
+		m_AnimationPhase = Animated ? Phase : -1.0f;
 		return m_FontSize != Data.m_FontSize || str_comp(m_aText, Data.m_aName) != 0 || GradientChanged;
+	}
+	bool SoftUpdate() const override { return m_GradientAnimated; }
+	void Reset(CGameClient &This) override
+	{
+		CNamePlatePartText::Reset(This);
+		m_LastPhase = -1.0f;
+		m_AnimationPhase = -1.0f;
 	}
 	void UpdateText(CGameClient &This, const CNamePlateData &Data) override
 	{
@@ -491,13 +512,34 @@ protected:
 		CTextCursor Cursor;
 		Cursor.m_FontSize = m_FontSize;
 		if(m_Gradient)
-			AmfGradient::AppendNicknameColorSplits(Cursor, m_aText, Data.m_ClientId, &This, m_Color);
-		This.TextRender()->CreateOrAppendTextContainer(m_TextContainerIndex, &Cursor, m_aText);
+			AmfGradient::AppendNicknameColorSplits(Cursor, m_aText, Data.m_ClientId, &This, m_Color, m_AnimationPhase);
+		if(m_GradientAnimated)
+		{
+			m_LastPhase = m_AnimationPhase;
+			if(m_TextContainerIndex.Valid())
+				This.TextRender()->RecreateTextContainerSoft(m_TextContainerIndex, &Cursor, m_aText);
+			else
+				This.TextRender()->CreateOrAppendTextContainer(m_TextContainerIndex, &Cursor, m_aText);
+		}
+		else
+		{
+			m_LastPhase = -1.0f;
+			This.TextRender()->CreateOrAppendTextContainer(m_TextContainerIndex, &Cursor, m_aText);
+		}
 	}
 
 public:
 	CNamePlatePartName(CGameClient &This) :
 		CNamePlatePartText(This) {}
+	float RenderAfkTimer(CGameClient &This, float LineCenterX, float NameCenterY) const
+	{
+		if(m_ClientId < 0 || m_ClientId >= MAX_CLIENTS || !g_Config.m_ClAfkEmote || !g_Config.m_ClSmartAfk ||
+			!This.m_aClients[m_ClientId].m_Afk ||
+			(This.Client()->DummyConnected() && m_ClientId == This.m_aLocalIds[!g_Config.m_ClDummy]) ||
+			(This.m_FastPractice.Active() && This.m_FastPractice.IsPracticeParticipant(m_ClientId)))
+			return 0.0f;
+		return This.m_Players.RenderSmartAfkTimer(m_ClientId, vec2(LineCenterX, NameCenterY), Size().y, m_FontSize, m_Color.a);
+	}
 };
 
 class CNamePlatePartAmfClientVersion : public CNamePlatePartText
@@ -818,23 +860,30 @@ private:
 	bool m_Inited = false;
 	bool m_InGame = false;
 	PartsVector m_vpParts;
-	void RenderLine(CGameClient &This,
+	CNamePlatePartName *m_pNamePart = nullptr;
+	float RenderLine(CGameClient &This,
 		vec2 Pos, vec2 Size,
 		const PartsVector::iterator &Start, const PartsVector::iterator &End)
 	{
+		const float LineCenterX = Pos.x;
+		float SmartAfkReservedHeight = 0.0f;
 		Pos.x -= Size.x / 2.0f;
 		for(auto PartIt = Start; PartIt != End; ++PartIt)
 		{
 			const CNamePlatePart &Part = **PartIt;
 			if(Part.Visible())
 			{
-				Part.Render(This, vec2(
-							  Pos.x + (Part.Padding().x + Part.Size().x) / 2.0f,
-							  Pos.y - std::max(Size.y, Part.Padding().y + Part.Size().y) / 2.0f));
+				const vec2 PartPos(
+					Pos.x + (Part.Padding().x + Part.Size().x) / 2.0f,
+					Pos.y - std::max(Size.y, Part.Padding().y + Part.Size().y) / 2.0f);
+				Part.Render(This, PartPos);
+				if(&Part == m_pNamePart)
+					SmartAfkReservedHeight = m_pNamePart->RenderAfkTimer(This, LineCenterX, PartPos.y);
 			}
 			if(Part.Visible() || Part.ShiftOnInvis())
 				Pos.x += Part.Size().x + Part.Padding().x;
 		}
+		return SmartAfkReservedHeight;
 	}
 	template<typename PartType, typename... ArgsType>
 	void AddPart(CGameClient &This, ArgsType &&...Args)
@@ -846,6 +895,8 @@ private:
 		if(m_Inited)
 			return;
 		m_Inited = true;
+		if(!m_vpParts.empty())
+			return;
 
 		AddPart<CNamePlatePartCountry>(This);
 		AddPart<CNamePlatePartPing>(This);
@@ -858,7 +909,9 @@ private:
 		AddPart<CNamePlatePartFriendMark>(This);
 		AddPart<CNamePlatePartClientId>(This, false);
 		AddPart<CNamePlatePartAmfClientIndicator>(This, false);
-		AddPart<CNamePlatePartName>(This);
+		auto pNamePart = std::make_unique<CNamePlatePartName>(This);
+		m_pNamePart = pNamePart.get();
+		m_vpParts.emplace_back(std::move(pNamePart));
 		AddPart<CNamePlatePartAmfClientIndicator>(This, true);
 		AddPart<CNamePlatePartNewLine>(This);
 		AddPart<CNamePlatePartAmfClientVersion>(This);
@@ -888,9 +941,11 @@ public:
 	}
 	void Reset(CGameClient &This)
 	{
+		m_Inited = false;
 		for(auto &Part : m_vpParts)
 			Part->Reset(This);
 	}
+	bool IsInited() const { return m_Inited; }
 	void Update(CGameClient &This, const CNamePlateData &Data)
 	{
 		Init(This);
@@ -913,8 +968,8 @@ public:
 			{
 				if(!Empty)
 				{
-					RenderLine(This, Position, LineSize, Start, std::next(PartIt));
-					Position.y -= LineSize.y;
+					const float SmartAfkReservedHeight = RenderLine(This, Position, LineSize, Start, std::next(PartIt));
+					Position.y -= LineSize.y + SmartAfkReservedHeight;
 				}
 				Start = std::next(PartIt);
 				LineSize = vec2(0.0f, 0.0f);
@@ -968,6 +1023,25 @@ class CNamePlates::CNamePlatesData
 {
 public:
 	CNamePlate m_aNamePlates[MAX_CLIENTS];
+	CNamePlate m_aPreviewNamePlates[NUM_DUMMIES];
+	int m_aLastUpdateTick[MAX_CLIENTS] = {};
+	float m_aLastAlpha[MAX_CLIENTS] = {};
+	int m_InitedThisFrame = 0;
+
+	CNamePlatesData()
+	{
+		ResetState();
+	}
+
+	void ResetState()
+	{
+		for(int ClientId = 0; ClientId < MAX_CLIENTS; ClientId++)
+		{
+			m_aLastUpdateTick[ClientId] = -1;
+			m_aLastAlpha[ClientId] = -1.0f;
+		}
+		m_InitedThisFrame = 0;
+	}
 };
 
 void CNamePlates::RenderNamePlateGame(vec2 Position, const CNetObj_PlayerInfo *pPlayerInfo, float Alpha)
@@ -1021,6 +1095,8 @@ void CNamePlates::RenderNamePlateGame(vec2 Position, const CNetObj_PlayerInfo *p
 		Alpha *= (float)g_Config.m_ClShowOthersAlpha / 100.0f;
 	if(GameClient()->m_FastPractice.Enabled() && !GameClient()->m_Snap.m_SpecInfo.m_Active && !GameClient()->m_FastPractice.IsPracticeParticipant(pPlayerInfo->m_ClientId))
 		Alpha = std::min(Alpha, 0.5f);
+	if(Alpha <= 0.001f)
+		return;
 
 	Data.m_Color = ColorRGBA(1.0f, 1.0f, 1.0f);
 	if(g_Config.m_ClNamePlatesTeamcolors)
@@ -1122,8 +1198,25 @@ void CNamePlates::RenderNamePlateGame(vec2 Position, const CNetObj_PlayerInfo *p
 	}
 
 	// Check if the nameplate is actually on screen
-	CNamePlate &NamePlate = m_pData->m_aNamePlates[pPlayerInfo->m_ClientId];
-	NamePlate.Update(*GameClient(), Data);
+	const int ClientId = pPlayerInfo->m_ClientId;
+	CNamePlate &NamePlate = m_pData->m_aNamePlates[ClientId];
+	const int CurTick = Client()->GameTick(g_Config.m_ClDummy);
+	const bool DemoPaused = Client()->State() == IClient::STATE_DEMOPLAYBACK && DemoPlayer()->BaseInfo()->m_Paused;
+	const bool NeedsUpdate = AmfBestClientPortPolicy::ShouldUpdateNameplate(
+		NamePlate.IsInited(), DemoPaused, m_pData->m_aLastUpdateTick[ClientId], CurTick,
+		m_pData->m_aLastAlpha[ClientId], Alpha, ShowDirectionConfig != 0);
+	if(NeedsUpdate)
+	{
+		if(!NamePlate.IsInited())
+		{
+			if(m_pData->m_InitedThisFrame >= 4)
+				return;
+			m_pData->m_InitedThisFrame++;
+		}
+		m_pData->m_aLastUpdateTick[ClientId] = CurTick;
+		m_pData->m_aLastAlpha[ClientId] = Alpha;
+		NamePlate.Update(*GameClient(), Data);
+	}
 	const int NamePlateOffset = g_Config.m_ClNamePlatesOffset;
 	GameClient()->m_AmfFlyingNamePlates.Update(pPlayerInfo->m_ClientId, Position, NamePlateOffset);
 	const vec2 RenderPos = GameClient()->m_AmfFlyingNamePlates.GetRenderPos(pPlayerInfo->m_ClientId, Position);
@@ -1205,7 +1298,8 @@ void CNamePlates::RenderNamePlatePreview(vec2 Position, int Dummy)
 	}
 	TeeRenderInfo.m_Size = 64.0f;
 
-	CNamePlate NamePlate(*GameClient(), Data);
+	CNamePlate &NamePlate = m_pData->m_aPreviewNamePlates[Dummy];
+	NamePlate.Update(*GameClient(), Data);
 	Position.y += NamePlate.Size().y / 2.0f;
 	Position.y += (float)g_Config.m_ClNamePlatesOffset / 2.0f;
 	// tee looking towards cursor, and it is happy when you touch it
@@ -1224,17 +1318,20 @@ void CNamePlates::RenderNamePlatePreview(vec2 Position, int Dummy)
 	}
 	else
 		NamePlate.Render(*GameClient(), Position);
-	NamePlate.Reset(*GameClient());
 }
 
 void CNamePlates::ResetNamePlates()
 {
 	for(CNamePlate &NamePlate : m_pData->m_aNamePlates)
 		NamePlate.Reset(*GameClient());
+	for(CNamePlate &NamePlate : m_pData->m_aPreviewNamePlates)
+		NamePlate.Reset(*GameClient());
+	m_pData->ResetState();
 }
 
 void CNamePlates::OnRender()
 {
+	m_pData->m_InitedThisFrame = 0;
 	if(Client()->State() != IClient::STATE_ONLINE && Client()->State() != IClient::STATE_DEMOPLAYBACK)
 		return;
 	if(g_Config.m_AmfFocusMode && g_Config.m_AmfFocusModeHideNames)

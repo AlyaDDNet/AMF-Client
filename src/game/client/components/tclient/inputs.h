@@ -5,6 +5,12 @@
 
 namespace TClientInputs
 {
+	int CloudMovementDirection(bool LeftPressed, bool RightPressed, int ResolvedDirection);
+	float SalatikOffsetTicks(int OffsetHundredths, int SmoothingPercent, int LatencyCompensationPercent);
+	float MeowOthersOffsetTicks(float OffsetTicks, bool Enabled);
+	int MeowOthersPredictionTicks(float OffsetTicks, bool Enabled);
+	float OffsetTicksForClient(float OffsetTicks, bool IsLocalClient);
+	float SalatikInterpolationAmount(float Fraction, float DeltaLength, int Mode);
 	float EffectiveOffsetTicks();
 	int PredictionTicks(float OffsetTicks);
 	int PredictionTicksOthers(float OffsetTicks);
@@ -21,6 +27,7 @@ namespace TClientInputs
 	bool FOthers();
 	bool CloudOthers();
 	bool MeowOthers();
+	bool SalatikOthers();
 	bool AnyOthers();
 	bool ImmediateOthers();
 } // namespace TClientInputs

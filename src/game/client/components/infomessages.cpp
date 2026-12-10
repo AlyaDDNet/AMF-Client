@@ -15,6 +15,7 @@
 #include <generated/protocol.h>
 
 #include <game/client/animstate.h>
+#include <game/client/components/tclient/amf_gradient.h>
 #include <game/client/gameclient.h>
 #include <game/client/smooth_ui.h>
 #include <game/client/prediction/entities/character.h>
@@ -55,6 +56,12 @@ void CInfoMessages::DeleteTextContainers(CInfoMsg &InfoMsg)
 void CInfoMessages::ResetMessage(CInfoMsg &InfoMsg)
 {
 	InfoMsg.m_Tick = -1;
+	InfoMsg.m_VictimNameGradientActive = false;
+	InfoMsg.m_VictimNameGradientAnimated = false;
+	InfoMsg.m_VictimNameGradientLastPhase = -1.0f;
+	InfoMsg.m_KillerNameGradientActive = false;
+	InfoMsg.m_KillerNameGradientAnimated = false;
+	InfoMsg.m_KillerNameGradientLastPhase = -1.0f;
 	std::fill(std::begin(InfoMsg.m_apVictimManagedTeeRenderInfos), std::end(InfoMsg.m_apVictimManagedTeeRenderInfos), nullptr);
 	InfoMsg.m_pKillerManagedTeeRenderInfo = nullptr;
 	DeleteTextContainers(InfoMsg);
@@ -102,10 +109,17 @@ CInfoMessages::CInfoMsg CInfoMessages::CreateInfoMsg(EType Type)
 		InfoMsg.m_apVictimManagedTeeRenderInfos[i] = nullptr;
 	}
 	InfoMsg.m_VictimDDTeam = 0;
+	InfoMsg.m_VictimNameIsPlayer = false;
+	InfoMsg.m_VictimNameGradientActive = false;
+	InfoMsg.m_VictimNameGradientAnimated = false;
+	InfoMsg.m_VictimNameGradientLastPhase = -1.0f;
 	InfoMsg.m_aVictimName[0] = '\0';
 	InfoMsg.m_VictimTextContainerIndex.Reset();
 
 	InfoMsg.m_KillerId = -1;
+	InfoMsg.m_KillerNameGradientActive = false;
+	InfoMsg.m_KillerNameGradientAnimated = false;
+	InfoMsg.m_KillerNameGradientLastPhase = -1.0f;
 	InfoMsg.m_aKillerName[0] = '\0';
 	InfoMsg.m_KillerTextContainerIndex.Reset();
 	InfoMsg.m_pKillerManagedTeeRenderInfo = nullptr;
@@ -163,20 +177,45 @@ void CInfoMessages::CreateTextContainersIfNotCreated(CInfoMsg &InfoMsg)
 		return color_cast<ColorRGBA>(ColorHSLA(Color));
 	};
 
-	if(!InfoMsg.m_VictimTextContainerIndex.Valid() && InfoMsg.m_aVictimName[0] != '\0')
-	{
+	const bool NicknameGradientAnimated = AmfGradient::NicknamesEnabled() && g_Config.m_AmfGradientNicknameAnimateSpeed > 0;
+	const float NicknameGradientPhase = AmfGradient::NicknameAnimationPhase(Client()->GlobalTime(), g_Config.m_AmfGradientNicknameAnimateSpeed);
+	const auto &&CreatePlayerNameContainer = [&](STextContainerIndex &ContainerIndex, const char *pName, int ClientId, bool IsPlayerName, bool &GradientActive, bool &GradientAnimated, float &LastPhase) {
+		const bool ValidPlayer = IsPlayerName && ClientId >= 0 && ClientId < MAX_CLIENTS &&
+			GameClient()->m_aClients[ClientId].m_Active && str_comp(pName, GameClient()->m_aClients[ClientId].m_aName) == 0;
+		const bool Gradient = AmfGradient::NicknamesEnabled() && ValidPlayer;
+		const bool Animated = Gradient && NicknameGradientAnimated;
+		if(ContainerIndex.Valid() && !AmfGradient::ShouldUpdateNicknameAnimation(Animated, GradientAnimated, LastPhase, NicknameGradientPhase))
+			return;
+
 		CTextCursor Cursor;
 		Cursor.m_FontSize = FONT_SIZE;
-		TextRender()->TextColor(NameColor(InfoMsg.m_aVictimIds[0]));
-		TextRender()->CreateTextContainer(InfoMsg.m_VictimTextContainerIndex, &Cursor, InfoMsg.m_aVictimName);
+		const ColorRGBA BaseColor = Gradient ?
+			AmfGradient::NicknameGradientBaseColor(ClientId, GameClient(), TextRender()->DefaultTextColor()) :
+			NameColor(ClientId);
+		TextRender()->TextColor(BaseColor);
+		if(Gradient)
+			AmfGradient::AppendNicknameColorSplits(Cursor, pName, ClientId, GameClient(), BaseColor, Animated ? NicknameGradientPhase : -1.0f);
+		if(ContainerIndex.Valid())
+			TextRender()->RecreateTextContainerSoft(ContainerIndex, &Cursor, pName);
+		else
+			TextRender()->CreateTextContainer(ContainerIndex, &Cursor, pName);
+		GradientActive = Gradient;
+		GradientAnimated = Animated;
+		LastPhase = Animated ? NicknameGradientPhase : -1.0f;
+	};
+
+	if(InfoMsg.m_aVictimName[0] != '\0')
+	{
+		CreatePlayerNameContainer(InfoMsg.m_VictimTextContainerIndex, InfoMsg.m_aVictimName, InfoMsg.m_aVictimIds[0],
+			InfoMsg.m_Type == EType::TYPE_KILL && InfoMsg.m_VictimNameIsPlayer,
+			InfoMsg.m_VictimNameGradientActive, InfoMsg.m_VictimNameGradientAnimated, InfoMsg.m_VictimNameGradientLastPhase);
 	}
 
-	if(!InfoMsg.m_KillerTextContainerIndex.Valid() && InfoMsg.m_aKillerName[0] != '\0')
+	if(InfoMsg.m_aKillerName[0] != '\0')
 	{
-		CTextCursor Cursor;
-		Cursor.m_FontSize = FONT_SIZE;
-		TextRender()->TextColor(NameColor(InfoMsg.m_KillerId));
-		TextRender()->CreateTextContainer(InfoMsg.m_KillerTextContainerIndex, &Cursor, InfoMsg.m_aKillerName);
+		CreatePlayerNameContainer(InfoMsg.m_KillerTextContainerIndex, InfoMsg.m_aKillerName, InfoMsg.m_KillerId,
+			InfoMsg.m_Type == EType::TYPE_KILL,
+			InfoMsg.m_KillerNameGradientActive, InfoMsg.m_KillerNameGradientAnimated, InfoMsg.m_KillerNameGradientLastPhase);
 	}
 
 	if(!InfoMsg.m_DiffTextContainerIndex.Valid() && InfoMsg.m_aDiffText[0] != '\0')
@@ -263,6 +302,7 @@ void CInfoMessages::OnKillMessage(const CNetMsg_Sv_KillMsg *pMsg)
 		Kill.m_TeamSize = 1;
 		Kill.m_aVictimIds[0] = pMsg->m_Victim;
 		Kill.m_VictimDDTeam = GameClient()->m_Teams.Team(Kill.m_aVictimIds[0]);
+		Kill.m_VictimNameIsPlayer = true;
 		str_copy(Kill.m_aVictimName, GameClient()->m_aClients[Kill.m_aVictimIds[0]].m_aName);
 		Kill.m_apVictimManagedTeeRenderInfos[0] = GameClient()->CreateManagedTeeRenderInfo(GameClient()->m_aClients[Kill.m_aVictimIds[0]]);
 	}
@@ -326,7 +366,8 @@ float CInfoMessages::RenderKillMsg(const CInfoMsg &InfoMsg, float x, float y)
 	if(InfoMsg.m_VictimTextContainerIndex.Valid())
 	{
 		x -= TextRender()->GetBoundingBoxTextContainer(InfoMsg.m_VictimTextContainerIndex).m_W;
-		TextRender()->RenderTextContainer(InfoMsg.m_VictimTextContainerIndex, TextColor, TextRender()->DefaultTextOutlineColor(), x, y + (ROW_HEIGHT - FONT_SIZE) / 2.0f);
+		const ColorRGBA VictimTextColor = InfoMsg.m_VictimNameGradientActive ? ColorRGBA(1.0f, 1.0f, 1.0f, TextColor.a) : TextColor;
+		TextRender()->RenderTextContainer(InfoMsg.m_VictimTextContainerIndex, VictimTextColor, TextRender()->DefaultTextOutlineColor(), x, y + (ROW_HEIGHT - FONT_SIZE) / 2.0f);
 	}
 
 	// render victim flag
@@ -350,10 +391,7 @@ float CInfoMessages::RenderKillMsg(const CInfoMsg &InfoMsg, float x, float y)
 	// render victim tees
 	for(int j = (InfoMsg.m_TeamSize - 1); j >= 0; j--)
 	{
-		vec2 OffsetToMid;
-		CRenderTools::GetRenderTeeOffsetToRenderedTee(CAnimState::GetIdle(), &InfoMsg.m_apVictimManagedTeeRenderInfos[j]->TeeRenderInfo(), OffsetToMid);
-		const vec2 TeeRenderPos = vec2(x, y + ROW_HEIGHT / 2.0f + OffsetToMid.y);
-		RenderTools()->RenderTee(CAnimState::GetIdle(), &InfoMsg.m_apVictimManagedTeeRenderInfos[j]->TeeRenderInfo(), EMOTE_PAIN, vec2(-1, 0), TeeRenderPos);
+		RenderTools()->RenderIdleTeeAtCenter(&InfoMsg.m_apVictimManagedTeeRenderInfos[j]->TeeRenderInfo(), vec2(x, y + ROW_HEIGHT / 2.0f), EMOTE_PAIN, vec2(-1, 0));
 		x -= 44.0f;
 	}
 
@@ -390,10 +428,7 @@ float CInfoMessages::RenderKillMsg(const CInfoMsg &InfoMsg, float x, float y)
 		x -= 24.0f;
 		if(InfoMsg.m_pKillerManagedTeeRenderInfo != nullptr)
 		{
-			vec2 OffsetToMid;
-			CRenderTools::GetRenderTeeOffsetToRenderedTee(CAnimState::GetIdle(), &InfoMsg.m_pKillerManagedTeeRenderInfo->TeeRenderInfo(), OffsetToMid);
-			const vec2 TeeRenderPos = vec2(x, y + ROW_HEIGHT / 2.0f + OffsetToMid.y);
-			RenderTools()->RenderTee(CAnimState::GetIdle(), &InfoMsg.m_pKillerManagedTeeRenderInfo->TeeRenderInfo(), EMOTE_ANGRY, vec2(1, 0), TeeRenderPos);
+			RenderTools()->RenderIdleTeeAtCenter(&InfoMsg.m_pKillerManagedTeeRenderInfo->TeeRenderInfo(), vec2(x, y + ROW_HEIGHT / 2.0f), EMOTE_ANGRY, vec2(1, 0));
 		}
 		x -= 32.0f;
 
@@ -401,7 +436,8 @@ float CInfoMessages::RenderKillMsg(const CInfoMsg &InfoMsg, float x, float y)
 		if(InfoMsg.m_KillerTextContainerIndex.Valid())
 		{
 			x -= TextRender()->GetBoundingBoxTextContainer(InfoMsg.m_KillerTextContainerIndex).m_W;
-			TextRender()->RenderTextContainer(InfoMsg.m_KillerTextContainerIndex, TextColor, TextRender()->DefaultTextOutlineColor(), x, y + (ROW_HEIGHT - FONT_SIZE) / 2.0f);
+			const ColorRGBA KillerTextColor = InfoMsg.m_KillerNameGradientActive ? ColorRGBA(1.0f, 1.0f, 1.0f, TextColor.a) : TextColor;
+			TextRender()->RenderTextContainer(InfoMsg.m_KillerTextContainerIndex, KillerTextColor, TextRender()->DefaultTextOutlineColor(), x, y + (ROW_HEIGHT - FONT_SIZE) / 2.0f);
 		}
 	}
 	return x;
@@ -442,11 +478,8 @@ float CInfoMessages::RenderFinishMsg(const CInfoMsg &InfoMsg, float x, float y)
 
 	// render victim tee
 	x -= 24.0f;
-	vec2 OffsetToMid;
-	CRenderTools::GetRenderTeeOffsetToRenderedTee(CAnimState::GetIdle(), &InfoMsg.m_apVictimManagedTeeRenderInfos[0]->TeeRenderInfo(), OffsetToMid);
-	const vec2 TeeRenderPos = vec2(x, y + ROW_HEIGHT / 2.0f + OffsetToMid.y);
 	const int Emote = InfoMsg.m_RecordPersonal ? EMOTE_HAPPY : EMOTE_NORMAL;
-	RenderTools()->RenderTee(CAnimState::GetIdle(), &InfoMsg.m_apVictimManagedTeeRenderInfos[0]->TeeRenderInfo(), Emote, vec2(-1, 0), TeeRenderPos);
+	RenderTools()->RenderIdleTeeAtCenter(&InfoMsg.m_apVictimManagedTeeRenderInfos[0]->TeeRenderInfo(), vec2(x, y + ROW_HEIGHT / 2.0f), Emote, vec2(-1, 0));
 	return x - 22.0f;
 }
 
@@ -454,6 +487,18 @@ void CInfoMessages::OnRender()
 {
 	if(Client()->State() != IClient::STATE_ONLINE && Client()->State() != IClient::STATE_DEMOPLAYBACK)
 		return;
+
+	const std::uint64_t NicknameGradientSettingsSignature = AmfGradient::NicknameSettingsSignature();
+	if(m_NicknameGradientSettingsInitialized && NicknameGradientSettingsSignature != m_NicknameGradientSettingsSignature)
+	{
+		for(auto &InfoMsg : m_aInfoMsgs)
+		{
+			if(InfoMsg.m_Tick != -1 && InfoMsg.m_Type == EType::TYPE_KILL)
+				DeleteTextContainers(InfoMsg);
+		}
+	}
+	m_NicknameGradientSettingsSignature = NicknameGradientSettingsSignature;
+	m_NicknameGradientSettingsInitialized = true;
 
 	const float Height = 1.5f * 400.0f * 3.0f;
 	const float Width = Height * Graphics()->ScreenAspect();

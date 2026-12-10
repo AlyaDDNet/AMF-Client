@@ -20,6 +20,7 @@ public:
 	void OnRender() override;
 
 private:
+	bool m_WasActive = false;
 	static constexpr int NUM_PETALS = 7;
 	static constexpr int NUM_RAYS = 10;
 	static constexpr int MAX_FALLING = 160;

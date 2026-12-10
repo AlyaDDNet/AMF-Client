@@ -10,6 +10,7 @@
 #include <engine/graphics.h>
 #include <engine/shared/config.h>
 
+#include <game/client/components/tclient/amf_font_policy.h>
 #include <game/localization.h>
 
 void CUi::DoPopupMenu(const SPopupMenuId *pId, float X, float Y, float Width, float Height, void *pContext, FPopupMenuFunction pfnFunc, const SPopupMenuProperties &Props)
@@ -305,7 +306,7 @@ CUi::EPopupMenuFunctionResult CUi::PopupSelection(void *pContext, CUIRect View, 
 		++Index;
 	}
 	if(pSelectionPopup->m_SpecialFontRenderMode)
-		pUI->TextRender()->SetCustomFace(g_Config.m_TcCustomFont);
+		pUI->TextRender()->SetCustomFace(AmfFontPolicy::EffectiveFace(g_Config.m_AmfImprovedUi != 0, g_Config.m_AmfImprovedUiFont != 0, g_Config.m_TcCustomFont));
 
 	pScrollRegion->End();
 

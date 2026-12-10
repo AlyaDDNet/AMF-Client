@@ -130,6 +130,8 @@ public:
 	bool m_KeepHooked;
 	int m_GameTeam;
 	bool m_CanMoveInFreeze;
+	// Read-only diagnostic from native tile physics; each shadow clone starts clear.
+	bool m_SpeedupInfluencedTrajectory = false;
 
 	bool Match(CCharacter *pChar) const;
 	void ResetPrediction();

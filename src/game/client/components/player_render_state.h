@@ -9,6 +9,11 @@ constexpr bool ShouldUsePredictedFreezeState(bool DemoPlayback, bool IsLocalPlay
 	return !DemoPlayback && IsLocalPlayer;
 }
 
+constexpr bool IsFrozenForSkin(bool DemoPlayback, bool IsLocalPlayer, int PredictedFreezeEnd, bool SnapshotFrozen)
+{
+	return ShouldUsePredictedFreezeState(DemoPlayback, IsLocalPlayer) ? PredictedFreezeEnd != 0 : SnapshotFrozen;
+}
+
 constexpr bool HasVisibleServerTee(bool CharacterActive, bool PreviousPlayerInfoAvailable, bool PlayerInfoAvailable)
 {
 	return CharacterActive && PreviousPlayerInfoAvailable && PlayerInfoAvailable;

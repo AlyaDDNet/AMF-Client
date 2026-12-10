@@ -16,6 +16,19 @@ TEST(DemoPlayerRender, LiveLocalPlayerKeepsPredictedFreezeState)
 	EXPECT_FALSE(PlayerRenderState::ShouldUsePredictedFreezeState(false, false));
 }
 
+TEST(DemoPlayerRender, LocalFrozenSkinTracksPredictedFreezeAndNaturalUnfreeze)
+{
+	EXPECT_TRUE(PlayerRenderState::IsFrozenForSkin(false, true, 1, false));
+	EXPECT_FALSE(PlayerRenderState::IsFrozenForSkin(false, true, 0, true));
+}
+
+TEST(DemoPlayerRender, DemoAndRemoteFrozenSkinsUseSnapshotState)
+{
+	EXPECT_TRUE(PlayerRenderState::IsFrozenForSkin(true, true, 0, true));
+	EXPECT_FALSE(PlayerRenderState::IsFrozenForSkin(true, true, 1, false));
+	EXPECT_TRUE(PlayerRenderState::IsFrozenForSkin(false, false, 0, true));
+}
+
 TEST(DemoPlayerRender, WorldIndicatorUsesTheSameSnapshotTeeVisibility)
 {
 	EXPECT_TRUE(PlayerRenderState::HasVisibleServerTee(true, true, true));

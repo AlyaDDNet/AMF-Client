@@ -21,7 +21,7 @@
 #include <game/client/components/tclient/amf_settings_search.h>
 #include <game/localization.h>
 
-#include <limits>
+constexpr float TOOLTIP_FONTSIZE = 14.0f;
 
 void CUIElement::Init(CUi *pUI, int RequestedRectCount)
 {
@@ -57,6 +57,9 @@ void CUIElement::SUIElementRect::Reset()
 	m_TextOutlineColor = ColorRGBA(-1, -1, -1, -1);
 	m_QuadColor = ColorRGBA(-1, -1, -1, -1);
 	m_ReadCursorGlyphCount = -1;
+	m_UiTextGradientPhaseBucket = -1;
+	m_UiTextGradientColor1 = 0;
+	m_UiTextGradientColor2 = 0;
 }
 
 void CUIElement::SUIElementRect::Draw(const CUIRect *pRect, ColorRGBA Color, int Corners, float Rounding)
@@ -129,6 +132,8 @@ void CUi::Init(IKernel *pKernel)
 	CUIRect::Init(m_pGraphics);
 	CLineInput::Init(m_pClient, m_pGraphics, m_pInput, m_pTextRender);
 	CUIElementBase::Init(this);
+	m_pTooltips = std::make_unique<CTooltips>();
+	m_pTooltips->Init(this, m_pTextRender);
 }
 
 CUi::CUi()
@@ -198,6 +203,29 @@ void CUi::OnCursorMove(float X, float Y)
 
 void CUi::Update()
 {
+	const int UiScale = std::clamp(g_Config.m_UiScale, 50, 110);
+	const int ScreenWidth = Graphics()->ScreenWidth();
+	const int ScreenHeight = Graphics()->ScreenHeight();
+	const float ScreenAspect = EffectiveScreenAspect();
+	const bool UiScaleChanged = UiScale != m_LastUiScale;
+	const bool ScreenMetricsChanged = ScreenWidth != m_LastScreenWidth || ScreenHeight != m_LastScreenHeight || absolute(ScreenAspect - m_LastScreenAspect) > 0.0001f;
+	if(UiScaleChanged)
+	{
+		Client()->OnWindowResize();
+	}
+	else if(ScreenMetricsChanged)
+	{
+		OnElementsReset();
+	}
+
+	if(UiScaleChanged || ScreenMetricsChanged)
+	{
+		m_LastUiScale = UiScale;
+		m_LastScreenWidth = ScreenWidth;
+		m_LastScreenHeight = ScreenHeight;
+		m_LastScreenAspect = ScreenAspect;
+	}
+
 	const vec2 WindowSize = vec2(Graphics()->WindowWidth(), Graphics()->WindowHeight());
 	const CUIRect *pScreen = Screen();
 
@@ -265,7 +293,8 @@ void CUi::Update()
 	if(Enabled())
 	{
 		CLineInput *pActiveInput = CLineInput::GetActiveInput();
-		if(pActiveInput && m_pLastActiveItem && pActiveInput != m_pLastActiveItem)
+		if(pActiveInput && m_pLastActiveItem && pActiveInput != m_pLastActiveItem &&
+			CLineInput::UiMayDeactivateInput(CLineInput::GetActiveInputPriority()))
 			pActiveInput->Deactivate();
 	}
 	else
@@ -468,7 +497,8 @@ float CUi::ButtonColorMul(const void *pId)
 
 const CUIRect *CUi::Screen()
 {
-	m_Screen.h = 600.0f;
+	const float Scale = std::clamp(g_Config.m_UiScale / 100.0f, 0.5f, 1.1f);
+	m_Screen.h = 600.0f / Scale;
 	m_Screen.w = EffectiveScreenAspect() * m_Screen.h;
 	return &m_Screen;
 }
@@ -846,6 +876,15 @@ CLabelResult CUi::DoLabel(const CUIRect *pRect, const char *pText, float Size, i
 	Cursor.m_vColorSplits = ThemedLabelProps.m_vColorSplits;
 	Cursor.m_LineWidth = (float)ThemedLabelProps.m_MaxWidth;
 	TextRender()->TextEx(&Cursor, pText, -1);
+	if(Cursor.m_Truncated && LabelProps.m_pTooltipId)
+	{
+		DoToolTip({LabelProps.m_pTooltipId,
+			*pRect,
+			pText,
+			-1,
+			Size,
+			true});
+	}
 	return CLabelResult{.m_Truncated = Cursor.m_Truncated};
 }
 
@@ -883,13 +922,21 @@ void CUi::DoLabel(CUIElement::SUIElementRect &RectEl, const CUIRect *pRect, cons
 	TextRender()->CreateTextContainer(RectEl.m_UITextContainer, &Cursor, pText, StrLen);
 	TextRender()->TextColor(RectEl.m_TextColor);
 	TextRender()->TextOutlineColor(RectEl.m_TextOutlineColor);
-	RectEl.m_Cursor = Cursor;
+	RectEl.m_Cursor = std::move(Cursor);
 }
 
 void CUi::DoLabelStreamed(CUIElement::SUIElementRect &RectEl, const CUIRect *pRect, const char *pText, float Size, int Align, const SLabelProperties &LabelProps, int StrLen, const CTextCursor *pReadCursor) const
 {
 	const int ReadCursorGlyphCount = pReadCursor == nullptr ? -1 : pReadCursor->m_GlyphCount;
-	bool NeedsRecreate = false;
+	const bool UsesCustomUiTextGradient = AmfUiTheme::IsUiThemes() &&
+		AmfUiTheme::ShouldApplyUiTextTheme(!LabelProps.m_vColorSplits.empty(), TextRender()->GetTextColor(), TextRender()->DefaultTextColor()) &&
+		AmfUiTheme::IsCustomUiTextGradient();
+	const int GradientPhaseBucket = UsesCustomUiTextGradient ? AmfUiTheme::QuantizeUiTextGradientPhase(AmfUiTheme::UiGradientPhase(AmfUiTheme::TextAnimateSpeed())) : -1;
+	const unsigned GradientColor1 = UsesCustomUiTextGradient ? AmfUiTheme::TextColor() : 0;
+	const unsigned GradientColor2 = UsesCustomUiTextGradient ? AmfUiTheme::TextGradColor() : 0;
+	bool NeedsRecreate = AmfUiTheme::UiTextGradientCacheKeyChanged(
+		RectEl.m_UiTextGradientPhaseBucket, RectEl.m_UiTextGradientColor1, RectEl.m_UiTextGradientColor2,
+		GradientPhaseBucket, GradientColor1, GradientColor2);
 	bool ColorChanged = RectEl.m_TextColor != TextRender()->GetTextColor() || RectEl.m_TextOutlineColor != TextRender()->GetTextOutlineColor();
 	if((!RectEl.m_UITextContainer.Valid() && pText[0] != '\0' && StrLen != 0) || RectEl.m_Width != pRect->w || RectEl.m_Height != pRect->h || ColorChanged || RectEl.m_ReadCursorGlyphCount != ReadCursorGlyphCount)
 	{
@@ -910,6 +957,9 @@ void CUi::DoLabelStreamed(CUIElement::SUIElementRect &RectEl, const CUIRect *pRe
 	}
 	RectEl.m_X = pRect->x;
 	RectEl.m_Y = pRect->y;
+	RectEl.m_UiTextGradientPhaseBucket = GradientPhaseBucket;
+	RectEl.m_UiTextGradientColor1 = GradientColor1;
+	RectEl.m_UiTextGradientColor2 = GradientColor2;
 	if(NeedsRecreate)
 	{
 		TextRender()->DeleteTextContainer(RectEl.m_UITextContainer);
@@ -939,6 +989,16 @@ void CUi::DoLabelStreamed(CUIElement::SUIElementRect &RectEl, const CUIRect *pRe
 	{
 		const vec2 CursorPos = CalcAlignedCursorPos(pRect, vec2(RectEl.m_Cursor.m_LongestLineWidth, RectEl.m_Cursor.Height()), Align);
 		TextRender()->RenderTextContainer(RectEl.m_UITextContainer, RectEl.m_TextColor, RectEl.m_TextOutlineColor, CursorPos.x, CursorPos.y);
+
+		if(RectEl.m_Cursor.m_Truncated && LabelProps.m_pTooltipId)
+		{
+			DoToolTip({LabelProps.m_pTooltipId,
+				*pRect,
+				pText,
+				-1,
+				Size,
+				true});
+		}
 	}
 }
 
@@ -1451,6 +1511,15 @@ float CUi::DoScrollbarV(const void *pId, const CUIRect *pRect, float Current)
 		const float Max = Rail.h - Handle.h;
 		const float Cur = MouseY() - m_ActiveScrollbarOffset;
 		ReturnValue = std::clamp((Cur - Min) / Max, 0.0f, 1.0f);
+
+		DoToolTip({
+			pId,
+			Handle,
+			Localize("Hold Shift to be more precise."),
+			-1.0f,
+			TOOLTIP_FONTSIZE,
+			false,
+		});
 	}
 
 	// render
@@ -1544,6 +1613,15 @@ float CUi::DoScrollbarH(const void *pId, const CUIRect *pRect, float Current, co
 		const float Max = Rail.w - Handle.w;
 		const float Cur = MouseX() - m_ActiveScrollbarOffset;
 		ReturnValue = std::clamp((Cur - Min) / Max, 0.0f, 1.0f);
+
+		DoToolTip({
+			pId,
+			Handle,
+			Localize("Hold Shift to be more precise."),
+			-1.0f,
+			TOOLTIP_FONTSIZE,
+			false,
+		});
 	}
 
 	// render
@@ -1668,6 +1746,7 @@ void CCachedText::Update(ITextRender *pTextRender, const char *pText, float Font
 
 	m_BoundingBox = Cursor.BoundingBox();
 	m_MaxCharacterHeight = Cursor.m_MaxCharacterHeight;
+	m_AlignedFontSize = Cursor.m_AlignedFontSize;
 }
 
 void CCachedText::Render(ITextRender *pTextRender, vec2 Pos, ColorRGBA Color) const
@@ -1708,27 +1787,31 @@ void CUi::RenderTime(CUIRect TimeRect, float FontSize, int Seconds, bool NotFini
 	// show milliseconds or centiseconds if we are under an hour
 	if(Millis >= 0 && Seconds < 60 * 60)
 	{
-		constexpr float GoldenRatio = 0.61803398875f;
-		const float CentisecondFontSize = FontSize * GoldenRatio;
+		constexpr float Ratio = 0.7f;
+		const float CentisecondFontSize = FontSize * Ratio;
 
-		// format 2 or 3 digits
-		char aMillis[4];
+		// format dot plus 2 or 3 digits
+		char aMillis[5];
 		Millis %= 1000;
 		if(!TrueMilliseconds)
-			str_format(aMillis, sizeof(aMillis), "%02d", (int)std::round(Millis / 10));
+			str_format(aMillis, sizeof(aMillis), ".%02d", (int)std::round(Millis / 10));
 		else
-			str_format(aMillis, sizeof(aMillis), "%03d", Millis);
+			str_format(aMillis, sizeof(aMillis), ".%03d", Millis);
 		MillisText.Update(TextRender(), aMillis, CentisecondFontSize);
 
 		const float MillisWidth = MillisText.Width();
 
-		// make space for millis, but put them 1/6th of a char tighter together
-		Cursor.x -= MillisWidth - (TrueMilliseconds ? MillisWidth / (3 * 6) : MillisWidth / (2 * 6));
+		// pull the fractional block (dot + digits) slightly closer to the seconds
+		constexpr float FractionKern = 0.35f;
+		const float DotWidth = MillisWidth / (TrueMilliseconds ? 4 : 3);
+		const float Kern = DotWidth * FractionKern;
+		Cursor.x -= MillisWidth - Kern;
 
 		vec2 CursorMillis = TimeRect.TopLeft();
 		CursorMillis.x += TimeRect.w - MillisWidth; // align right
-		CursorMillis.y += ((TimeRect.h - MillisText.MaxCharacterHeight()) / 2.0f - (CentisecondFontSize - MillisText.MaxCharacterHeight()));
-		CursorMillis.y -= (CursorMillis.y - Cursor.y) * GoldenRatio;
+
+		// Align the bottom of the fractional text with the bottom of the seconds.
+		CursorMillis.y = Cursor.y + (SecondsText.AlignedFontSize() - MillisText.AlignedFontSize());
 
 		SecondsText.Render(TextRender(), Cursor, Color);
 		MillisText.Render(TextRender(), CursorMillis, Color);
@@ -1870,4 +1953,29 @@ void CUi::RenderBackButton()
 	DoLabel(&m_BackButtonRect, FontIcon::CHEVRON_LEFT, m_BackButtonRect.w * 0.5f, TEXTALIGN_MC);
 	TextRender()->SetRenderFlags(0);
 	TextRender()->SetFontPreset(EFontPreset::DEFAULT_FONT);
+}
+
+void CUi::DoToolTip(const void *pId, const CUIRect *pNearRect, const char *pText, float WidthHint) const
+{
+	DoToolTip({pId,
+		*pNearRect,
+		pText,
+		WidthHint,
+		TOOLTIP_FONTSIZE,
+		false});
+}
+
+void CUi::DoToolTip(const CTooltip &Tooltip) const
+{
+	m_pTooltips->DoToolTip(Tooltip);
+}
+
+void CUi::DoColoredToolTip(const void *pId, const CUIRect *pNearRect, const std::vector<STooltipColoredLine> &vLines, float FontSize) const
+{
+	m_pTooltips->DoColoredToolTip(pId, pNearRect, vLines, FontSize);
+}
+
+void CUi::SetTooltipFadeTime(const void *pId, float Time) const
+{
+	m_pTooltips->SetFadeTime(pId, Time);
 }

@@ -16,7 +16,10 @@
 #include <game/client/lineinput.h>
 #include <game/client/render.h>
 #include <game/client/ui_rect.h>
+#include <game/client/components/tclient/amf_gradient.h>
 
+#include <array>
+#include <cstdint>
 #include <vector>
 
 constexpr auto SAVES_FILE = "ddnet-saves.txt";
@@ -44,6 +47,16 @@ class CChat : public CComponent
 	class CLine
 	{
 	public:
+		struct SNicknameGradientRange
+		{
+			char m_aNickname[64] = "";
+			int m_ByteOffset = 0;
+			int m_ClientId = -1;
+			std::uint64_t m_ClientGeneration = 0;
+			AmfGradient::CNicknameGradientSource m_Source;
+			ColorRGBA m_BaseColor;
+		};
+
 		CLine();
 		void Reset(CChat &This);
 
@@ -63,6 +76,23 @@ class CChat : public CComponent
 
 		STextContainerIndex m_TextContainerIndex;
 		int m_QuadContainerIndex;
+		bool m_NicknameGradientAnimated = false;
+		float m_NicknameGradientLastPhase = -1.0f;
+		std::array<SNicknameGradientRange, 2> m_aNicknameGradientRanges{};
+		int m_NumNicknameGradientRanges = 0;
+		std::vector<STextColorSplit> m_vNicknameGradientColorSplits;
+		bool m_SystemNicknameGradientValid = false;
+		bool m_SystemNicknameResolvePending = false;
+		bool m_SystemNicknameGradientNeedsRecreate = false;
+		int m_SystemNicknameByteOffset = 0;
+		int m_SystemNicknameByteLength = 0;
+		int m_SystemNicknameClientId = -1;
+		std::uint64_t m_SystemNicknameClientGeneration = 0;
+		int64_t m_SystemNicknameLastResolveTick = -1;
+		int m_SystemNicknameResolveAttempts = 0;
+		char m_aSystemNickname[64] = "";
+		AmfGradient::CNicknameGradientSource m_SystemNicknameGradientSource;
+		ColorRGBA m_SystemNicknameGradientBaseColor;
 
 		std::shared_ptr<CManagedTeeRenderInfo> m_pManagedTeeRenderInfo;
 
@@ -71,6 +101,17 @@ class CChat : public CComponent
 		int m_TimesRepeated;
 		std::shared_ptr<CTranslateResponse> m_pTranslateResponse;
 	};
+	struct SRecentlyDepartedNickname
+	{
+		bool m_Valid = false;
+		char m_aName[MAX_NAME_LENGTH] = "";
+		std::uint64_t m_ClientGeneration = 0;
+		int64_t m_ExpiresAtTick = -1;
+		AmfGradient::CNicknameGradientSource m_Source;
+		ColorRGBA m_BaseColor;
+	};
+	std::array<SRecentlyDepartedNickname, MAX_CLIENTS> m_aRecentlyDepartedNicknames{};
+	std::array<std::uint64_t, MAX_CLIENTS> m_aClientGenerations{};
 
 	bool m_PrevScoreBoardShowed;
 	bool m_PrevShowChat;
@@ -78,6 +119,10 @@ class CChat : public CComponent
 	float m_PrevHudLayoutY = -10000.0f;
 	int m_PrevHudLayoutScale = -1;
 	bool m_PrevHudLayoutEnabled = true;
+	std::uint64_t m_PrevNicknameGradientSettingsSignature = 0;
+
+	bool TryResolveSystemNicknameGradient(CLine &Line);
+	void CaptureDepartedNicknameGradient(int ClientId);
 
 	CLine m_aLines[MAX_LINES];
 	int m_CurrentLine;
@@ -231,6 +276,9 @@ public:
 
 	bool IsActive() const { return m_Mode != MODE_NONE; }
 	void AddLine(int ClientId, int Team, const char *pLine);
+	void OnClientDataRemoved(int ClientId);
+	void OnClientSlotActivated(int ClientId);
+	void OnClientIdentityChanged(int ClientId);
 	void EnableMode(int Team);
 	void DisableMode();
 	void RegisterCommand(const char *pName, const char *pParams, const char *pHelpText);

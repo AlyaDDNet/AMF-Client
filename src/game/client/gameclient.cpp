@@ -37,6 +37,8 @@
 #include "components/spectator.h"
 #include "components/statboard.h"
 #include "components/tclient/inputs.h"
+#include "components/tclient/amf_bestclient_port_policy.h"
+#include "components/tclient/amf_aspect_ratio_policy.h"
 #include "components/tclient/amf_features/fx/own_tee.h"
 #include "components/voting.h"
 #include "lineinput.h"
@@ -87,11 +89,14 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <cwchar>
 #include <iterator>
 #include <limits>
 #include <string>
 #include <system_error>
+#include <typeinfo>
 
 #include "../../../other/helpers/amf_priority_restore_protocol.h"
 
@@ -241,6 +246,7 @@ void CGameClient::OnConsoleInit()
 					      &m_SkinProfiles, // TClient
 					      &m_Binds,
 					      &m_Binds.m_SpecialBinds,
+					      &m_QuickBinds,
 					      &m_Controls,
 					      &m_Camera,
 					      &m_Sounds,
@@ -319,19 +325,19 @@ void CGameClient::OnConsoleInit()
 					      &m_Scoreboard,
 					      &m_Statboard,
 					      &m_Motd,
+					      &m_AdminPanel,
 					      &m_Menus,
 					      &m_AmfHudEditor,
-					      &m_Tooltips,
 					      &m_Scripting, // TClient
 					      &m_KeyBinder,
 					      &m_GameConsole,
 					      &m_MenuBackground});
 
 	// build the input stack
-	m_vpInput.insert(m_vpInput.end(), {&m_KeyBinder, // this will take over all input when we want to bind a key
-						  &m_Binds.m_SpecialBinds,
-						  &m_GameConsole,
+	m_vpInput.insert(m_vpInput.end(), {&m_GameConsole,
 						  &m_Chat, // chat has higher prio, due to that you can quit it by pressing esc
+						  &m_KeyBinder, // this will take over all input when we want to bind a key
+						  &m_Binds.m_SpecialBinds,
 						  &m_Scoreboard,
 						  &m_Motd, // for pressing esc to remove it
 					      &m_Spectator,
@@ -339,6 +345,7 @@ void CGameClient::OnConsoleInit()
 					      &m_Emoticon,
 					      &m_ImportantAlert,
 					      &m_AmfHudEditor,
+					      &m_AdminPanel,
 						  &m_Menus,
 						  &m_Controls,
 						  &m_TouchControls,
@@ -465,7 +472,7 @@ void CGameClient::OnInit()
 
 	Client()->SetLoadingCallback([this](IClient::ELoadingCallbackDetail Detail) {
 		const char *pTitle;
-		if(Detail == IClient::LOADING_CALLBACK_DETAIL_DEMO || DemoPlayer()->IsPlaying())
+		if(Detail == IClient::ELoadingCallbackDetail::DEMO || DemoPlayer()->IsPlaying())
 		{
 			pTitle = Localize("Preparing demo playback");
 		}
@@ -477,10 +484,10 @@ void CGameClient::OnInit()
 		const char *pMessage;
 		switch(Detail)
 		{
-		case IClient::LOADING_CALLBACK_DETAIL_MAP:
+		case IClient::ELoadingCallbackDetail::MAP:
 			pMessage = Localize("Loading map file from storage");
 			break;
-		case IClient::LOADING_CALLBACK_DETAIL_DEMO:
+		case IClient::ELoadingCallbackDetail::DEMO:
 			pMessage = Localize("Loading demo file from storage");
 			break;
 		default:
@@ -642,23 +649,31 @@ void CGameClient::OnUpdate()
 
 	// handle touch events
 	std::vector<IInput::CTouchFingerState> vTouchFingerStates = Input()->TouchFingerStates();
-	for(auto &pComponent : m_vpInput)
+	if(!vTouchFingerStates.empty())
 	{
-		if(pComponent->OnTouchState(vTouchFingerStates))
+		for(auto &pComponent : m_vpInput)
 		{
-			Input()->ClearTouchDeltas();
+			if(pComponent->OnTouchState(vTouchFingerStates))
+			{
+				Input()->ClearTouchDeltas();
+			}
 		}
 	}
+
+	std::fill(std::begin(m_Controls.m_aMouseOnAction), std::end(m_Controls.m_aMouseOnAction), false);
 
 	// handle key presses
 	Input()->ConsumeEvents([&](const IInput::CEvent &Event) {
 		OnInput(Event);
 	});
 
-	if(g_Config.m_ClSubTickAiming && m_Binds.m_MouseOnAction)
+	if(g_Config.m_ClSubTickAiming)
 	{
-		m_Controls.m_aMousePosOnAction[g_Config.m_ClDummy] = m_Controls.m_aMousePos[g_Config.m_ClDummy];
-		m_Binds.m_MouseOnAction = false;
+		for(int Dummy = 0; Dummy < NUM_DUMMIES; Dummy++)
+		{
+			if(m_Controls.m_aMouseOnAction[Dummy])
+				m_Controls.m_aMousePosOnAction[Dummy] = m_Controls.m_aMousePos[Dummy];
+		}
 	}
 
 	for(auto &pComponent : m_vpAll)
@@ -754,6 +769,7 @@ void CGameClient::PrepareInputForSend(int *pData, int Size, bool Dummy)
 void CGameClient::OnConnected()
 {
 	m_FastPractice.InvalidateBufferedInputState();
+	m_CloudInputOthersState.ResetPreInputs(m_aClients);
 	const char *pConnectCaption = DemoPlayer()->IsPlaying() ? Localize("Preparing demo playback") : Localize("Connected");
 	const char *pLoadMapContent = Localize("Initializing map logic");
 	// render loading before skip is calculated
@@ -771,13 +787,14 @@ void CGameClient::OnConnected()
 		pComponent->OnMapLoad();
 		pComponent->OnReset();
 	}
+	Ui()->OnReset();
 
 	ConfigManager()->ResetGameSettings();
 	LoadMapSettings();
 
 	if(Client()->State() != IClient::STATE_DEMOPLAYBACK)
 	{
-		Client()->SetLoadingStateDetail(IClient::LOADING_STATE_DETAIL_GETTING_READY);
+		Client()->SetLoadingStateDetail(IClient::ELoadingStateDetail::GETTING_READY);
 		m_Menus.RenderLoading(pConnectCaption, Localize("Sending initial client info"), 0);
 
 		// send the initial info
@@ -857,6 +874,8 @@ void CGameClient::OnReset()
 	m_ReceivedDDNetPlayerFinishTimes = false;
 	m_ReceivedDDNetPlayerFinishTimesMillis = false;
 
+	m_CloudInputOthersState.Reset();
+
 	m_Teams.Reset();
 	m_GameWorld.Clear();
 	m_GameWorld.m_WorldConfig.m_InfiniteAmmo = true;
@@ -896,6 +915,7 @@ void CGameClient::OnReset()
 
 	for(auto &pComponent : m_vpAll)
 		pComponent->OnReset();
+	Ui()->OnReset();
 
 	Editor()->ResetMentions();
 	Editor()->ResetIngameMoved();
@@ -992,13 +1012,24 @@ void CGameClient::OnRender()
 	UpdateSpectatorCursor();
 
 	const bool IsActiveGameplay = Client()->State() == IClient::STATE_ONLINE || Client()->State() == IClient::STATE_DEMOPLAYBACK;
-	const bool UseGameNoHudAspect = IsActiveGameplay && !IsAspectRatioBlockedByFng() && g_Config.m_AmfCustomAspectRatioApplyMode == 2;
+	const bool UseGameNoHudAspect = IsActiveGameplay && !IsAspectRatioBlocked() && g_Config.m_AmfCustomAspectRatioApplyMode == 2;
 	bool HudAspectDisabled = false;
+	bool MusicPlayerAspectDisabled = false;
 
 	// Render all systems. In Game-no-HUD mode, render gameplay in the selected
-	// aspect and switch to the physical window aspect before the HUD component.
+	// aspect and switch to the physical window aspect for the HUD and music player.
 	for(auto &pComponent : m_vpAll)
 	{
+		if(AmfAspectRatioPolicy::ShouldRestoreGameAspectAfterMusicPlayer(UseGameNoHudAspect, MusicPlayerAspectDisabled, pComponent == &m_MusicPlayer))
+		{
+			Graphics()->SetScreenAspectOverrideEnabled(true);
+			MusicPlayerAspectDisabled = false;
+		}
+		if(AmfAspectRatioPolicy::ShouldDisableGameAspectForMusicPlayer(UseGameNoHudAspect, pComponent == &m_MusicPlayer))
+		{
+			Graphics()->SetScreenAspectOverrideEnabled(false);
+			MusicPlayerAspectDisabled = true;
+		}
 		if(UseGameNoHudAspect && !HudAspectDisabled && pComponent == &m_Hud)
 		{
 			Graphics()->SetScreenAspectOverrideEnabled(false);
@@ -1008,8 +1039,9 @@ void CGameClient::OnRender()
 			m_AmfOptimizer.RenderFpsFogRect();
 		pComponent->OnRender();
 	}
-	if(UseGameNoHudAspect && HudAspectDisabled)
+	if(UseGameNoHudAspect && (HudAspectDisabled || MusicPlayerAspectDisabled))
 		Graphics()->SetScreenAspectOverrideEnabled(true);
+	Ui()->OnRenderTooltip();
 
 	// clear all events/input for this frame
 	Input()->Clear();
@@ -1497,7 +1529,8 @@ void CGameClient::OnMessage(int MsgId, CUnpacker *pUnpacker, int Conn, bool Dumm
 	else if(MsgId == NETMSGTYPE_SV_PREINPUT)
 	{
 		CNetMsg_Sv_PreInput *pMsg = (CNetMsg_Sv_PreInput *)pRawMsg;
-		m_aClients[pMsg->m_Owner].m_aPreInputs[pMsg->m_IntendedTick % 200] = *pMsg;
+		if(!m_CloudInputOthersState.StorePreInput(*pMsg, m_aClients))
+			return;
 	}
 	else if(MsgId == NETMSGTYPE_SV_SAVECODE)
 	{
@@ -1664,11 +1697,13 @@ void CGameClient::ProcessDemoSnapshot(CSnapshot *pSnap)
 void CGameClient::OnRconType(bool UsernameReq)
 {
 	m_GameConsole.RequireUsername(UsernameReq);
+	m_AdminPanel.OnRconType(UsernameReq);
 }
 
 void CGameClient::OnRconLine(const char *pLine)
 {
 	m_GameConsole.PrintLine(CGameConsole::CONSOLETYPE_REMOTE, pLine);
+	m_AdminPanel.OnRconLine(pLine);
 }
 
 void CGameClient::ProcessEvents()
@@ -1770,10 +1805,10 @@ void CGameClient::ProcessEvents()
 				continue;
 
 			vec2 SoundPos = vec2(pEvent->m_X, pEvent->m_Y);
-			if(!m_PredictedWorld.CheckPredictedEventHandled(CGameWorld::CPredictedEvent(Item.m_Type, SoundPos, -1, Client()->GameTick(g_Config.m_ClDummy), pEvent->m_SoundId)))
-			{
+			const int SnapshotTick = Client()->GameTick(g_Config.m_ClDummy);
+			const bool SuppressSnapshotSound = m_PredictedWorld.CheckPredictedEventHandled(CGameWorld::CPredictedEvent(Item.m_Type, SoundPos, -1, SnapshotTick, pEvent->m_SoundId));
+			if(!SuppressSnapshotSound)
 				m_Sounds.PlayAt(CSounds::CHN_WORLD, pEvent->m_SoundId, 1.0f, SoundPos);
-			}
 		}
 		else if(Item.m_Type == NETEVENTTYPE_MAPSOUNDWORLD)
 		{
@@ -2056,11 +2091,14 @@ void CGameClient::OnNewSnapshot(bool DummySwapped)
 				if(ClientId < MAX_CLIENTS)
 				{
 					CClientData *pClient = &m_aClients[ClientId];
-
-					if(!IntsToStr(pInfo->m_aName, std::size(pInfo->m_aName), pClient->m_aName, std::size(pClient->m_aName)))
+					char aNewName[MAX_NAME_LENGTH];
+					if(!IntsToStr(pInfo->m_aName, std::size(pInfo->m_aName), aNewName, std::size(aNewName)))
 					{
-						str_copy(pClient->m_aName, "nameless tee");
+						str_copy(aNewName, "nameless tee");
 					}
+					if(pClient->m_Active && str_comp(pClient->m_aName, aNewName) != 0)
+						m_Chat.OnClientIdentityChanged(ClientId);
+					str_copy(pClient->m_aName, aNewName);
 					IntsToStr(pInfo->m_aClan, std::size(pInfo->m_aClan), pClient->m_aClan, std::size(pClient->m_aClan));
 					pClient->m_Country = pInfo->m_Country;
 					if(!in_range(pClient->m_Country, CountryCode::MINIMUM, CountryCode::MAXIMUM))
@@ -2068,7 +2106,9 @@ void CGameClient::OnNewSnapshot(bool DummySwapped)
 						pClient->m_Country = CountryCode::DEFAULT;
 					}
 
-					IntsToStr(pInfo->m_aSkin, std::size(pInfo->m_aSkin), pClient->m_aSkinName, std::size(pClient->m_aSkinName));
+					const bool SkinNameDecoded = IntsToStr(
+						pInfo->m_aSkin, std::size(pInfo->m_aSkin), pClient->m_aSkinName, std::size(pClient->m_aSkinName));
+					pClient->m_HasSkinName = AmfBestClientPortPolicy::HasDecodedSkinName(SkinNameDecoded, pClient->m_aSkinName);
 					if(!CSkin::IsValidName(pClient->m_aSkinName) ||
 						(!m_GameInfo.m_AllowXSkins && CSkins::IsSpecialSkin(pClient->m_aSkinName)))
 					{
@@ -2086,6 +2126,8 @@ void CGameClient::OnNewSnapshot(bool DummySwapped)
 
 				if(pInfo->m_ClientId < MAX_CLIENTS && pInfo->m_ClientId == Item.m_Id)
 				{
+					if(!m_aClients[pInfo->m_ClientId].m_Active)
+						m_Chat.OnClientSlotActivated(pInfo->m_ClientId);
 					m_RawAuthoritativeSnapshotAdapter.ObservePlayerInfo(pInfo->m_ClientId, pInfo->m_Team, pInfo->m_Local != 0);
 					m_aClients[pInfo->m_ClientId].m_Team = pInfo->m_Team;
 					m_aClients[pInfo->m_ClientId].m_Active = true;
@@ -2134,7 +2176,8 @@ void CGameClient::OnNewSnapshot(bool DummySwapped)
 
 					if(m_aClients[Item.m_Id].m_FinishTimeSeconds == FinishTime::UNSET)
 						HasUnsetDDNetFinishTimes = true;
-					else if(m_aClients[Item.m_Id].m_FinishTimeMillis % 10 != 0)
+					// Sub-second precision is only rendered for times under an hour in the scoreboard
+					else if(m_aClients[Item.m_Id].m_FinishTimeSeconds < 60 * 60 && m_aClients[Item.m_Id].m_FinishTimeMillis % 10 != 0)
 						HasTrueMillisecondFinishTimes = true;
 
 					if(Item.m_Id == m_Snap.m_LocalClientId && (m_aClients[Item.m_Id].m_Paused || m_aClients[Item.m_Id].m_Spec))
@@ -2450,6 +2493,7 @@ void CGameClient::OnNewSnapshot(bool DummySwapped)
 	{
 		if(!m_Snap.m_apPlayerInfos[i] && m_aClients[i].m_Active)
 		{
+			m_Chat.OnClientDataRemoved(i);
 			m_aClients[i].Reset();
 			m_aStats[i].Reset();
 		}
@@ -2851,30 +2895,7 @@ void CGameClient::ApplyPreInputs(int Tick, bool Direct, CGameWorld &GameWorld)
 			if(ClientId == m_aLocalIds[0] || (Client()->DummyConnected() && ClientId == m_aLocalIds[1]))
 				continue;
 
-			const CNetMsg_Sv_PreInput PreInput = m_aClients[ClientId].m_aPreInputs[Tick % 200];
-			if(PreInput.m_IntendedTick != Tick)
-				continue;
-
-			//convert preinput to input
-			CNetObj_PlayerInput Input = {0};
-			Input.m_Direction = PreInput.m_Direction;
-			Input.m_TargetX = PreInput.m_TargetX;
-			Input.m_TargetY = PreInput.m_TargetY;
-			Input.m_Jump = PreInput.m_Jump;
-			Input.m_Fire = PreInput.m_Fire;
-			Input.m_Hook = PreInput.m_Hook;
-			Input.m_WantedWeapon = PreInput.m_WantedWeapon;
-			Input.m_NextWeapon = PreInput.m_NextWeapon;
-			Input.m_PrevWeapon = PreInput.m_PrevWeapon;
-
-			if(Direct)
-			{
-				pChar->OnDirectInput(&Input);
-			}
-			else
-			{
-				pChar->OnPredictedInput(&Input);
-			}
+			m_CloudInputOthersState.ApplyPreInputForTick(m_aClients, ClientId, Tick, Direct, *pChar);
 		}
 	}
 }
@@ -2933,9 +2954,16 @@ void CGameClient::OnPredict()
 	};
 #endif
 
-	// store the previous values so we can detect prediction errors
-	CCharacterCore BeforePrevChar = m_PredictedPrevChar;
-	CCharacterCore BeforeChar = m_PredictedChar;
+	// Store only the serialized state used by the prediction error check. Copying
+	// CCharacterCore here also copies its attached-player set on every prediction,
+	// although the comparison is only needed while prediction debugging is enabled.
+	CNetObj_CharacterCore BeforePrevChar = {}, BeforeChar = {};
+	const bool CapturePredictionDebug = g_Config.m_Debug && g_Config.m_ClPredict;
+	if(CapturePredictionDebug)
+	{
+		m_PredictedPrevChar.Write(&BeforePrevChar);
+		m_PredictedChar.Write(&BeforeChar);
+	}
 
 	// we can't predict without our own id or own character
 	if(m_Snap.m_LocalClientId == -1 || !m_Snap.m_aCharacters[m_Snap.m_LocalClientId].m_Active)
@@ -2991,9 +3019,13 @@ void CGameClient::OnPredict()
 	const bool CloudInputMode = IsCloudInputMode();
 	vec2 aBeforeRender[MAX_CLIENTS];
 	for(int i = 0; i < MAX_CLIENTS; i++)
+	{
+		if(!m_Snap.m_aCharacters[i].m_Active || i == m_Snap.m_LocalClientId || !m_aLastActive[i])
+			continue;
 		aBeforeRender[i] = CloudInputMode ?
 			mix(m_aClients[i].m_PrevPredicted.m_Pos, m_aClients[i].m_Predicted.m_Pos, Client()->PredIntraGameTick(g_Config.m_ClDummy)) :
 			GetSmoothPos(i);
+	}
 
 	const bool PracticeActive = m_FastPractice.Active();
 	CNetObj_PlayerInput PracticeNeutralInput{};
@@ -3048,7 +3080,7 @@ void CGameClient::OnPredict()
 
 	const float FastInputOffsetTicks = CloudInputMode ? 0.0f : TClientInputs::EffectiveOffsetTicks();
 	const int FastInputTicks = CloudInputMode ? CloudInputSelfTickOffset() : TClientInputs::PredictionTicks(FastInputOffsetTicks);
-	const bool FastInputOthers = CloudInputMode ? (CloudInputOthersEnabled() && m_ReceivedPreInput) : TClientInputs::AnyOthers();
+	const bool FastInputOthers = CloudInputMode ? (m_CloudInputOthersState.CanUseOthers(CloudInputOthersEnabled())) : TClientInputs::AnyOthers();
 	const int FastInputTicksOthers = CloudInputMode ? (FastInputOthers ? CloudInputOthersTickOffset() : 0) : (FastInputOthers ? TClientInputs::PredictionTicksOthers(FastInputOffsetTicks) : 0);
 	const int FinalTickRegular = Client()->PredGameTick(g_Config.m_ClDummy);
 	const int FinalTickSelf = FinalTickRegular + FastInputTicks;
@@ -3296,6 +3328,15 @@ void CGameClient::OnPredict()
 #if defined(CONF_SNAPSHOT_FORENSICS)
 			CheckSnapshotForensics("predict_after_handle_predicted_events");
 #endif
+		}
+
+		// The regular-world snapshot is taken before HandlePredictedEvents at the
+		// regular/fast-input boundary. Preserve the handled flags from the current
+		// event queue before the fast-input restore below, otherwise an event played
+		// on this boundary becomes pending again on the next prediction pass.
+		if(Tick == FinalTickRegular && FastInputTicks > 0)
+		{
+			m_RegularPredictedWorld.m_PredictedEvents = m_PredictedWorld.m_PredictedEvents;
 		}
 	}
 #if defined(CONF_SNAPSHOT_FORENSICS)
@@ -3669,22 +3710,20 @@ void CGameClient::OnPredict()
 			m_aLastActive[i] = false;
 		}
 	}
-	if(g_Config.m_Debug && g_Config.m_ClPredict && m_PredictedTick == Client()->PredGameTick(g_Config.m_ClDummy))
+	if(CapturePredictionDebug && m_PredictedTick == Client()->PredGameTick(g_Config.m_ClDummy))
 	{
-		CNetObj_CharacterCore Before = {0}, Now = {0}, BeforePrev = {0}, NowPrev = {0};
-		BeforeChar.Write(&Before);
-		BeforePrevChar.Write(&BeforePrev);
+		CNetObj_CharacterCore Now = {0}, NowPrev = {0};
 		m_PredictedChar.Write(&Now);
 		m_PredictedPrevChar.Write(&NowPrev);
 
-		if(mem_comp(&Before, &Now, sizeof(CNetObj_CharacterCore)) != 0)
+		if(mem_comp(&BeforeChar, &Now, sizeof(CNetObj_CharacterCore)) != 0)
 		{
 			log_trace("client", "prediction error");
 			for(unsigned i = 0; i < sizeof(CNetObj_CharacterCore) / sizeof(int); i++)
 			{
-				if(((int *)&Before)[i] != ((int *)&Now)[i])
+				if(((int *)&BeforeChar)[i] != ((int *)&Now)[i])
 				{
-					log_trace("client", "	%d %d %d (%d %d)", i, ((int *)&Before)[i], ((int *)&Now)[i], ((int *)&BeforePrev)[i], ((int *)&NowPrev)[i]);
+					log_trace("client", "	%d %d %d (%d %d)", i, ((int *)&BeforeChar)[i], ((int *)&Now)[i], ((int *)&BeforePrevChar)[i], ((int *)&NowPrev)[i]);
 				}
 			}
 		}
@@ -3855,6 +3894,7 @@ void CGameClient::CClientData::Reset()
 	m_aClan[0] = '\0';
 	m_Country = CountryCode::DEFAULT;
 	str_copy(m_aSkinName, "default");
+	m_HasSkinName = false;
 
 	m_Team = 0;
 	m_Emoticon = 0;
@@ -4681,7 +4721,7 @@ void CGameClient::UpdateRenderedCharacters()
 	const bool CloudInputMode = IsCloudInputMode();
 	const float FastInputOffsetTicks = CloudInputMode ? 0.0f : TClientInputs::EffectiveOffsetTicks();
 	const int FastInputTicks = CloudInputMode ? CloudInputSelfTickOffset() : TClientInputs::PredictionTicks(FastInputOffsetTicks);
-	const bool FastInputOthers = CloudInputMode ? (CloudInputOthersEnabled() && m_ReceivedPreInput) : TClientInputs::AnyOthers();
+	const bool FastInputOthers = CloudInputMode ? (m_CloudInputOthersState.CanUseOthers(CloudInputOthersEnabled())) : TClientInputs::AnyOthers();
 	const int FastInputTicksOthers = CloudInputMode ? (FastInputOthers ? CloudInputOthersTickOffset() : 0) : (FastInputOthers ? TClientInputs::PredictionTicksOthers(FastInputOffsetTicks) : 0);
 	const bool HasFastInput = FastInputTicks > 0;
 	const bool HasFastInputOthers = FastInputTicksOthers > 0;
@@ -4786,8 +4826,11 @@ void CGameClient::UpdateRenderedCharacters()
 			else
 			{
 				// use unpredicted values for other players
-				m_aClients[i].m_RenderPrev.m_Angle = m_Snap.m_aCharacters[i].m_Prev.m_Angle;
-				m_aClients[i].m_RenderCur.m_Angle = m_Snap.m_aCharacters[i].m_Cur.m_Angle;
+				if(!CloudInputPolicy::UsePreInputAimAngles(CloudInputMode, FastInputOthers))
+				{
+					m_aClients[i].m_RenderPrev.m_Angle = m_Snap.m_aCharacters[i].m_Prev.m_Angle;
+					m_aClients[i].m_RenderCur.m_Angle = m_Snap.m_aCharacters[i].m_Cur.m_Angle;
+				}
 
 				if(g_Config.m_ClAntiPingSmooth && !CloudInputMode)
 					Pos = GetSmoothPos(i);
@@ -4954,11 +4997,13 @@ vec2 CGameClient::GetSmoothPos(int ClientId)
 	const bool CloudInputMode = IsCloudInputMode();
 	const float FastInputOffsetTicks = CloudInputMode ? 0.0f : TClientInputs::EffectiveOffsetTicks();
 	const int FastInputTicks = CloudInputMode ? CloudInputSelfTickOffset() : TClientInputs::PredictionTicks(FastInputOffsetTicks);
-	const bool FastInputOthers = CloudInputMode ? (CloudInputOthersEnabled() && m_ReceivedPreInput) : TClientInputs::AnyOthers();
+	const bool FastInputOthers = CloudInputMode ? (m_CloudInputOthersState.CanUseOthers(CloudInputOthersEnabled())) : TClientInputs::AnyOthers();
 	const int FastInputTicksOthers = CloudInputMode ? (FastInputOthers ? CloudInputOthersTickOffset() : 0) : (FastInputOthers ? TClientInputs::PredictionTicksOthers(FastInputOffsetTicks) : 0);
-	const int FastInputTicksClient = IsFastInputLocalClient(ClientId) ? FastInputTicks : FastInputTicksOthers;
-	const bool BestInputInterpolationEnabled = g_Config.m_AmfInputMode == AMF_INPUTS_BEST && FastInputTicksClient > 0 && (ClientId == m_Snap.m_LocalClientId || FastInputOthers);
-	if(ClientId != m_Snap.m_LocalClientId && FastInputTicksClient > 0 && TClientInputs::ImmediateOthers())
+	const bool IsLocalFastInputClient = IsFastInputLocalClient(ClientId);
+	const bool IsSalatikLocalClient = g_Config.m_AmfInputMode == AMF_INPUTS_SALATIK && IsLocalFastInputClient;
+	const int FastInputTicksClient = IsLocalFastInputClient ? FastInputTicks : FastInputTicksOthers;
+	const bool BestInputInterpolationEnabled = (g_Config.m_AmfInputMode == AMF_INPUTS_BEST || g_Config.m_AmfInputMode == AMF_INPUTS_SALATIK) && FastInputTicksClient > 0 && (ClientId == m_Snap.m_LocalClientId || IsSalatikLocalClient || FastInputOthers);
+	if((ClientId != m_Snap.m_LocalClientId && FastInputTicksClient > 0 && TClientInputs::ImmediateOthers()) || (IsSalatikLocalClient && FastInputTicksClient > 0))
 		return GetFastInputPos(ClientId);
 	vec2 Pos = mix(m_aClients[ClientId].m_PrevPredicted.m_Pos, m_aClients[ClientId].m_Predicted.m_Pos, Client()->PredIntraGameTick(g_Config.m_ClDummy));
 	int64_t Now = time_get();
@@ -4976,7 +5021,7 @@ vec2 CGameClient::GetSmoothPos(int ClientId)
 			if(CloudInputMode)
 				ApplyCloudInputOffset(ClientId, SmoothTick, SmoothIntra);
 			else if(ClientId != m_Snap.m_LocalClientId && FastInputTicksClient > 0 && FastInputOthers)
-				TClientInputs::ApplyOffset(FastInputOffsetTicks, SmoothTick, SmoothIntra);
+				TClientInputs::ApplyOffset(TClientInputs::OffsetTicksForClient(FastInputOffsetTicks, false), SmoothTick, SmoothIntra);
 
 			if(CloudInputMode)
 			{
@@ -5095,9 +5140,11 @@ vec2 CGameClient::GetFastInputPos(int ClientId)
 	const float FastInputOffsetTicks = TClientInputs::EffectiveOffsetTicks();
 	const int FastInputTicks = TClientInputs::PredictionTicks(FastInputOffsetTicks);
 	const bool FastInputOthers = TClientInputs::AnyOthers();
-	const int FastInputTicksClient = ClientId == m_Snap.m_LocalClientId ? FastInputTicks : (FastInputOthers ? TClientInputs::PredictionTicksOthers(FastInputOffsetTicks) : 0);
-	const bool BestInputInterpolationEnabled = g_Config.m_AmfInputMode == AMF_INPUTS_BEST && FastInputTicks > 0;
-	TClientInputs::ApplyOffset(FastInputOffsetTicks, PredTick, PredIntraTick);
+	const bool SalatikLocalClient = g_Config.m_AmfInputMode == AMF_INPUTS_SALATIK && IsFastInputLocalClient(ClientId);
+	const bool LocalFastInputClient = ClientId == m_Snap.m_LocalClientId || SalatikLocalClient;
+	const int FastInputTicksClient = LocalFastInputClient ? FastInputTicks : (FastInputOthers ? TClientInputs::PredictionTicksOthers(FastInputOffsetTicks) : 0);
+	const bool BestInputInterpolationEnabled = (g_Config.m_AmfInputMode == AMF_INPUTS_BEST || g_Config.m_AmfInputMode == AMF_INPUTS_SALATIK) && FastInputTicks > 0;
+	TClientInputs::ApplyOffset(TClientInputs::OffsetTicksForClient(FastInputOffsetTicks, LocalFastInputClient), PredTick, PredIntraTick);
 
 	const int MaxTick = Client()->PredGameTick(g_Config.m_ClDummy) + FastInputTicksClient;
 	if(PredTick > 0 && PredTick <= MaxTick &&
@@ -5152,7 +5199,9 @@ vec2 CGameClient::GetFreezePos(int ClientId)
 	const float FastInputOffsetTicks = TClientInputs::EffectiveOffsetTicks();
 	const int FastInputTicks = TClientInputs::PredictionTicks(FastInputOffsetTicks);
 	const bool FastInputOthers = TClientInputs::AnyOthers();
-	const int FastInputTicksClient = ClientId == m_Snap.m_LocalClientId ? FastInputTicks : (FastInputOthers ? TClientInputs::PredictionTicksOthers(FastInputOffsetTicks) : 0);
+	const bool SalatikLocalClient = g_Config.m_AmfInputMode == AMF_INPUTS_SALATIK && IsFastInputLocalClient(ClientId);
+	const bool LocalFastInputClient = ClientId == m_Snap.m_LocalClientId || SalatikLocalClient;
+	const int FastInputTicksClient = LocalFastInputClient ? FastInputTicks : (FastInputOthers ? TClientInputs::PredictionTicksOthers(FastInputOffsetTicks) : 0);
 	if(ClientId != m_Snap.m_LocalClientId && FastInputTicksClient > 0 && TClientInputs::ImmediateOthers())
 		return GetFastInputPos(ClientId);
 	vec2 Pos = mix(m_aClients[ClientId].m_PrevPredicted.m_Pos, m_aClients[ClientId].m_Predicted.m_Pos, Client()->PredIntraGameTick(g_Config.m_ClDummy));
@@ -5188,9 +5237,9 @@ vec2 CGameClient::GetFreezePos(int ClientId)
 	const bool IsLocal = ClientId == m_Snap.m_LocalClientId || (PredictDummy() && ClientId == m_aLocalIds[!g_Config.m_ClDummy]);
 	const bool ApplyFastInputLocal = IsLocal && FastInputTicks > 0;
 	const bool ApplyFastInputOthers = !IsLocal && FastInputTicksClient > 0;
-	const bool BestInputInterpolationEnabled = g_Config.m_AmfInputMode == AMF_INPUTS_BEST && (ApplyFastInputLocal || ApplyFastInputOthers);
+	const bool BestInputInterpolationEnabled = (g_Config.m_AmfInputMode == AMF_INPUTS_BEST || g_Config.m_AmfInputMode == AMF_INPUTS_SALATIK) && (ApplyFastInputLocal || ApplyFastInputOthers);
 	if(ApplyFastInputLocal || ApplyFastInputOthers)
-		TClientInputs::ApplyOffset(FastInputOffsetTicks, SmoothTick, SmoothIntra);
+		TClientInputs::ApplyOffset(TClientInputs::OffsetTicksForClient(FastInputOffsetTicks, LocalFastInputClient), SmoothTick, SmoothIntra);
 
 	const int MaxTick = Client()->PredGameTick(g_Config.m_ClDummy) + FastInputTicksClient;
 	if(SmoothTick > 0 && SmoothTick <= MaxTick &&
@@ -5756,6 +5805,7 @@ void CGameClient::UpdateAmfProcessPriority()
 	const DWORD ProcessId = GetCurrentProcessId();
 	const DWORD RequestedPriority = WantHighPriority ? HIGH_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS;
 	const DWORD PreviousPriority = GetPriorityClass(Process);
+	bool PriorityChangedSuccessfully = false;
 	if(PreviousPriority == 0)
 	{
 		log_error("amf-priority", "DDNet PID %lu GetPriorityClass before SetPriorityClass failed (error %lu)", (unsigned long)ProcessId, (unsigned long)GetLastError());
@@ -5765,13 +5815,16 @@ void CGameClient::UpdateAmfProcessPriority()
 		log_info("amf-priority", "DDNet PID %lu applying priority %lu", (unsigned long)ProcessId, (unsigned long)RequestedPriority);
 		if(!SetPriorityClass(Process, RequestedPriority))
 			log_error("amf-priority", "DDNet PID %lu SetPriorityClass(%lu) returned false (error %lu)", (unsigned long)ProcessId, (unsigned long)RequestedPriority, (unsigned long)GetLastError());
+		else
+			PriorityChangedSuccessfully = true;
 	}
 
 	// The delayed check is one-shot. A newer toggle replaces the pending request,
-	// so at most one correction can run for the latest requested state.
+	// so at most one correction can run for the latest requested state. If the
+	// class already matched, do not schedule a redundant second GetPriorityClass.
 	m_AmfExpectedPriority = RequestedPriority;
-	m_AmfPriorityVerificationPending = true;
-	m_AmfPriorityVerificationTime = time_get() + time_freq();
+	m_AmfPriorityVerificationPending = AmfPriorityRestore::NeedsPriorityVerification(PreviousPriority != 0, PriorityChangedSuccessfully);
+	m_AmfPriorityVerificationTime = m_AmfPriorityVerificationPending ? time_get() + time_freq() : 0;
 #endif
 }
 
@@ -5790,7 +5843,7 @@ void CGameClient::VerifyAmfProcessPriority()
 	}
 	if(ActualPriority == ExpectedPriority)
 	{
-		log_info("amf-priority", "DDNet PID %lu process priority confirmed as %lu", (unsigned long)ProcessId, (unsigned long)ExpectedPriority);
+		log_debug("amf-priority", "DDNet PID %lu priority verification passed; unchanged at %lu", (unsigned long)ProcessId, (unsigned long)ExpectedPriority);
 		return;
 	}
 
@@ -6128,7 +6181,7 @@ void CGameClient::VerifyAmfProcessPriorities()
 		}
 		if(ActualPriority == ExpectedPriority)
 		{
-			log_info("amf-priority", "PID %lu process priority confirmed as %lu", Process.m_ProcessId, (unsigned long)ExpectedPriority);
+			log_debug("amf-priority", "PID %lu priority verification passed; unchanged at %lu", Process.m_ProcessId, (unsigned long)ExpectedPriority);
 			if(ExpectedPriority == NORMAL_PRIORITY_CLASS)
 				Process.m_PriorityChangedByAmf = false;
 			continue;
@@ -6694,39 +6747,9 @@ bool CGameClient::IsFastInputLocalClient(int ClientId) const
 	return ClientId == m_Snap.m_LocalClientId || (PredictDummy() && ClientId == m_aLocalIds[!g_Config.m_ClDummy]);
 }
 
-bool CGameClient::IsAspectRatioBlockedByFng() const
+bool CGameClient::IsAspectRatioBlocked() const
 {
-	const int State = Client()->State();
-	if(State != IClient::STATE_ONLINE && State != IClient::STATE_DEMOPLAYBACK)
-		return false;
-
-	const auto ContainsFng = [](const char *pText) {
-		return pText != nullptr && pText[0] != '\0' && str_find_nocase(pText, "fng") != nullptr;
-	};
-
-	const CServerInfo &CurrentServerInfo = Client()->ServerInfo();
-	const CServerInfo *apInfos[3] = {&CurrentServerInfo, nullptr, nullptr};
-	int NumInfos = 1;
-	if(m_ConnectServerInfo.has_value())
-		apInfos[NumInfos++] = &*m_ConnectServerInfo;
-	const auto *pEntry = ServerBrowser()->Find(Client()->ServerAddress());
-	if(pEntry)
-		apInfos[NumInfos++] = &pEntry->m_Info;
-
-	for(int i = 0; i < NumInfos; ++i)
-	{
-		const CServerInfo *pInfo = apInfos[i];
-		if(ContainsFng(pInfo->m_aName) || ContainsFng(pInfo->m_aGameType) || ContainsFng(pInfo->m_aCommunityId) ||
-			ContainsFng(pInfo->m_aCommunityCountry) || ContainsFng(pInfo->m_aCommunityType))
-			return true;
-
-		if(pInfo->m_aCommunityId[0] != '\0')
-		{
-			const CCommunity *pCommunity = ServerBrowser()->Community(pInfo->m_aCommunityId);
-			if(pCommunity && ContainsFng(pCommunity->Name()))
-				return true;
-		}
-	}
-
-	return ContainsFng(m_GameInfo.m_aGameType) || m_GameInfo.m_PredictFNG || m_GameInfo.m_EntitiesFNG;
+	return AmfAspectRatioPolicy::IsBlockedByZoomPolicy(
+		Client()->State() == IClient::STATE_ONLINE,
+		m_Camera.ZoomAllowed());
 }

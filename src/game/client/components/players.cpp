@@ -6,6 +6,8 @@
 #include <base/color.h>
 #include <base/dbg.h>
 #include <base/math.h>
+#include <base/str.h>
+#include <base/time.h>
 
 #include <engine/client/enums.h>
 #include <engine/demo.h>
@@ -21,6 +23,7 @@
 #include <game/client/components/effects.h>
 #include <game/client/components/flow.h>
 #include <game/client/components/player_render_state.h>
+#include <game/client/components/smart_afk_timer.h>
 #include <game/client/components/skins.h>
 #include <game/client/components/sounds.h>
 #include <game/client/gameclient.h>
@@ -231,6 +234,8 @@ void CPlayers::RenderHookCollLine(
 
 	vec2 Position = GameClient()->m_aClients[ClientId].m_RenderPos;
 	vec2 Direction = direction(Angle);
+	if(!GameClient()->OptimizerAllowRenderPos(Position))
+		return;
 
 	// When the other player isn't predicted, we don't know their tunes.
 	// Use our own tunes instead. This is wrong, but a good heuristic.
@@ -756,7 +761,7 @@ void CPlayers::RenderPlayer(
 		InAir = !Collision()->CheckPoint(Position.x, Position.y + 16);
 	bool Running = Player.m_VelX >= 5000 || Player.m_VelX <= -5000;
 	bool WantOtherDir = (Player.m_Direction == -1 && Vel.x > 0) || (Player.m_Direction == 1 && Vel.x < 0);
-	bool Inactive = ClientId >= 0 && !IsPracticeParticipant && (GameClient()->m_aClients[ClientId].m_Afk || GameClient()->m_aClients[ClientId].m_Paused);
+	bool Inactive = ClientId >= 0 && (GameClient()->m_aClients[ClientId].m_Afk || GameClient()->m_aClients[ClientId].m_Paused);
 
 	// evaluate animation
 	float WalkTime = std::fmod(Position.x, 100.0f) / 100.0f;
@@ -1047,6 +1052,21 @@ void CPlayers::RenderPlayer(
 
 	RenderTools()->RenderTee(&State, &RenderInfo, Player.m_Emote, Direction, Position, Alpha);
 
+	// Match BestClient's visual-only marker at the local tee's real hitbox center.
+	if(g_Config.m_AmfShowRealHitbox && ClientId >= 0 && !GameClient()->m_Snap.m_SpecInfo.m_Active &&
+		ClientId == GameClient()->m_aLocalIds[g_Config.m_ClDummy])
+	{
+		ColorHSLA HitboxColor(g_Config.m_AmfRealHitboxColor, true);
+		// The settings color picker has no alpha control. Older saved values may
+		// therefore contain alpha 0, which made the otherwise valid marker invisible.
+		HitboxColor.a = 1.0f;
+		Graphics()->TextureClear();
+		Graphics()->QuadsBegin();
+		Graphics()->SetColor(color_cast<ColorRGBA>(HitboxColor));
+		Graphics()->DrawCircle(Position.x, Position.y, 2.0f, 12);
+		Graphics()->QuadsEnd();
+	}
+
 	float TeeAnimScale, TeeBaseSize;
 	CRenderTools::GetRenderTeeAnimScaleAndBaseSize(&RenderInfo, TeeAnimScale, TeeBaseSize);
 	vec2 BodyPos = Position + vec2(State.GetBody()->m_X, State.GetBody()->m_Y) * TeeAnimScale;
@@ -1075,7 +1095,8 @@ void CPlayers::RenderPlayer(
 		Graphics()->QuadsSetRotation(0);
 	}
 
-	if(g_Config.m_ClAfkEmote && GameClient()->m_aClients[ClientId].m_Afk && ClientId != GameClient()->m_aLocalIds[!g_Config.m_ClDummy])
+	if(g_Config.m_ClAfkEmote && !IsPracticeParticipant &&
+		GameClient()->m_aClients[ClientId].m_Afk && ClientId != GameClient()->m_aLocalIds[!g_Config.m_ClDummy])
 	{
 		int CurEmoticon = (SPRITE_ZZZ - SPRITE_OOP);
 		Graphics()->TextureSet(GameClient()->m_EmoticonsSkin.m_aSpriteEmoticons[CurEmoticon]);
@@ -1086,7 +1107,6 @@ void CPlayers::RenderPlayer(
 		Graphics()->SetColor(1.0f, 1.0f, 1.0f, 1.0f);
 		Graphics()->QuadsSetRotation(0);
 	}
-
 	const bool HideFocusModeEmoticons = g_Config.m_AmfFocusMode && g_Config.m_AmfFocusModeHideEmoticons;
 	if(!HideFocusModeEmoticons && g_Config.m_ClShowEmotes && !GameClient()->m_aClients[ClientId].m_EmoticonIgnore && GameClient()->m_aClients[ClientId].m_EmoticonStartTick != -1)
 	{
@@ -1108,7 +1128,7 @@ void CPlayers::RenderPlayer(
 			if(SinceStart < Client()->GameTickSpeed() / 5)
 				Wiggle = SinceStart / (Client()->GameTickSpeed() / 5.0f);
 
-			float WiggleAngle = std::sin(5 * Wiggle);
+			float WiggleAngle = std::sin(2 * pi * Wiggle);
 
 			Graphics()->QuadsSetRotation(pi / 6 * WiggleAngle);
 
@@ -1134,6 +1154,140 @@ inline bool CPlayers::IsPlayerInfoAvailable(int ClientId) const
 		GameClient()->m_Snap.m_apPlayerInfos[ClientId] != nullptr);
 }
 
+
+void CPlayers::ResetSmartAfkTimer(int ClientId)
+{
+	auto &Timer = m_aSmartAfkTimers[ClientId];
+	if(Timer.m_TextContainerIndex && Timer.m_TextContainerIndex->Valid())
+		TextRender()->DeleteTextContainer(*Timer.m_TextContainerIndex);
+	Timer = SSmartAfkTimer{};
+}
+
+void CPlayers::ResetSmartAfkTimers()
+{
+	for(int ClientId = 0; ClientId < MAX_CLIENTS; ++ClientId)
+		ResetSmartAfkTimer(ClientId);
+	m_SmartAfkRenderTime = 0;
+}
+
+void CPlayers::SyncSmartAfkSetting()
+{
+	const bool Enabled = g_Config.m_ClSmartAfk != 0;
+	if(m_SmartAfkTrackingEnabled == Enabled)
+		return;
+
+	ResetSmartAfkTimers();
+	m_SmartAfkTrackingEnabled = Enabled;
+}
+
+void CPlayers::UpdateSmartAfkTimers()
+{
+	SyncSmartAfkSetting();
+	if(!m_SmartAfkTrackingEnabled)
+		return;
+
+	const int64_t Now = time();
+	for(int ClientId = 0; ClientId < MAX_CLIENTS; ++ClientId)
+	{
+		auto &Timer = m_aSmartAfkTimers[ClientId];
+		const auto &ClientData = GameClient()->m_aClients[ClientId];
+		const bool Present = GameClient()->m_Snap.m_apPlayerInfos[ClientId] != nullptr && ClientData.m_Active;
+		const bool SameIdentity = Timer.m_Active &&
+			str_comp(Timer.m_aName, ClientData.m_aName) == 0 &&
+			str_comp(Timer.m_aClan, ClientData.m_aClan) == 0;
+		const auto Observation = SmartAfkTimerPolicy::Observe(
+			Timer.m_Active, SameIdentity, Timer.m_Afk, Present, ClientData.m_Afk);
+
+		switch(Observation)
+		{
+		case SmartAfkTimerPolicy::EObservation::NONE:
+			break;
+		case SmartAfkTimerPolicy::EObservation::RESET:
+			ResetSmartAfkTimer(ClientId);
+			if(Present)
+			{
+				Timer.m_Active = true;
+				str_copy(Timer.m_aName, ClientData.m_aName);
+				str_copy(Timer.m_aClan, ClientData.m_aClan);
+			}
+			break;
+		case SmartAfkTimerPolicy::EObservation::FIRST_SEEN_AFK:
+			ResetSmartAfkTimer(ClientId);
+			Timer.m_Active = true;
+			Timer.m_Afk = true;
+			Timer.m_LateJoin = true;
+			Timer.m_AfkStartTime = Now;
+			str_copy(Timer.m_aName, ClientData.m_aName);
+			str_copy(Timer.m_aClan, ClientData.m_aClan);
+			break;
+		case SmartAfkTimerPolicy::EObservation::STARTED_AFK:
+			Timer.m_Afk = true;
+			Timer.m_LateJoin = false;
+			Timer.m_AfkStartTime = Now;
+			Timer.m_LastDisplayedSeconds = -1;
+			break;
+		case SmartAfkTimerPolicy::EObservation::STOPPED_AFK:
+			Timer.m_Afk = false;
+			Timer.m_LateJoin = false;
+			Timer.m_AfkStartTime = 0;
+			Timer.m_LastDisplayedSeconds = -1;
+			if(Timer.m_TextContainerIndex && Timer.m_TextContainerIndex->Valid())
+				TextRender()->DeleteTextContainer(*Timer.m_TextContainerIndex);
+			Timer.m_TextContainerIndex.reset();
+			break;
+		}
+	}
+}
+
+float CPlayers::RenderSmartAfkTimer(
+	int ClientId, vec2 NicknameCenter, float NicknameHeight, float NameFontSize, float Alpha)
+{
+	if(!m_SmartAfkTrackingEnabled || !in_range(ClientId, MAX_CLIENTS - 1))
+		return 0.0f;
+
+	auto &Timer = m_aSmartAfkTimers[ClientId];
+	if(!Timer.m_Active || !Timer.m_Afk)
+		return 0.0f;
+
+	static const int64_t Frequency = time_freq();
+	const int DisplaySeconds = SmartAfkTimerPolicy::DisplaySeconds(m_SmartAfkRenderTime, Timer.m_AfkStartTime, Frequency);
+	const float FontSize = std::max(7.0f, NameFontSize * 0.8f);
+	const bool TextContainerMissing = !Timer.m_TextContainerIndex || !Timer.m_TextContainerIndex->Valid();
+	if(SmartAfkTimerPolicy::ShouldUpdateText(Timer.m_LastDisplayedSeconds, DisplaySeconds) ||
+		Timer.m_LastFontSize != FontSize || TextContainerMissing)
+	{
+		char aText[16];
+		SmartAfkTimerPolicy::Format(aText, sizeof(aText), DisplaySeconds, Timer.m_LateJoin);
+		CTextCursor Cursor;
+		Cursor.m_FontSize = FontSize;
+		if(!Timer.m_TextContainerIndex)
+			Timer.m_TextContainerIndex.emplace();
+		if(Timer.m_TextContainerIndex->Valid())
+			TextRender()->RecreateTextContainerSoft(*Timer.m_TextContainerIndex, &Cursor, aText);
+		else
+			TextRender()->CreateTextContainer(*Timer.m_TextContainerIndex, &Cursor, aText);
+		Timer.m_LastDisplayedSeconds = DisplaySeconds;
+		Timer.m_LastFontSize = FontSize;
+		if(Timer.m_TextContainerIndex->Valid())
+		{
+			const STextBoundingBox TextBox = TextRender()->GetBoundingBoxTextContainer(*Timer.m_TextContainerIndex);
+			Timer.m_TextWidth = TextBox.m_W;
+			Timer.m_TextHeight = TextBox.m_H;
+		}
+	}
+
+	if(Timer.m_TextContainerIndex && Timer.m_TextContainerIndex->Valid())
+	{
+		const float Gray = 166.0f / 255.0f;
+		const float Gap = std::max(1.0f, NameFontSize * 0.05f);
+		TextRender()->RenderTextContainer(*Timer.m_TextContainerIndex,
+			ColorRGBA(Gray, Gray, Gray, Alpha), ColorRGBA(0.0f, 0.0f, 0.0f, 0.0f),
+			NicknameCenter.x - Timer.m_TextWidth * 0.5f,
+			NicknameCenter.y - NicknameHeight * 0.5f - Timer.m_TextHeight - Gap);
+		return Timer.m_TextHeight + Gap;
+	}
+	return 0.0f;
+}
 
 void CPlayers::RenderPlayerGhost(
 	const CScreenRect &ScreenRect,
@@ -1521,7 +1675,6 @@ void CPlayers::RenderPlayerGhost(
 		Graphics()->SetColor(1.0f, 1.0f, 1.0f, 1.0f);
 		Graphics()->QuadsSetRotation(0);
 	}
-
 	if(!HideFocusModeEmoticons && g_Config.m_ClShowEmotes && !GameClient()->m_aClients[ClientId].m_EmoticonIgnore && GameClient()->m_aClients[ClientId].m_EmoticonStartTick != -1)
 	{
 		float SinceStart = (Client()->GameTick(g_Config.m_ClDummy) - GameClient()->m_aClients[ClientId].m_EmoticonStartTick) + (Client()->IntraGameTickSincePrev(g_Config.m_ClDummy) - GameClient()->m_aClients[ClientId].m_EmoticonStartFraction);
@@ -1558,10 +1711,50 @@ void CPlayers::RenderPlayerGhost(
 	}
 }
 
+void CPlayers::OnShutdown()
+{
+	ResetSmartAfkTimers();
+	m_SmartAfkTrackingEnabled = false;
+}
+
+void CPlayers::OnWindowResize()
+{
+	// Language changes use the window-resize path to invalidate all text. Release
+	// Smart AFK's cached render containers while preserving each player's timer.
+	for(auto &Timer : m_aSmartAfkTimers)
+	{
+		if(Timer.m_TextContainerIndex && Timer.m_TextContainerIndex->Valid())
+			TextRender()->DeleteTextContainer(*Timer.m_TextContainerIndex);
+		Timer.m_TextContainerIndex.reset();
+		Timer.m_LastDisplayedSeconds = -1;
+		Timer.m_LastFontSize = -1.0f;
+		Timer.m_TextWidth = 0.0f;
+		Timer.m_TextHeight = 0.0f;
+	}
+}
+
+void CPlayers::OnReset()
+{
+	ResetSmartAfkTimers();
+}
+
+void CPlayers::OnMapLoad()
+{
+	ResetSmartAfkTimers();
+}
+
+void CPlayers::OnNewSnapshot()
+{
+	UpdateSmartAfkTimers();
+}
+
 void CPlayers::OnRender()
 {
+	SyncSmartAfkSetting();
 	if(Client()->State() != IClient::STATE_ONLINE && Client()->State() != IClient::STATE_DEMOPLAYBACK)
 		return;
+	if(m_SmartAfkTrackingEnabled)
+		m_SmartAfkRenderTime = time();
 
 	// update render info for ninja
 	CTeeRenderInfo aRenderInfo[MAX_CLIENTS];
@@ -1569,6 +1762,9 @@ void CPlayers::OnRender()
 	const bool DemoPlayback = Client()->State() == IClient::STATE_DEMOPLAYBACK;
 	for(int i = 0; i < MAX_CLIENTS; ++i)
 	{
+		if(!IsPlayerInfoAvailable(i))
+			continue;
+
 		aRenderInfo[i] = GameClient()->m_aClients[i].m_RenderInfo;
 		aRenderInfo[i].m_TeeRenderFlags = 0;
 		const bool PracticeParticipant = GameClient()->m_FastPractice.Active() && GameClient()->m_FastPractice.IsPracticeParticipant(i);
@@ -1596,9 +1792,8 @@ void CPlayers::OnRender()
 			if(GameClient()->m_aClients[i].m_Predicted.m_Invincible)
 				aRenderInfo[i].m_TeeRenderFlags |= TEE_EFFECT_SPARKLE;
 
-			Frozen = GameClient()->m_aClients[i].m_Predicted.m_FreezeEnd != 0;
-			if(g_Config.m_AmfInputMode != AMF_INPUTS_OFF && !PracticeParticipant)
-				Frozen = GameClient()->m_aClients[i].m_RegularPredicted.m_FreezeEnd != 0;
+			Frozen = PlayerRenderState::IsFrozenForSkin(DemoPlayback, true,
+				GameClient()->m_aClients[i].m_Predicted.m_FreezeEnd, false);
 		}
 		else
 		{
@@ -1609,7 +1804,8 @@ void CPlayers::OnRender()
 			if(GameClient()->m_aClients[i].m_Invincible)
 				aRenderInfo[i].m_TeeRenderFlags |= TEE_EFFECT_SPARKLE;
 
-			Frozen = GameClient()->m_Snap.m_aCharacters[i].m_HasExtendedData && GameClient()->m_Snap.m_aCharacters[i].m_ExtendedData.m_FreezeEnd != 0;
+			Frozen = PlayerRenderState::IsFrozenForSkin(DemoPlayback, false, 0,
+				GameClient()->m_Snap.m_aCharacters[i].m_HasExtendedData && GameClient()->m_Snap.m_aCharacters[i].m_ExtendedData.m_FreezeEnd != 0);
 		}
 
 		if(g_Config.m_TcFrozenKatana > 0 && Frozen)

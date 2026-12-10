@@ -34,6 +34,7 @@ public:
 	void EmitEmber(vec2 Pos, vec2 Vel, float Alpha);
 
 private:
+	bool m_WasActive = false;
 	static constexpr int MAX_FLAMES = 1024;
 	static constexpr int MAX_SCORCHES = 16;
 

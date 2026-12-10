@@ -436,7 +436,7 @@ namespace HudLayout
 			Layout.m_Scale = std::clamp(pResult->GetInteger(3), 25, 300);
 			Layout.m_Mode = pResult->GetInteger(4);
 			Layout.m_BackgroundEnabled = pResult->GetInteger(5) != 0;
-			Layout.m_BackgroundColor = (unsigned)pResult->GetInteger(6);
+			Layout.m_BackgroundColor = (unsigned)str_toulong_base(pResult->GetString(6), 10);
 			if(pResult->NumArguments() > 7 && !HasCanonicalEnableConfig(Module))
 				Layout.m_Enabled = pResult->GetInteger(7) != 0;
 			if(pResult->NumArguments() > 8)
@@ -641,7 +641,7 @@ namespace HudLayout
 		{
 			pConsole->Register(
 				"hud_layout_set",
-				"i[module] f[x] f[y] i[scale] i[mode] i[background_enabled] i[background_color] ?i[enabled] ?i[style]",
+				"i[module] f[x] f[y] i[scale] i[mode] i[background_enabled] s[background_color] ?i[enabled] ?i[style]",
 				CFGFLAG_CLIENT,
 				ConHudLayoutSet,
 				nullptr,

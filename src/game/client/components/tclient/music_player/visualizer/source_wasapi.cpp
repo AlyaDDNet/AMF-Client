@@ -45,6 +45,7 @@ constexpr T maximum(T a, T b, T c)
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <new>
 #include <string>
 #include <thread>
 #include <vector>
@@ -849,7 +850,10 @@ class CWasapiVisualizerSource final : public IVisualizerSource
 			// own COM reference on the heap so a timeout cannot leave the OS with a
 			// callback pointing into this worker's stack.
 			winrt::com_ptr<CProcessLoopbackActivationHandler> CompletionHandler;
-			CompletionHandler.attach(new CProcessLoopbackActivationHandler(m_ShutdownEvent));
+			auto *pCompletionHandler = new(std::nothrow) CProcessLoopbackActivationHandler(m_ShutdownEvent);
+			if(pCompletionHandler == nullptr)
+				return false;
+			CompletionHandler.attach(pCompletionHandler);
 			winrt::com_ptr<IActivateAudioInterfaceAsyncOperation> ActivationOperation;
 			HRESULT Hr = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, __uuidof(IAudioClient), &ActivationParamsVariant, CompletionHandler.get(), ActivationOperation.put());
 			if(FAILED(Hr))

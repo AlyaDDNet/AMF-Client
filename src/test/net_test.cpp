@@ -54,3 +54,67 @@ TEST(Net, Ipv4AndIpv6Work)
 	net_udp_close(Socket1);
 	net_udp_close(Socket2);
 }
+
+TEST(Net, UdpAddressInUseRejectsPartialDualStackSocketAndClosesIpv6)
+{
+	NETADDR Ipv4Bindaddr = {};
+	Ipv4Bindaddr.type = NETTYPE_IPV4;
+	NETSOCKET Ipv4Owner = nullptr;
+	for(int Attempt = 0; Attempt < 64 && Ipv4Owner == nullptr; ++Attempt)
+	{
+		Ipv4Bindaddr.port = secure_rand_below(65535 - 1024) + 1024;
+		Ipv4Owner = net_udp_create(Ipv4Bindaddr);
+	}
+	ASSERT_NE(Ipv4Owner, nullptr);
+
+	NETADDR DualBindaddr = Ipv4Bindaddr;
+	DualBindaddr.type = NETTYPE_IPV4 | NETTYPE_IPV6;
+	NETSOCKET DualSocket = net_udp_create(DualBindaddr);
+	EXPECT_EQ(DualSocket, nullptr);
+	if(DualSocket != nullptr)
+		net_udp_close(DualSocket);
+
+	NETADDR Ipv6Bindaddr = Ipv4Bindaddr;
+	Ipv6Bindaddr.type = NETTYPE_IPV6;
+	NETSOCKET Ipv6Probe = net_udp_create(Ipv6Bindaddr);
+	EXPECT_NE(Ipv6Probe, nullptr);
+	if(Ipv6Probe != nullptr)
+		net_udp_close(Ipv6Probe);
+
+	net_udp_close(Ipv4Owner);
+}
+
+TEST(Net, TcpAddressInUseRejectsPartialDualStackSocketAndClosesIpv6)
+{
+	NETADDR Ipv4Bindaddr = {};
+	Ipv4Bindaddr.type = NETTYPE_IPV4;
+	NETSOCKET Ipv4Owner = nullptr;
+	for(int Attempt = 0; Attempt < 64 && Ipv4Owner == nullptr; ++Attempt)
+	{
+		Ipv4Bindaddr.port = secure_rand_below(65535 - 1024) + 1024;
+		Ipv4Owner = net_tcp_create(Ipv4Bindaddr);
+	}
+	if(Ipv4Owner == nullptr)
+		GTEST_SKIP() << "could not reserve an IPv4 TCP port for the regression test";
+	if(net_tcp_listen(Ipv4Owner, 1) != 0)
+	{
+		net_tcp_close(Ipv4Owner);
+		GTEST_SKIP() << "could not listen on the reserved IPv4 TCP port";
+	}
+
+	NETADDR DualBindaddr = Ipv4Bindaddr;
+	DualBindaddr.type = NETTYPE_IPV4 | NETTYPE_IPV6;
+	NETSOCKET DualSocket = net_tcp_create(DualBindaddr);
+	EXPECT_EQ(DualSocket, nullptr);
+	if(DualSocket != nullptr)
+		net_tcp_close(DualSocket);
+
+	NETADDR Ipv6Bindaddr = Ipv4Bindaddr;
+	Ipv6Bindaddr.type = NETTYPE_IPV6;
+	NETSOCKET Ipv6Probe = net_tcp_create(Ipv6Bindaddr);
+	EXPECT_NE(Ipv6Probe, nullptr);
+	if(Ipv6Probe != nullptr)
+		net_tcp_close(Ipv6Probe);
+
+	net_tcp_close(Ipv4Owner);
+}

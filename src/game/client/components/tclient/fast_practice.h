@@ -10,6 +10,7 @@
 #include <game/client/component.h>
 #include <game/client/prediction/gameworld.h>
 #include <game/gamecore.h>
+#include <game/mapitems.h>
 
 #include <array>
 #include <deque>
@@ -61,6 +62,8 @@ public:
 	CGameWorld &PracticePrevWorld() { return m_PracticePrevWorld; }
 	const CGameWorld &PracticeWorld() const { return m_PracticeWorld; }
 	const CGameWorld &PracticePrevWorld() const { return m_PracticePrevWorld; }
+	bool HasPracticePickup(vec2 Pos, int Type, int Subtype);
+	bool UsingMapDoors() const { return m_MapEntitiesReady; }
 
 	bool GetFastInputRenderCharacter(int ClientId, CNetObj_Character &Prev, CNetObj_Character &Cur) const;
 	// Local presentation state for the parallel world. These calls intentionally do
@@ -143,6 +146,22 @@ private:
 		bool m_Finished = false;
 	};
 
+	struct SMapPickup
+	{
+		vec2 m_Pos = vec2(0.0f, 0.0f);
+		int m_Type = 0;
+		int m_Subtype = 0;
+		int m_Number = 0;
+		int m_Flags = 0;
+	};
+
+	struct SMapDoor
+	{
+		vec2 m_From = vec2(0.0f, 0.0f);
+		vec2 m_To = vec2(0.0f, 0.0f);
+		int m_Number = 0;
+	};
+
 	bool m_Enabled = false;
 	bool m_Ready = false;
 	bool m_NeedsRebuild = false;
@@ -202,6 +221,10 @@ private:
 
 	CGameWorld m_PracticeWorld;
 	CGameWorld m_PracticePrevWorld;
+	std::vector<SMapPickup> m_vMapPickups;
+	std::vector<SMapDoor> m_vMapDoors;
+	std::vector<CDoorTile> m_vExtraDoorTiles;
+	bool m_MapEntitiesReady = false;
 
 	static void ConFastPracticeToggle(IConsole::IResult *pResult, void *pUserData);
 	static void ApplyPracticeTileOverride(void *pUser, int PracticeGameTick, vec2 Position, bool ResolveCurrentPosition, int &GameTile, int &FrontTile);
@@ -219,6 +242,10 @@ private:
 	void CaptureAnchorsFromSnapshot();
 	bool ApplyAnchorToCharacter(CGameWorld &World, const SAnchorData &Anchor) const;
 	bool Rebuild();
+	void ClearMapEntities();
+	void BuildMapEntities();
+	void SpawnMapPickups(CGameWorld &World) const;
+	void RenderMapDoors();
 	void PrunePracticeWorld(CGameWorld &World) const;
 	void ResetAttackTickHistory();
 	void TrackFireSound(int ClientId, CCharacter *pChar);

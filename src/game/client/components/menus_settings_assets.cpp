@@ -1,5 +1,7 @@
 #include "menus.h"
 
+#include "asset_preview_policy.h"
+
 #include <base/dbg.h>
 #include <base/str.h>
 #include <base/time.h>
@@ -13,6 +15,7 @@
 #include <game/client/ui_listbox.h>
 #include <game/localization.h>
 
+#include <array>
 #include <chrono>
 
 using namespace std::chrono_literals;
@@ -24,6 +27,34 @@ struct SMenuAssetScanUser
 	void *m_pUser;
 	TMenuAssetScanLoadedFunc m_LoadedFunc;
 };
+
+static void AssetsUnloadEntitiesPreview(CMenus::SCustomEntities &Entity, IGraphics *pGraphics)
+{
+	std::array<int, MAP_IMAGE_MOD_TYPE_COUNT> aTextureIds{};
+	for(int i = 0; i < MAP_IMAGE_MOD_TYPE_COUNT; ++i)
+		aTextureIds[i] = Entity.m_aImages[i].m_Texture.Id();
+
+	for(int i = 0; i < MAP_IMAGE_MOD_TYPE_COUNT; ++i)
+	{
+		IGraphics::CTextureHandle &Texture = Entity.m_aImages[i].m_Texture;
+		if(!AssetPreviewPolicy::IsFirstOwnedTexture(aTextureIds, i))
+		{
+			Texture.Invalidate();
+			continue;
+		}
+
+		const int TextureId = aTextureIds[i];
+		for(int j = i + 1; j < MAP_IMAGE_MOD_TYPE_COUNT; ++j)
+		{
+			if(aTextureIds[j] == TextureId)
+				Entity.m_aImages[j].m_Texture.Invalidate();
+		}
+		if(Entity.m_RenderTexture.IsValid() && !Entity.m_RenderTexture.IsNullTexture() && Entity.m_RenderTexture.Id() == TextureId)
+			Entity.m_RenderTexture.Invalidate();
+		pGraphics->UnloadTexture(&Texture);
+	}
+	Entity.m_RenderTexture.Invalidate();
+}
 
 // IDs of the tabs in the Assets menu
 enum
@@ -55,14 +86,29 @@ void CMenus::LoadEntities(SCustomEntities *pEntitiesItem, void *pUser)
 	}
 	else
 	{
+		char aFolderPath[IO_MAX_PATH_LENGTH];
+		str_format(aFolderPath, sizeof(aFolderPath), "assets/entities/%s", pEntitiesItem->m_aName);
+		const bool IsFolder = pThis->Storage()->FolderExists(aFolderPath, IStorage::TYPE_ALL);
+		bool FallbackLoaded = false;
+		IGraphics::CTextureHandle FallbackTexture;
+
 		for(int i = 0; i < MAP_IMAGE_MOD_TYPE_COUNT; ++i)
 		{
-			str_format(aPath, sizeof(aPath), "assets/entities/%s/%s.png", pEntitiesItem->m_aName, gs_apModEntitiesNames[i]);
-			pEntitiesItem->m_aImages[i].m_Texture = pThis->Graphics()->LoadTexture(aPath, IStorage::TYPE_ALL);
-			if(pEntitiesItem->m_aImages[i].m_Texture.IsNullTexture())
+			if(IsFolder)
 			{
-				str_format(aPath, sizeof(aPath), "assets/entities/%s.png", pEntitiesItem->m_aName);
+				str_format(aPath, sizeof(aPath), "assets/entities/%s/%s.png", pEntitiesItem->m_aName, gs_apModEntitiesNames[i]);
 				pEntitiesItem->m_aImages[i].m_Texture = pThis->Graphics()->LoadTexture(aPath, IStorage::TYPE_ALL);
+			}
+
+			if(!pEntitiesItem->m_aImages[i].m_Texture.IsValid() || pEntitiesItem->m_aImages[i].m_Texture.IsNullTexture())
+			{
+				if(!FallbackLoaded)
+				{
+					str_format(aPath, sizeof(aPath), "assets/entities/%s.png", pEntitiesItem->m_aName);
+					FallbackTexture = pThis->Graphics()->LoadTexture(aPath, IStorage::TYPE_ALL);
+					FallbackLoaded = true;
+				}
+				pEntitiesItem->m_aImages[i].m_Texture = FallbackTexture;
 			}
 			if(!pEntitiesItem->m_RenderTexture.IsValid() || pEntitiesItem->m_RenderTexture.IsNullTexture())
 				pEntitiesItem->m_RenderTexture = pEntitiesItem->m_aImages[i].m_Texture;
@@ -263,10 +309,7 @@ void CMenus::ClearCustomItems(int CurTab)
 	{
 		for(auto &Entity : m_vEntitiesList)
 		{
-			for(auto &Image : Entity.m_aImages)
-			{
-				Graphics()->UnloadTexture(&Image.m_Texture);
-			}
+			AssetsUnloadEntitiesPreview(Entity, Graphics());
 		}
 		m_vEntitiesList.clear();
 
@@ -639,7 +682,7 @@ void CMenus::RenderSettingsAssets(CUIRect MainView)
 		Storage()->CreateFolder(aBufFull, IStorage::TYPE_SAVE);
 		Client()->ViewFile(aBuf);
 	}
-	GameClient()->m_Tooltips.DoToolTip(&s_AssetsDirId, &DirectoryButton, Localize("Open the directory to add custom assets"));
+	Ui()->DoToolTip(&s_AssetsDirId, &DirectoryButton, Localize("Open the directory to add custom assets"));
 
 	TextRender()->SetFontPreset(EFontPreset::ICON_FONT);
 	TextRender()->SetRenderFlags(ETextRenderFlags::TEXT_RENDER_FLAG_ONLY_ADVANCE_WIDTH | ETextRenderFlags::TEXT_RENDER_FLAG_NO_X_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_Y_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_PIXEL_ALIGNMENT | ETextRenderFlags::TEXT_RENDER_FLAG_NO_OVERSIZE);

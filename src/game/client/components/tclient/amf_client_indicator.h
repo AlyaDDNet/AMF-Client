@@ -5,6 +5,8 @@
 #include <engine/graphics.h>
 #include <engine/shared/protocol.h>
 
+#include "amf_client_indicator_policy.h"
+
 class CUIRect;
 
 class CAmfClientIndicator : public CComponent
@@ -18,7 +20,7 @@ public:
 	void OnStateChange(int NewState, int OldState) override;
 
 	bool IsPlayerAmf(int ClientId) const;
-	IGraphics::CTextureHandle Texture() const { return m_Texture; }
+	IGraphics::CTextureHandle Texture() const;
 	bool CanRender(int ClientId) const;
 	bool CanRenderInWorld(int ClientId) const;
 	bool GetPlayerVersionLabel(int ClientId, char *pVersion, int VersionSize) const;
@@ -26,7 +28,10 @@ public:
 	void RenderIcon(const CUIRect &Rect, float Alpha = 1.0f) const;
 
 private:
-	IGraphics::CTextureHandle m_Texture;
+	bool UseLunarTexture() const;
+	IGraphics::CTextureHandle m_ClassicTexture;
+	IGraphics::CTextureHandle m_LunarTexture;
+	float m_LunarAspect = 1.0f;
 	mutable bool m_aDebugRenderedWorld[MAX_CLIENTS];
 };
 

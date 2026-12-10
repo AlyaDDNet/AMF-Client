@@ -9,6 +9,7 @@
 #include <base/sphore.h>
 #include <base/str.h>
 #include <base/thread.h>
+#include <base/time.h>
 
 #include <engine/shared/config.h>
 #include <engine/shared/localization.h>
@@ -48,7 +49,9 @@
 #include <engine/graphics.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdlib>
 
 class IStorage;
 
@@ -70,7 +73,9 @@ void CCommandProcessorFragment_SDL::Cmd_Shutdown(const SCommand_Shutdown *pComma
 void CCommandProcessorFragment_SDL::Cmd_Swap(const CCommandBuffer::SCommand_Swap *pCommand)
 {
 	if(m_GLContext)
+	{
 		SDL_GL_SwapWindow(m_pWindow);
+	}
 }
 
 void CCommandProcessorFragment_SDL::Cmd_VSync(const CCommandBuffer::SCommand_VSync *pCommand)
@@ -1102,7 +1107,13 @@ int CGraphicsBackend_SDL_GL::Init(const char *pName, int *pScreen, int *pWidth, 
 	CVideoMode aModes[256];
 	int ModesCount = 0;
 	int IndexOfResolution = -1;
-	GetVideoModes(aModes, std::size(aModes), &ModesCount, 1, *pDesktopWidth, *pDesktopHeight, *pScreen);
+	if(g_Config.m_GfxFullscreen != 0)
+	{
+		// Windowed startup does not need to validate against fullscreen modes. The
+		// result is only used to select a fullscreen resolution or handle an
+		// oversized saved window, which is handled as unsupported when ModesCount is 0.
+		GetVideoModes(aModes, std::size(aModes), &ModesCount, 1, *pDesktopWidth, *pDesktopHeight, *pScreen);
+	}
 
 	for(int i = 0; i < ModesCount; i++)
 	{

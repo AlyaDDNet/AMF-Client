@@ -12,6 +12,7 @@
 #include <game/client/skin.h>
 
 #include <chrono>
+#include <cstdint>
 #include <list>
 #include <optional>
 #include <set>
@@ -76,6 +77,10 @@ public:
 			 * Skin should be downloaded (or loaded from downloadedskins).
 			 */
 			DOWNLOAD,
+			/**
+			 * Skin should be loaded from the downloaded skin cache.
+			 */
+			CACHED,
 		};
 
 		enum class EState
@@ -136,6 +141,8 @@ public:
 		bool m_Vanilla;
 		bool m_Special;
 		bool m_AlwaysLoaded;
+		bool m_CacheAvailable;
+		bool m_CacheOnly;
 
 		EState m_State = EState::UNLOADED;
 		std::unique_ptr<CSkin> m_pSkin = nullptr;
@@ -154,6 +161,7 @@ public:
 		 */
 		std::optional<std::list<std::string_view>::iterator> m_UsageEntryIterator;
 
+		bool IsSuppressedForGame() const;
 		EState DetermineInitialState() const;
 		void SetState(EState State);
 	};
@@ -246,6 +254,7 @@ public:
 	const CSkinContainer *FindContainerOrNullptr(const char *pName);
 	const CSkin *FindOrNullptr(const char *pName);
 	const CSkin *Find(const char *pName);
+	std::uint64_t Revision() const { return m_Revision; }
 
 	void AddFavorite(const char *pName);
 	void RemoveFavorite(const char *pName);
@@ -273,13 +282,14 @@ private:
 	class CSkinLoadJob : public CAbstractSkinLoadJob
 	{
 	public:
-		CSkinLoadJob(CSkins *pSkins, const char *pName, int StorageType);
+		CSkinLoadJob(CSkins *pSkins, const char *pName, int StorageType, bool Cached);
 
 	protected:
 		void Run() override;
 
 	private:
 		int m_StorageType;
+		bool m_Cached;
 	};
 
 	class CSkinDownloadJob : public CAbstractSkinLoadJob
@@ -298,7 +308,9 @@ private:
 	};
 
 	std::unordered_map<std::string_view, std::unique_ptr<CSkinContainer>> m_Skins;
+	std::uint64_t m_Revision = 1;
 	std::optional<std::chrono::nanoseconds> m_ContainerUpdateTime;
+	bool m_HasPendingFinishedSkins = false;
 	/**
 	 * Sorted from most recently to least recently used. Must be kept synchronized with the skin containers.
 	 * Only contains pending and loaded skins as only these are unloaded.
@@ -319,7 +331,7 @@ private:
 
 	void UpdateUnloadSkins(CSkinLoadingStats &Stats);
 	void UpdateStartLoading(CSkinLoadingStats &Stats);
-	void UpdateFinishLoading(CSkinLoadingStats &Stats, std::chrono::nanoseconds StartTime, std::chrono::nanoseconds MaxTime);
+	void UpdateFinishLoading(CSkinLoadingStats &Stats, std::chrono::nanoseconds StartTime);
 
 	static void ConAddFavoriteSkin(IConsole::IResult *pResult, void *pUserData);
 	static void ConRemFavoriteSkin(IConsole::IResult *pResult, void *pUserData);

@@ -57,14 +57,12 @@ void CRealtimeMusicVisualizer::RefreshConfig()
 
 void CRealtimeMusicVisualizer::SetPlaybackHint(const SVisualizerPlaybackHint &Hint)
 {
-	RefreshConfig();
 	if(IVisualizerSource *pSource = m_Source.Get())
 		pSource->SetPlaybackHint(Hint);
 }
 
 bool CRealtimeMusicVisualizer::PollFrame(SVisualizerFrame &OutFrame)
 {
-	RefreshConfig();
 	IVisualizerSource *pSource = m_Source.Get();
 	if(!pSource)
 	{

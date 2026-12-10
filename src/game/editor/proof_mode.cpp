@@ -53,18 +53,21 @@ void CProofMode::InitMenuBackgroundPositions()
 	std::array<vec2, CMenuBackground::NUM_POS> aBackgroundPositions = GenerateMenuBackgroundPositions();
 	State.m_vMenuBackgroundPositions.assign(aBackgroundPositions.begin(), aBackgroundPositions.end());
 
-	for(int y = 0; y < Map()->m_pGameLayer->m_Height; ++y)
+	if(Map()->m_pGameLayer)
 	{
-		for(int x = 0; x < Map()->m_pGameLayer->m_Width; ++x)
+		for(int y = 0; y < Map()->m_pGameLayer->m_Height; ++y)
 		{
-			CTile Tile = Map()->m_pGameLayer->GetTile(x, y);
-			if(Tile.m_Index >= TILE_TIME_CHECKPOINT_FIRST && Tile.m_Index <= TILE_TIME_CHECKPOINT_LAST)
+			for(int x = 0; x < Map()->m_pGameLayer->m_Width; ++x)
 			{
-				int ArrayIndex = std::clamp<int>((Tile.m_Index - TILE_TIME_CHECKPOINT_FIRST), 0, CMenuBackground::NUM_POS);
-				State.m_vMenuBackgroundPositions[ArrayIndex] = vec2(x * 32.0f + 16.0f, y * 32.0f + 16.0f);
-			}
+				CTile Tile = Map()->m_pGameLayer->GetTile(x, y);
+				if(Tile.m_Index >= TILE_TIME_CHECKPOINT_FIRST && Tile.m_Index <= TILE_TIME_CHECKPOINT_LAST)
+				{
+					int ArrayIndex = std::clamp<int>((Tile.m_Index - TILE_TIME_CHECKPOINT_FIRST), 0, CMenuBackground::NUM_POS);
+					State.m_vMenuBackgroundPositions[ArrayIndex] = vec2(x * 32.0f + 16.0f, y * 32.0f + 16.0f);
+				}
 
-			x += Tile.m_Skip;
+				x += Tile.m_Skip;
+			}
 		}
 	}
 

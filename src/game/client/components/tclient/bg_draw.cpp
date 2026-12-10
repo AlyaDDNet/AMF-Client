@@ -12,6 +12,7 @@
 
 #include <game/client/animstate.h>
 #include <game/client/components/tclient/bg_draw_file.h>
+#include <game/client/components/tclient/amf_bestclient_port_policy.h>
 #include <game/client/gameclient.h>
 #include <game/client/render.h>
 #include <game/localization.h>
@@ -506,6 +507,11 @@ void CBgDraw::OnConsoleInit()
 void CBgDraw::OnRender()
 {
 	if(Client()->State() != IClient::STATE_ONLINE && Client()->State() != IClient::STATE_DEMOPLAYBACK)
+		return;
+
+	const bool HasInput = m_aInputData[0] != InputMode::NONE || m_aInputData[1] != InputMode::NONE ||
+		m_apActiveItems[0].has_value() || m_apActiveItems[1].has_value();
+	if(AmfBestClientPortPolicy::ShouldSkipEmptyBackgroundDraw(m_pvItems->empty(), HasInput))
 		return;
 
 	Graphics()->TextureClear();

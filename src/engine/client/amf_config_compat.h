@@ -27,11 +27,14 @@ class CAmfConfigCompatibility
 	bool m_RenamedAmfConfigMigrated = false;
 	bool m_LegacyAmfDiscordRpcSeen = false;
 	bool m_AmfDiscordRpcLoaded = false;
+	bool m_UiScaleLoaded = false;
+	IStorage *m_pStorage = nullptr;
 	int m_LegacyAmfDiscordRpc = 1;
 
 	static void ConMigrateLegacyConfig(IConsole::IResult *pResult, void *pUserData);
 	static void ConMigrateLegacyDiscordRpc(IConsole::IResult *pResult, void *pUserData);
 	static void ConchainAmfDiscordRpc(IConsole::IResult *pResult, void *pUserData, IConsole::FCommandCallback pfnCallback, void *pCallbackUserData);
+	static void ConchainUiScale(IConsole::IResult *pResult, void *pUserData, IConsole::FCommandCallback pfnCallback, void *pCallbackUserData);
 
 public:
 	CAmfConfigCompatibility();

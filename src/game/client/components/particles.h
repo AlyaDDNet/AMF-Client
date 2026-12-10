@@ -7,6 +7,8 @@
 
 #include <game/client/component.h>
 
+#include "particles_timing.h"
+
 // particles
 struct CParticle
 {
@@ -99,7 +101,7 @@ private:
 	int m_aFirstPart[NUM_GROUPS];
 
 	float m_FrictionFraction = 0.0f;
-	int64_t m_LastRenderTime = 0;
+	CParticleRenderClock m_RenderClock;
 
 	void RenderGroup(int Group);
 	void Update(float TimePassed);

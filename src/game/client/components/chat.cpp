@@ -25,11 +25,14 @@
 #include <game/client/components/scoreboard.h>
 #include <game/client/components/skins.h>
 #include <game/client/components/sounds.h>
+#include <game/client/components/tclient/amf_gradient.h>
 #include <game/client/components/tclient/colored_parts.h>
 #include <game/client/components/hud_layout.h>
 #include <game/client/gameclient.h>
 #include <game/client/smooth_ui.h>
 #include <game/localization.h>
+
+#include <array>
 
 char CChat::ms_aDisplayText[MAX_CHAT_LENGTH] = "";
 
@@ -51,6 +54,7 @@ CChat::CLine::CLine()
 {
 	m_TextContainerIndex.Reset();
 	m_QuadContainerIndex = -1;
+	m_vNicknameGradientColorSplits.reserve(128);
 }
 
 void CChat::CLine::Reset(CChat &This)
@@ -63,6 +67,20 @@ void CChat::CLine::Reset(CChat &This)
 	m_aName[0] = '\0';
 	m_Friend = false;
 	m_TimesRepeated = 0;
+	m_NicknameGradientAnimated = false;
+	m_NicknameGradientLastPhase = -1.0f;
+	m_NumNicknameGradientRanges = 0;
+	m_vNicknameGradientColorSplits.clear();
+	m_SystemNicknameGradientValid = false;
+	m_SystemNicknameResolvePending = false;
+	m_SystemNicknameGradientNeedsRecreate = false;
+	m_SystemNicknameByteOffset = 0;
+	m_SystemNicknameByteLength = 0;
+	m_SystemNicknameClientId = -1;
+	m_SystemNicknameClientGeneration = 0;
+	m_SystemNicknameLastResolveTick = -1;
+	m_SystemNicknameResolveAttempts = 0;
+	m_aSystemNickname[0] = '\0';
 	m_pManagedTeeRenderInfo = nullptr;
 	m_pTranslateResponse = nullptr;
 }
@@ -104,6 +122,110 @@ CChat::CChat()
 		}
 		return pStr;
 	});
+}
+
+void CChat::CaptureDepartedNicknameGradient(int ClientId)
+{
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+		return;
+	auto &Recent = m_aRecentlyDepartedNicknames[ClientId];
+	Recent = {};
+	const auto &ClientData = GameClient()->m_aClients[ClientId];
+	if(!AmfGradient::NicknamesEnabled() || !ClientData.m_Active || ClientData.m_aName[0] == '\0')
+		return;
+	str_copy(Recent.m_aName, ClientData.m_aName);
+	Recent.m_ClientGeneration = m_aClientGenerations[ClientId];
+	Recent.m_ExpiresAtTick = Client()->GameTick(g_Config.m_ClDummy) + 3;
+	Recent.m_Source = AmfGradient::CaptureNicknameGradientSource(ClientId, GameClient());
+	Recent.m_BaseColor = AmfGradient::NicknameGradientBaseColor(ClientId, GameClient(), TextRender()->DefaultTextColor());
+	Recent.m_Valid = true;
+}
+
+void CChat::OnClientDataRemoved(int ClientId)
+{
+	CaptureDepartedNicknameGradient(ClientId);
+	if(ClientId >= 0 && ClientId < MAX_CLIENTS)
+		++m_aClientGenerations[ClientId];
+}
+
+void CChat::OnClientSlotActivated(int ClientId)
+{
+	if(ClientId >= 0 && ClientId < MAX_CLIENTS)
+		++m_aClientGenerations[ClientId];
+}
+
+void CChat::OnClientIdentityChanged(int ClientId)
+{
+	CaptureDepartedNicknameGradient(ClientId);
+	if(ClientId >= 0 && ClientId < MAX_CLIENTS)
+		++m_aClientGenerations[ClientId];
+}
+
+bool CChat::TryResolveSystemNicknameGradient(CLine &Line)
+{
+	if(Line.m_ClientId != SERVER_MSG || !AmfGradient::NicknamesEnabled())
+		return false;
+
+	const int64_t CurrentTick = Client()->GameTick(g_Config.m_ClDummy);
+	std::array<std::string_view, MAX_CLIENTS * 2> aClientNames{};
+	std::array<bool, MAX_CLIENTS * 2> aClientEligible{};
+	std::array<int, MAX_CLIENTS * 2> aCandidateClientIds{};
+	std::array<bool, MAX_CLIENTS * 2> aCandidateIsDeparted{};
+	int NumCandidates = 0;
+	for(int ClientId = 0; ClientId < MAX_CLIENTS; ++ClientId)
+	{
+		const auto &ClientData = GameClient()->m_aClients[ClientId];
+		if(ClientData.m_Active && ClientData.m_aName[0] != '\0')
+		{
+			aClientNames[NumCandidates] = ClientData.m_aName;
+			aClientEligible[NumCandidates] = true;
+			aCandidateClientIds[NumCandidates] = ClientId;
+			++NumCandidates;
+		}
+
+		const auto &Recent = m_aRecentlyDepartedNicknames[ClientId];
+		if(Recent.m_Valid && Recent.m_ExpiresAtTick >= CurrentTick &&
+			AmfGradient::IsSystemNicknameLeaveMessageForName(Line.m_aText, Recent.m_aName))
+		{
+			aClientNames[NumCandidates] = Recent.m_aName;
+			aClientEligible[NumCandidates] = true;
+			aCandidateClientIds[NumCandidates] = ClientId;
+			aCandidateIsDeparted[NumCandidates] = true;
+			++NumCandidates;
+		}
+	}
+
+	const auto Match = AmfGradient::ResolveSystemMessageNickname(Line.m_aText,
+		aClientNames.data(), aClientEligible.data(), NumCandidates);
+	if(!Match.Valid() || Match.m_ByteLength >= (int)sizeof(Line.m_aSystemNickname))
+		return false;
+
+	const int ClientId = aCandidateClientIds[Match.m_ClientId];
+	const auto &ClientData = GameClient()->m_aClients[ClientId];
+	const auto &Recent = m_aRecentlyDepartedNicknames[ClientId];
+	if(!aCandidateIsDeparted[Match.m_ClientId] && ClientData.m_Active && ClientData.m_aName[0] != '\0')
+	{
+		Line.m_SystemNicknameGradientSource = AmfGradient::CaptureNicknameGradientSource(ClientId, GameClient());
+		Line.m_SystemNicknameGradientBaseColor = AmfGradient::NicknameGradientBaseColor(ClientId, GameClient(), TextRender()->DefaultTextColor());
+		Line.m_SystemNicknameClientGeneration = m_aClientGenerations[ClientId];
+	}
+	else if(aCandidateIsDeparted[Match.m_ClientId] && Recent.m_Valid && Recent.m_ExpiresAtTick >= CurrentTick)
+	{
+		Line.m_SystemNicknameGradientSource = Recent.m_Source;
+		Line.m_SystemNicknameGradientBaseColor = Recent.m_BaseColor;
+		Line.m_SystemNicknameClientGeneration = Recent.m_ClientGeneration;
+	}
+	else
+		return false;
+
+	Line.m_SystemNicknameByteOffset = Match.m_ByteOffset;
+	Line.m_SystemNicknameByteLength = Match.m_ByteLength;
+	Line.m_SystemNicknameClientId = ClientId;
+	str_truncate(Line.m_aSystemNickname, sizeof(Line.m_aSystemNickname), Line.m_aText + Match.m_ByteOffset, Match.m_ByteLength);
+	Line.m_SystemNicknameGradientValid = true;
+	Line.m_SystemNicknameResolvePending = false;
+	Line.m_SystemNicknameGradientNeedsRecreate = true;
+	return true;
 }
 
 bool CChat::ChatInteractionActive() const
@@ -457,19 +579,6 @@ void CChat::RenderSmoothHudContextMenu(float Width, float Height)
 	const float Alpha = m_SmoothHudContextAlpha;
 
 	CUIRect MenuRect = {m_SmoothHudContextX, m_SmoothHudContextY, MenuWidth, MenuHeight};
-	if(g_Config.m_AmfSmoothHud && g_Config.m_AmfAnimBlur && g_Config.m_AmfAnimBlurRadius > 0)
-	{
-		// A deliberately inexpensive visual analogue of backdrop blur. It is a
-		// single dimmed container behind an animated popup, never a framebuffer
-		// pass, so it cannot blur text, the caret, or the DDNet UI cursor.
-		CUIRect Backdrop = MenuRect;
-		const float Spread = std::min((float)g_Config.m_AmfAnimBlurRadius * 0.25f, 3.0f);
-		Backdrop.x -= Spread;
-		Backdrop.y -= Spread;
-		Backdrop.w += Spread * 2.0f;
-		Backdrop.h += Spread * 2.0f;
-		Backdrop.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.035f * g_Config.m_AmfAnimBlurRadius * Alpha), IGraphics::CORNER_ALL, 3.0f);
-	}
 	MenuRect.Draw(ColorRGBA(0.28f, 0.40f, 0.64f, 0.78f * Alpha), IGraphics::CORNER_ALL, 2.0f);
 	CUIRect MenuInner;
 	MenuRect.Margin(1.0f, &MenuInner);
@@ -539,6 +648,11 @@ void CChat::OnWindowResize()
 void CChat::Reset()
 {
 	ClearLines();
+	for(int ClientId = 0; ClientId < MAX_CLIENTS; ++ClientId)
+	{
+		m_aRecentlyDepartedNicknames[ClientId] = {};
+		++m_aClientGenerations[ClientId];
+	}
 
 	m_Show = false;
 	m_CompletionUsed = false;
@@ -1308,6 +1422,16 @@ void CChat::AddLine(int ClientId, int Team, const char *pLine)
 	CurrentLine.m_Highlighted = Highlighted;
 
 	str_copy(CurrentLine.m_aText, pLine);
+	if(CurrentLine.m_ClientId == SERVER_MSG && AmfGradient::NicknamesEnabled())
+	{
+		const int64_t CurrentTick = Client()->GameTick(g_Config.m_ClDummy);
+		if(!TryResolveSystemNicknameGradient(CurrentLine) && AmfGradient::IsPotentialSystemNicknameJoinMessage(CurrentLine.m_aText))
+		{
+			CurrentLine.m_SystemNicknameResolvePending = true;
+			CurrentLine.m_SystemNicknameLastResolveTick = CurrentTick;
+			CurrentLine.m_SystemNicknameResolveAttempts = 1;
+		}
+	}
 
 	if(CurrentLine.m_ClientId == SERVER_MSG)
 	{
@@ -1368,6 +1492,26 @@ void CChat::AddLine(int ClientId, int Team, const char *pLine)
 		{
 			CurrentLine.m_Friend = LineAuthor.m_Friend;
 			CurrentLine.m_pManagedTeeRenderInfo = GameClient()->CreateManagedTeeRenderInfo(LineAuthor);
+		}
+		if(AmfGradient::NicknamesEnabled() && LineAuthor.m_Active && CurrentLine.m_aName[0] != '\0')
+		{
+			const char *pNickname = CurrentLine.m_aName;
+			if(CurrentLine.m_Whisper)
+			{
+				const char *pSeparator = str_find(pNickname, " ");
+				if(pSeparator != nullptr)
+					pNickname = pSeparator + 1;
+			}
+			if(str_comp(pNickname, LineAuthor.m_aName) == 0)
+			{
+				auto &Range = CurrentLine.m_aNicknameGradientRanges[0];
+				str_copy(Range.m_aNickname, pNickname);
+				Range.m_ClientId = ClientId;
+				Range.m_ClientGeneration = m_aClientGenerations[ClientId];
+				Range.m_Source = AmfGradient::CaptureNicknameGradientSource(ClientId, GameClient());
+				Range.m_BaseColor = AmfGradient::NicknameGradientBaseColor(ClientId, GameClient(), TextRender()->DefaultTextColor());
+				CurrentLine.m_NumNicknameGradientRanges = 1;
+			}
 		}
 	}
 
@@ -1443,9 +1587,14 @@ void CChat::OnPrepareLines(float x, float y)
 	const bool IsScoreBoardOpen = GameClient()->m_Scoreboard.IsShown() && (Graphics()->ScreenAspect() > 1.7f); // only assume scoreboard when screen ratio is widescreen(something around 16:9)
 	const bool ShowLargeArea = m_Show || (m_Mode != MODE_NONE && g_Config.m_ClShowChat == 1) || g_Config.m_ClShowChat == 2;
 	const bool LayoutChanged = LayoutOverride && (x != m_PrevHudLayoutX || y != m_PrevHudLayoutY || Layout.m_Scale != m_PrevHudLayoutScale || !m_PrevHudLayoutEnabled);
-	const bool ForceRecreate = IsScoreBoardOpen != m_PrevScoreBoardShowed || ShowLargeArea != m_PrevShowChat || LayoutChanged;
+	const std::uint64_t NicknameGradientSettingsSignature = AmfGradient::NicknameSettingsSignature();
+	const bool NicknameGradientSettingsChanged = NicknameGradientSettingsSignature != m_PrevNicknameGradientSettingsSignature;
+	const bool NicknameGradientAnimated = AmfGradient::NicknamesEnabled() && g_Config.m_AmfGradientNicknameAnimateSpeed > 0;
+	const float NicknameGradientPhase = AmfGradient::NicknameAnimationPhase(Client()->GlobalTime(), g_Config.m_AmfGradientNicknameAnimateSpeed);
+	const bool ForceRecreate = IsScoreBoardOpen != m_PrevScoreBoardShowed || ShowLargeArea != m_PrevShowChat || LayoutChanged || NicknameGradientSettingsChanged;
 	m_PrevScoreBoardShowed = IsScoreBoardOpen;
 	m_PrevShowChat = ShowLargeArea;
+	m_PrevNicknameGradientSettingsSignature = NicknameGradientSettingsSignature;
 	m_PrevHudLayoutX = x;
 	m_PrevHudLayoutY = y;
 	m_PrevHudLayoutScale = Layout.m_Scale;
@@ -1479,11 +1628,67 @@ void CChat::OnPrepareLines(float x, float y)
 		if(Now > Line.m_Time + 16 * time_freq() && !m_PrevShowChat)
 			break;
 
-		if(Line.m_TextContainerIndex.Valid() && !ForceRecreate)
+		bool SystemNicknameResolved = false;
+		const int64_t CurrentGameTick = Client()->GameTick(g_Config.m_ClDummy);
+		if(Line.m_SystemNicknameResolvePending && Line.m_SystemNicknameResolveAttempts < 3 && CurrentGameTick != Line.m_SystemNicknameLastResolveTick)
+		{
+			Line.m_SystemNicknameLastResolveTick = CurrentGameTick;
+			++Line.m_SystemNicknameResolveAttempts;
+			SystemNicknameResolved = TryResolveSystemNicknameGradient(Line);
+			if(!SystemNicknameResolved && Line.m_SystemNicknameResolveAttempts >= 3)
+				Line.m_SystemNicknameResolvePending = false;
+		}
+		SystemNicknameResolved |= Line.m_SystemNicknameGradientNeedsRecreate;
+		Line.m_SystemNicknameGradientNeedsRecreate = false;
+
+		const bool RecreateLine = ForceRecreate || SystemNicknameResolved;
+		if(Line.m_TextContainerIndex.Valid() && !RecreateLine)
+		{
+			if(Line.m_NicknameGradientAnimated &&
+				AmfGradient::ShouldUpdateNicknameAnimation(true, true, Line.m_NicknameGradientLastPhase, NicknameGradientPhase))
+			{
+				Line.m_vNicknameGradientColorSplits.clear();
+				for(int RangeIndex = 0; RangeIndex < Line.m_NumNicknameGradientRanges; ++RangeIndex)
+				{
+					const auto &Range = Line.m_aNicknameGradientRanges[RangeIndex];
+					AmfGradient::AppendNicknameColorSplits(Line.m_vNicknameGradientColorSplits,
+						Range.m_aNickname, Range.m_ByteOffset, Range.m_Source, Range.m_BaseColor, NicknameGradientPhase);
+				}
+				TextRender()->UpdateTextContainerColorSplits(Line.m_TextContainerIndex, Line.m_vNicknameGradientColorSplits);
+				Line.m_NicknameGradientLastPhase = NicknameGradientPhase;
+			}
 			continue;
+		}
 
 		TextRender()->DeleteTextContainer(Line.m_TextContainerIndex);
 		Graphics()->DeleteQuadContainer(Line.m_QuadContainerIndex);
+		const auto PreviousGradientRanges = Line.m_aNicknameGradientRanges;
+		const int PreviousGradientRangeCount = Line.m_NumNicknameGradientRanges;
+		Line.m_NumNicknameGradientRanges = 0;
+		const auto AppendLineText = [&](CTextCursor &Cursor, const char *pSegment) {
+			TextRender()->CreateOrAppendTextContainer(Line.m_TextContainerIndex, &Cursor, pSegment);
+		};
+		bool NicknameGradientApplied = false;
+		const auto AppendGradientNickname = [&](CTextCursor &Cursor, const char *pNickname, int NicknameByteOffset, int ClientId,
+			const AmfGradient::CNicknameGradientSource &Source, std::uint64_t ClientGeneration, const ColorRGBA &BaseColor) {
+			if(!AmfGradient::NicknamesEnabled() || Line.m_NumNicknameGradientRanges >= (int)Line.m_aNicknameGradientRanges.size())
+				return false;
+			const std::size_t SplitCount = Cursor.m_vColorSplits.size();
+			const int OriginalCharCount = Cursor.m_CharCount;
+			Cursor.m_CharCount += NicknameByteOffset;
+			AmfGradient::AppendNicknameColorSplits(Cursor, pNickname, Source, BaseColor, NicknameGradientPhase);
+			Cursor.m_CharCount = OriginalCharCount;
+			if(Cursor.m_vColorSplits.size() == SplitCount)
+				return false;
+			auto &Range = Line.m_aNicknameGradientRanges[Line.m_NumNicknameGradientRanges++];
+			str_copy(Range.m_aNickname, pNickname);
+			Range.m_ByteOffset = OriginalCharCount + NicknameByteOffset;
+			Range.m_ClientId = ClientId;
+			Range.m_ClientGeneration = ClientGeneration;
+			Range.m_Source = Source;
+			Range.m_BaseColor = BaseColor;
+			return true;
+		};
 
 		char aClientId[16] = "";
 		if(g_Config.m_ClShowIds && Line.m_ClientId >= 0 && Line.m_aName[0] != '\0')
@@ -1632,7 +1837,7 @@ void CChat::OnPrepareLines(float x, float y)
 			if(Line.m_Friend && g_Config.m_ClMessageFriend)
 			{
 				TextRender()->TextColor(color_cast<ColorRGBA>(ColorHSLA(g_Config.m_ClMessageFriendColor)).WithAlpha(1.0f));
-				TextRender()->CreateOrAppendTextContainer(Line.m_TextContainerIndex, &LineCursor, "♥ ");
+				AppendLineText(LineCursor, "♥ ");
 			}
 		}
 
@@ -1660,19 +1865,76 @@ void CChat::OnPrepareLines(float x, float y)
 			NameColor = ColorRGBA(0.8f, 0.8f, 0.8f, 1.0f);
 
 		TextRender()->TextColor(NameColor);
-		TextRender()->CreateOrAppendTextContainer(Line.m_TextContainerIndex, &LineCursor, aClientId);
-		TextRender()->CreateOrAppendTextContainer(Line.m_TextContainerIndex, &LineCursor, Line.m_aName);
+		AppendLineText(LineCursor, aClientId);
+		if(Line.m_ClientId >= 0 && Line.m_aName[0] != '\0')
+		{
+			const char *pNickname = Line.m_aName;
+			int NicknameByteOffset = 0;
+			bool HasNickname = !Line.m_Whisper;
+			if(Line.m_Whisper)
+			{
+				const char *pSeparator = str_find(pNickname, " ");
+				if(pSeparator != nullptr)
+				{
+					pNickname = pSeparator + 1;
+					NicknameByteOffset = (int)(pNickname - Line.m_aName);
+					HasNickname = true;
+				}
+			}
+			bool NameAppended = false;
+			if(HasNickname)
+			{
+				AmfGradient::CNicknameGradientSource Source;
+				ColorRGBA GradientBaseColor = TextRender()->DefaultTextColor();
+				std::uint64_t ClientGeneration = m_aClientGenerations[Line.m_ClientId];
+				bool HaveSource = false;
+				for(int RangeIndex = 0; RangeIndex < PreviousGradientRangeCount; ++RangeIndex)
+				{
+					const auto &PreviousRange = PreviousGradientRanges[RangeIndex];
+					if(PreviousRange.m_ClientId == Line.m_ClientId && str_comp(PreviousRange.m_aNickname, pNickname) == 0)
+					{
+						Source = PreviousRange.m_Source;
+						GradientBaseColor = PreviousRange.m_BaseColor;
+						ClientGeneration = PreviousRange.m_ClientGeneration;
+						HaveSource = true;
+						break;
+					}
+				}
+			if(!HaveSource && GameClient()->m_aClients[Line.m_ClientId].m_Active &&
+				str_comp(pNickname, GameClient()->m_aClients[Line.m_ClientId].m_aName) == 0)
+			{
+				Source = AmfGradient::CaptureNicknameGradientSource(Line.m_ClientId, GameClient());
+				GradientBaseColor = AmfGradient::NicknameGradientBaseColor(Line.m_ClientId, GameClient(), TextRender()->DefaultTextColor());
+				HaveSource = true;
+			}
+			if(HaveSource)
+			{
+				AmfGradient::CNicknameColorSplitScope NicknameColorScope(LineCursor);
+				NameAppended = AppendGradientNickname(LineCursor, pNickname, NicknameByteOffset, Line.m_ClientId,
+					Source, ClientGeneration, GradientBaseColor);
+				if(NameAppended)
+				{
+					AppendLineText(LineCursor, Line.m_aName);
+					NicknameGradientApplied = true;
+				}
+			}
+			}
+			if(!NameAppended)
+				AppendLineText(LineCursor, Line.m_aName);
+		}
+		else
+			AppendLineText(LineCursor, Line.m_aName);
 
 		if(Line.m_TimesRepeated > 0)
 		{
 			TextRender()->TextColor(1.0f, 1.0f, 1.0f, 0.3f);
-			TextRender()->CreateOrAppendTextContainer(Line.m_TextContainerIndex, &LineCursor, aCount);
+			AppendLineText(LineCursor, aCount);
 		}
 
 		if(Line.m_ClientId >= 0 && Line.m_aName[0] != '\0')
 		{
 			TextRender()->TextColor(NameColor);
-			TextRender()->CreateOrAppendTextContainer(Line.m_TextContainerIndex, &LineCursor, ": ");
+			AppendLineText(LineCursor, ": ");
 		}
 
 		ColorRGBA Color;
@@ -1697,10 +1959,20 @@ void CChat::OnPrepareLines(float x, float y)
 			AppendCursor.m_StartX = LineCursor.m_X;
 			AppendCursor.m_LineWidth -= LineCursor.m_LongestLineWidth;
 		}
+		const auto AppendSystemGradientText = [&](const char *pSegment) {
+			AmfGradient::CNicknameColorSplitScope SystemNicknameColorScope(AppendCursor);
+			const bool Applied = Line.m_ClientId == SERVER_MSG && ColoredParts.Colors().empty() &&
+				Line.m_SystemNicknameGradientValid && str_comp(pText, Line.m_aText) == 0 &&
+				AppendGradientNickname(AppendCursor, Line.m_aSystemNickname, Line.m_SystemNicknameByteOffset,
+					Line.m_SystemNicknameClientId, Line.m_SystemNicknameGradientSource,
+					Line.m_SystemNicknameClientGeneration, Line.m_SystemNicknameGradientBaseColor);
+			AppendLineText(AppendCursor, pSegment);
+			return Applied;
+		};
 
 		if(pTranslatedText)
 		{
-			TextRender()->CreateOrAppendTextContainer(Line.m_TextContainerIndex, &AppendCursor, pTranslatedText);
+			AppendLineText(AppendCursor, pTranslatedText);
 			if(pTranslatedLanguage)
 			{
 				ColorRGBA ColorLang = Color;
@@ -1708,41 +1980,43 @@ void CChat::OnPrepareLines(float x, float y)
 				ColorLang.g *= 0.8f;
 				ColorLang.b *= 0.8f;
 				TextRender()->TextColor(ColorLang);
-				TextRender()->CreateOrAppendTextContainer(Line.m_TextContainerIndex, &AppendCursor, " [");
-				TextRender()->CreateOrAppendTextContainer(Line.m_TextContainerIndex, &AppendCursor, pTranslatedLanguage);
-				TextRender()->CreateOrAppendTextContainer(Line.m_TextContainerIndex, &AppendCursor, "]");
+				AppendLineText(AppendCursor, " [");
+				AppendLineText(AppendCursor, pTranslatedLanguage);
+				AppendLineText(AppendCursor, "]");
 			}
 			ColorRGBA ColorSub = Color;
 			ColorSub.r *= 0.7f;
 			ColorSub.g *= 0.7f;
 			ColorSub.b *= 0.7f;
 			TextRender()->TextColor(ColorSub);
-			TextRender()->CreateOrAppendTextContainer(Line.m_TextContainerIndex, &AppendCursor, "\n");
+			AppendLineText(AppendCursor, "\n");
 			AppendCursor.m_FontSize *= 0.8f;
-			TextRender()->CreateOrAppendTextContainer(Line.m_TextContainerIndex, &AppendCursor, pText);
+			NicknameGradientApplied |= AppendSystemGradientText(pText);
 			AppendCursor.m_FontSize /= 0.8f;
 			TextRender()->TextColor(Color);
 		}
 		else if(pTranslatedError)
 		{
-			TextRender()->CreateOrAppendTextContainer(Line.m_TextContainerIndex, &AppendCursor, pText);
+			NicknameGradientApplied |= AppendSystemGradientText(pText);
 			ColorRGBA ColorSub = Color;
 			ColorSub.r = 0.7f;
 			ColorSub.g = 0.6f;
 			ColorSub.b = 0.6f;
 			TextRender()->TextColor(ColorSub);
-			TextRender()->CreateOrAppendTextContainer(Line.m_TextContainerIndex, &AppendCursor, "\n");
+			AppendLineText(AppendCursor, "\n");
 			AppendCursor.m_FontSize *= 0.8f;
-			TextRender()->CreateOrAppendTextContainer(Line.m_TextContainerIndex, &AppendCursor, pTranslatedError);
+			AppendLineText(AppendCursor, pTranslatedError);
 			AppendCursor.m_FontSize /= 0.8f;
 			TextRender()->TextColor(Color);
 		}
 		else
 		{
 			ColoredParts.AddSplitsToCursor(AppendCursor);
-			TextRender()->CreateOrAppendTextContainer(Line.m_TextContainerIndex, &AppendCursor, pText);
+			NicknameGradientApplied |= AppendSystemGradientText(pText);
 			AppendCursor.m_vColorSplits.clear();
 		}
+		Line.m_NicknameGradientAnimated = NicknameGradientApplied && NicknameGradientAnimated;
+		Line.m_NicknameGradientLastPhase = Line.m_NicknameGradientAnimated ? NicknameGradientPhase : -1.0f;
 
 		if(!g_Config.m_ClChatOld && (Line.m_aText[0] != '\0' || Line.m_aName[0] != '\0'))
 		{
@@ -2165,11 +2439,7 @@ void CChat::OnRender()
 				float OffsetTeeY = TeeSize / 2.0f;
 				float FullHeightMinusTee = RowHeight - TeeSize;
 
-				const CAnimState *pIdleState = CAnimState::GetIdle();
-				vec2 OffsetToMid;
-				CRenderTools::GetRenderTeeOffsetToRenderedTee(pIdleState, &TeeRenderInfo, OffsetToMid);
-				vec2 TeeRenderPos(x + (RealMsgPaddingX + TeeSize) / 2.0f, AnimatedRenderY + OffsetTeeY + FullHeightMinusTee / 2.0f + OffsetToMid.y);
-				RenderTools()->RenderTee(pIdleState, &TeeRenderInfo, EMOTE_NORMAL, vec2(1, 0.1f), TeeRenderPos, Blend);
+				RenderTools()->RenderIdleTeeAtCenter(&TeeRenderInfo, vec2(x + (RealMsgPaddingX + TeeSize) / 2.0f, AnimatedRenderY + OffsetTeeY + FullHeightMinusTee / 2.0f), EMOTE_NORMAL, vec2(1, 0.1f), Blend);
 			}
 
 			const ColorRGBA TextColor = TextRender()->DefaultTextColor().WithMultipliedAlpha(Blend);
