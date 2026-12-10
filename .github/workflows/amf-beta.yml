@@ -149,6 +149,8 @@ jobs:
           sudo apt-get install -y cmake ninja-build pkg-config libdbus-1-dev libpulse-dev libsdl2-dev libglew-dev libfreetype6-dev libpng-dev libsqlite3-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libx264-dev libnotify-dev libogg-dev libopus-dev libopusfile-dev libwavpack-dev libcurl4-openssl-dev xvfb xauth
       - name: Refresh Linux curl link stub for current source symbols
         run: python3 scripts/generate_fake_curl.py --output ddnet-libs/curl/linux/lib64/libcurl.so
+      - name: Test platform condition handling in CFG parity checker
+        run: python3 scripts/ci/test_cfg_parity.py
       - name: Compare platform configuration declarations
         run: |
           python3 scripts/ci/check_cfg_parity.py --allowlist scripts/ci/cfg-platform-differences.txt --output cfg-parity.json

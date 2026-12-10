@@ -8,11 +8,11 @@ from pathlib import Path
 
 PLATFORMS = ("windows", "linux", "android")
 PLATFORM_MACROS = {
-    "windows": {"CONF_PLATFORM_WINDOWS"},
-    "linux": {"CONF_PLATFORM_LINUX"},
-    "android": {"CONF_PLATFORM_ANDROID"},
+    "windows": {"CONF_PLATFORM_WINDOWS", "CONF_FAMILY_WINDOWS"},
+    "linux": {"CONF_PLATFORM_LINUX", "CONF_FAMILY_UNIX"},
+    "android": {"CONF_PLATFORM_ANDROID", "CONF_FAMILY_UNIX"},
 }
-ALL_PLATFORM_MACROS = set().union(*PLATFORM_MACROS.values())
+PLATFORM_MACRO_RE = re.compile(r"\b(?:CONF_PLATFORM|CONF_FAMILY)_[A-Za-z0-9_]+\b")
 
 
 def eval_condition(expr, platform):
@@ -20,11 +20,10 @@ def eval_condition(expr, platform):
 
     def defined(match):
         name = match.group(1) or match.group(2)
-        return str(name in PLATFORM_MACROS[platform] if name in ALL_PLATFORM_MACROS else True)
+        return str(name in PLATFORM_MACROS[platform] if PLATFORM_MACRO_RE.fullmatch(name) else True)
 
     expr = re.sub(r"defined\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)|defined\s+([A-Za-z_][A-Za-z0-9_]*)", defined, expr)
-    for macro in ALL_PLATFORM_MACROS:
-        expr = re.sub(r"\b" + re.escape(macro) + r"\b", str(macro in PLATFORM_MACROS[platform]), expr)
+    expr = PLATFORM_MACRO_RE.sub(lambda match: str(match.group(0) in PLATFORM_MACROS[platform]), expr)
     expr = expr.replace("&&", " and ").replace("||", " or ")
     expr = re.sub(r"(?<![=!])!(?!=)", " not ", expr)
     expr = re.sub(r"\b[A-Za-z_][A-Za-z0-9_]*\b", lambda m: m.group(0) if m.group(0) in {"True", "False", "and", "or", "not"} else "True", expr)
@@ -157,7 +156,7 @@ def main():
         "differences": differences,
         "duplicates": duplicates,
         "allowlist": allowlist,
-        "method": "source declarations filtered by CONF_PLATFORM_* preprocessor branches; complete macro signatures include default/range arguments",
+        "method": "source declarations filtered by CONF_PLATFORM_* and CONF_FAMILY_* preprocessor branches; complete macro signatures include default/range arguments",
     }
     print(json.dumps({"declarations": report["declarations"], "difference_count": len(differences), "duplicate_count": len(duplicates), "differences": differences, "duplicates": duplicates}, ensure_ascii=False, indent=2))
     if args.output:
