@@ -20,16 +20,16 @@ if(TARGET_OS STREQUAL "windows")
   endif()
   if(TARGET_CPU_ARCHITECTURE STREQUAL "arm64")
     set(CRASHDUMP_COPY_FILES
-      "${CRASHDUMP_EXTRA_LIBDIR}/exchndl.dll"
-      "${CRASHDUMP_EXTRA_LIBDIR}/mgwhelp.dll"
+      "${EXTRA_CRASHDUMP_LIBDIR}/exchndl.dll"
+      "${EXTRA_CRASHDUMP_LIBDIR}/mgwhelp.dll"
     )
   else()
     set(CRASHDUMP_COPY_FILES
-      "${CRASHDUMP_EXTRA_LIBDIR}/exchndl.dll"
-      "${CRASHDUMP_EXTRA_LIBDIR}/dbgcore.dll"
-      "${CRASHDUMP_EXTRA_LIBDIR}/dbghelp.dll"
-      "${CRASHDUMP_EXTRA_LIBDIR}/mgwhelp.dll"
-      "${CRASHDUMP_EXTRA_LIBDIR}/symsrv.dll"
+      "${EXTRA_CRASHDUMP_LIBDIR}/exchndl.dll"
+      "${EXTRA_CRASHDUMP_LIBDIR}/dbgcore.dll"
+      "${EXTRA_CRASHDUMP_LIBDIR}/dbghelp.dll"
+      "${EXTRA_CRASHDUMP_LIBDIR}/mgwhelp.dll"
+      "${EXTRA_CRASHDUMP_LIBDIR}/symsrv.dll"
     )
   endif()
 endif()
