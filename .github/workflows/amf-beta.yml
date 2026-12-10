@@ -1,0 +1,370 @@
+name: AMF Client 2.1 Nova Beta
+
+on:
+  push:
+    branches:
+      - beta/amf-2.1.0-nova-20261210
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-release:
+    name: Windows x64 Release, tests, portable smoke
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: humbletim/install-vulkan-sdk@v1.2
+        with:
+          version: 1.3.296.0
+          cache: true
+      - name: Configure, build and test
+        shell: pwsh
+        run: |
+          cmake -S . -B build/release -A x64 -DEXCEPTION_HANDLING=ON -DVULKAN=ON -DDOWNLOAD_GTEST=ON -DPREFER_BUNDLED_LIBS=ON
+          cmake --build build/release --config Release --target everything --parallel 2
+          cmake --build build/release --config Release --target run_tests_verbose --parallel 2
+          cmake --build build/release --config Release --target package_default --parallel 2
+      - name: Validate portable, server map and client startup
+        shell: pwsh
+        run: |
+          $package = Get-ChildItem build/release -Filter '*win64.zip' -Recurse | Select-Object -First 1
+          if (-not $package) { throw 'CPack did not produce the Windows portable ZIP.' }
+          $stage = Join-Path $env:RUNNER_TEMP 'portable-smoke'
+          Expand-Archive -LiteralPath $package.FullName -DestinationPath $stage
+          $client = Get-ChildItem $stage -Filter 'DDNet.exe' -Recurse | Select-Object -First 1
+          if (-not $client) { throw 'DDNet.exe is missing from the portable.' }
+          $root = $client.Directory.FullName
+          python scripts/ci/check_distribution_package.py --platform windows --root $root
+          New-Item -ItemType Directory -Force artifacts | Out-Null
+          Copy-Item $package.FullName artifacts/AMFClient-2.1.0-Nova-Portable.zip
+          Set-Content artifacts/BUILD-COMMIT.txt $env:GITHUB_SHA
+          $cfg = Join-Path $env:RUNNER_TEMP 'amf-server-smoke.cfg'
+          Set-Content $cfg "sv_register 0`nsv_map dm1"
+          $out = Join-Path $env:RUNNER_TEMP 'amf-server-smoke.out'
+          $err = Join-Path $env:RUNNER_TEMP 'amf-server-smoke.err'
+          $server = Start-Process (Join-Path $root 'DDNet-Server.exe') -ArgumentList @('-f', $cfg) -WorkingDirectory $root -PassThru -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError $err
+          Start-Sleep -Seconds 8
+          $serverLog = (Get-Content $out -Raw -ErrorAction SilentlyContinue) + (Get-Content $err -Raw -ErrorAction SilentlyContinue)
+          if (-not $server.HasExited) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
+          if ($serverLog -notmatch '(?i)(map.*dm1|dm1.*map)') { Write-Output $serverLog; throw 'DDNet-Server did not confirm loading dm1.' }
+          $clientCfg = Join-Path $env:RUNNER_TEMP 'amf-client-smoke.cfg'
+          Set-Content $clientCfg 'quit'
+          $clientOut = Join-Path $env:RUNNER_TEMP 'amf-client-smoke.out'
+          $clientErr = Join-Path $env:RUNNER_TEMP 'amf-client-smoke.err'
+          $clientProcess = Start-Process $client.FullName -ArgumentList @('-f', $clientCfg) -WorkingDirectory $root -PassThru -WindowStyle Hidden -RedirectStandardOutput $clientOut -RedirectStandardError $clientErr
+          Start-Sleep -Seconds 12
+          $clientProcess.Refresh()
+          $clientLog = (Get-Content $clientOut -Raw -ErrorAction SilentlyContinue) + (Get-Content $clientErr -Raw -ErrorAction SilentlyContinue)
+          if ($clientProcess.HasExited -and $clientProcess.ExitCode -ne 0) { Write-Output $clientLog; throw 'DDNet client startup smoke exited with an error.' }
+          if (-not $clientProcess.HasExited) { Stop-Process -Id $clientProcess.Id -Force -ErrorAction SilentlyContinue }
+          if ($clientLog -match '(?i)(fatal error|unhandled exception|access violation)') { Write-Output $clientLog; throw 'Client startup smoke reported a fatal error.' }
+      - uses: actions/upload-artifact@v6
+        with:
+          name: amf-windows-portable
+          path: artifacts
+          if-no-files-found: error
+          retention-days: 90
+
+  windows-debug:
+    name: Windows x64 Debug tests
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: humbletim/install-vulkan-sdk@v1.2
+        with:
+          version: 1.3.296.0
+          cache: true
+      - name: Configure, build and test
+        shell: pwsh
+        run: |
+          cmake -S . -B build/debug -A x64 -DEXCEPTION_HANDLING=ON -DVULKAN=ON -DDOWNLOAD_GTEST=ON -DPREFER_BUNDLED_LIBS=ON
+          cmake --build build/debug --config Debug --target everything --parallel 2
+          cmake --build build/debug --config Debug --target run_tests_verbose --parallel 2
+
+  linux-release:
+    name: Linux x86_64 Release, tests and smoke
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: humbletim/install-vulkan-sdk@v1.2
+        with:
+          version: 1.3.296.0
+          cache: true
+      - name: Install Linux build and smoke dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build pkg-config libdbus-1-dev libpulse-dev libsdl2-dev libglew-dev libfreetype6-dev libpng-dev libsqlite3-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libx264-dev libnotify-dev libogg-dev libopus-dev libopusfile-dev libwavpack-dev libcurl4-openssl-dev xvfb xauth
+      - name: Compare platform configuration declarations
+        run: |
+          python3 scripts/ci/check_cfg_parity.py --allowlist scripts/ci/cfg-platform-differences.txt --output cfg-parity.json
+      - name: Configure, build and test
+        run: |
+          cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DDOWNLOAD_GTEST=ON -DPREFER_BUNDLED_LIBS=ON -DVULKAN=ON
+          cmake --build build/linux --target everything --parallel 2
+          cmake --build build/linux --target run_tests_verbose --parallel 2
+          cmake --build build/linux --target package_default --parallel 2
+      - name: Validate package and run client/server smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p stage artifacts
+          package=$(find build/linux -maxdepth 1 -type f -name '*linux_x86_64.tar.xz' -print -quit)
+          test -n "$package"
+          tar -xf "$package" -C stage
+          client=$(find stage -type f -name DDNet -perm -u+x -print -quit)
+          test -n "$client"
+          root=$(dirname "$client")
+          python3 scripts/ci/check_distribution_package.py --platform linux --root "$root"
+          : > artifacts/linux-dependencies.txt
+          for binary in "$client" "$root/DDNet-Server"; do
+            printf '\n== %s ==\n' "$binary" >> artifacts/linux-dependencies.txt
+            ldd "$binary" | tee -a artifacts/linux-dependencies.txt
+            if grep -q 'not found' artifacts/linux-dependencies.txt; then exit 1; fi
+            readelf -d "$binary" | grep -E 'RPATH|RUNPATH' >> artifacts/linux-dependencies.txt || true
+            readelf --version-info "$binary" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -n 1 >> artifacts/linux-dependencies.txt
+          done
+          ldd --version | head -n 1 >> artifacts/linux-dependencies.txt
+          printf 'sv_register 0\nsv_map dm1\n' > "$RUNNER_TEMP/amf-server-smoke.cfg"
+          set +e
+          timeout --signal=TERM --kill-after=3s 12s "$root/DDNet-Server" -f "$RUNNER_TEMP/amf-server-smoke.cfg" > "$RUNNER_TEMP/amf-server-smoke.log" 2>&1
+          server_code=$?
+          set -e
+          if [ "$server_code" -ne 124 ] && [ "$server_code" -ne 143 ] && [ "$server_code" -ne 0 ]; then cat "$RUNNER_TEMP/amf-server-smoke.log"; exit "$server_code"; fi
+          grep -Ei '(map.*dm1|dm1.*map)' "$RUNNER_TEMP/amf-server-smoke.log"
+          printf 'quit\n' > "$RUNNER_TEMP/amf-client-smoke.cfg"
+          set +e
+          timeout --signal=TERM --kill-after=3s 15s xvfb-run -a "$client" -f "$RUNNER_TEMP/amf-client-smoke.cfg" > "$RUNNER_TEMP/amf-client-smoke.log" 2>&1
+          client_code=$?
+          set -e
+          if [ "$client_code" -ne 124 ] && [ "$client_code" -ne 143 ] && [ "$client_code" -ne 0 ]; then cat "$RUNNER_TEMP/amf-client-smoke.log"; exit "$client_code"; fi
+          if grep -Eiq '(segmentation fault|assertion failed|fatal error)' "$RUNNER_TEMP/amf-client-smoke.log"; then cat "$RUNNER_TEMP/amf-client-smoke.log"; exit 1; fi
+          root_parent=$(dirname "$root")
+          package_root=$(basename "$root")
+          tar -czf artifacts/AMFClient-2.1.0-Nova-Linux-x86_64.tar.gz -C "$root_parent" "$package_root"
+          echo "$GITHUB_SHA" > artifacts/BUILD-COMMIT.txt
+          cp cfg-parity.json artifacts/
+      - uses: actions/upload-artifact@v6
+        with:
+          name: amf-linux-x86_64
+          path: artifacts
+          if-no-files-found: error
+          retention-days: 90
+
+  android-apk:
+    name: Android universal APK build and validation
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: humbletim/install-vulkan-sdk@v1.2
+        with:
+          version: 1.3.296.0
+          cache: true
+      - name: Install Android build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build openssl
+          rustup target add armv7-linux-androideabi i686-linux-android aarch64-linux-android x86_64-linux-android
+          cargo install cargo-ndk --locked
+          bash scripts/android/download_android_sdk.sh /home/runner
+      - name: Build test-signed universal APK with isolated application ID
+        env:
+          TW_KEY_NAME: /home/runner/AMF-Nova-Test.jks
+          TW_KEY_ALIAS: AMF-Nova-Test
+        run: |
+          export TW_KEY_PW="$(openssl rand -hex 32)"
+          keytool -genkey -v -keystore "$TW_KEY_NAME" -keyalg RSA -keysize 2048 -validity 10000 -alias "$TW_KEY_ALIAS" -storepass "$TW_KEY_PW" -dname "CN=AMF Client Beta, OU=AMF, O=AMF Client"
+          export ANDROID_HOME=/home/runner/Android/Sdk
+          unset ANDROID_SDK_ROOT
+          bash scripts/android/cmake_android.sh all AMFClient org.amfclient.nova Release build-android
+          mkdir -p artifacts/android
+          cp build-android/DDNet.apk artifacts/android/AMFClient-2.1.0-Nova-Android.apk
+          printf '%s\n' "$GITHUB_SHA" > artifacts/android/BUILD-COMMIT.txt
+          sdkmanager=$(find "$ANDROID_HOME" -type f -name sdkmanager -print -quit)
+          test -n "$sdkmanager"
+          yes | "$sdkmanager" "platform-tools" "platforms;android-36"
+          tools="$ANDROID_HOME/build-tools/36.1.0"
+          "$tools/apksigner" verify --verbose --print-certs artifacts/android/AMFClient-2.1.0-Nova-Android.apk
+          "$tools/zipalign" -c -P 16 -v 4 artifacts/android/AMFClient-2.1.0-Nova-Android.apk
+          analyzer=$(find "$ANDROID_HOME" -type f -name apkanalyzer -print -quit)
+          test -n "$analyzer"
+          test "$("$analyzer" manifest application-id artifacts/android/AMFClient-2.1.0-Nova-Android.apk)" = "org.amfclient.nova"
+          "$analyzer" manifest min-sdk artifacts/android/AMFClient-2.1.0-Nova-Android.apk | tee artifacts/android/ANDROID-MANIFEST.txt
+          "$analyzer" manifest target-sdk artifacts/android/AMFClient-2.1.0-Nova-Android.apk | tee -a artifacts/android/ANDROID-MANIFEST.txt
+          "$analyzer" manifest permissions artifacts/android/AMFClient-2.1.0-Nova-Android.apk | tee -a artifacts/android/ANDROID-MANIFEST.txt
+          unzip -Z1 artifacts/android/AMFClient-2.1.0-Nova-Android.apk | grep '^lib/' | cut -d/ -f2 | sort -u >> artifacts/android/ANDROID-MANIFEST.txt
+          unzip -Z1 artifacts/android/AMFClient-2.1.0-Nova-Android.apk | grep -E '^lib/arm64-v8a/libDDNet.so$'
+          unzip -Z1 artifacts/android/AMFClient-2.1.0-Nova-Android.apk | grep -E '^lib/armeabi-v7a/libDDNet.so$'
+          unzip -Z1 artifacts/android/AMFClient-2.1.0-Nova-Android.apk | grep -E '^lib/x86/libDDNet.so$'
+          unzip -Z1 artifacts/android/AMFClient-2.1.0-Nova-Android.apk | grep -E '^lib/x86_64/libDDNet.so$'
+          (cd artifacts/android && zip -9 AMFClient-2.1.0-Nova-Android.zip AMFClient-2.1.0-Nova-Android.apk BUILD-COMMIT.txt ANDROID-MANIFEST.txt)
+      - uses: actions/upload-artifact@v6
+        with:
+          name: amf-android-apk
+          path: artifacts/android
+          if-no-files-found: error
+          retention-days: 90
+
+  android-runtime:
+    name: Android emulator install and launch smoke
+    runs-on: ubuntu-24.04
+    needs: android-apk
+    continue-on-error: true
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: amf-android-apk
+          path: artifacts
+      - name: Unpack Android package
+        run: unzip -o artifacts/AMFClient-2.1.0-Nova-Android.zip -d artifacts/apk
+      - name: Install, launch, and inspect logcat
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          emulator-options: -no-window -no-audio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: |
+            adb install artifacts/apk/AMFClient-2.1.0-Nova-Android.apk
+            adb shell monkey -p org.amfclient.nova 1
+            sleep 20
+            app_pid=$(adb shell pidof org.amfclient.nova | tr -d '\r')
+            test -n "$app_pid"
+            adb logcat -d --pid="$app_pid" > artifacts/android-logcat.txt
+            if grep -Eiq '(FATAL EXCEPTION|Fatal signal|SIGSEGV)' artifacts/android-logcat.txt; then cat artifacts/android-logcat.txt; exit 1; fi
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: amf-android-runtime-log
+          path: artifacts/android-logcat.txt
+          if-no-files-found: ignore
+          retention-days: 90
+
+  source-archive:
+    name: Complete pinned source archive and secret scan
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - name: Build source archive
+        run: |
+          mkdir -p artifacts
+          python3 scripts/ci/package_source.py --repo . --output artifacts/AMFClient-2.1.0-Nova-Source.zip
+          echo "$GITHUB_SHA" > artifacts/BUILD-COMMIT.txt
+      - uses: actions/upload-artifact@v6
+        with:
+          name: amf-source
+          path: artifacts
+          if-no-files-found: error
+          retention-days: 90
+
+  final-beta-bundle:
+    name: Verify and assemble four beta packages
+    runs-on: ubuntu-22.04
+    needs: [windows-release, windows-debug, linux-release, android-apk, android-runtime, source-archive]
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: amf-windows-portable
+          path: staging/windows
+      - uses: actions/download-artifact@v6
+        with:
+          name: amf-linux-x86_64
+          path: staging/linux
+      - uses: actions/download-artifact@v6
+        with:
+          name: amf-android-apk
+          path: staging/android
+      - uses: actions/download-artifact@v6
+        with:
+          name: amf-source
+          path: staging/source
+      - uses: actions/download-artifact@v6
+        continue-on-error: true
+        if: always()
+        with:
+          name: amf-android-runtime-log
+          path: staging/android-runtime
+      - name: Verify common source SHA and assemble full bundle
+        run: |
+          set -euo pipefail
+          sha="$GITHUB_SHA"
+          for f in staging/windows/BUILD-COMMIT.txt staging/linux/BUILD-COMMIT.txt staging/android/BUILD-COMMIT.txt staging/source/BUILD-COMMIT.txt; do test "$(tr -d '\r\n' < "$f")" = "$sha"; done
+          mkdir -p bundle
+          cp staging/windows/AMFClient-2.1.0-Nova-Portable.zip bundle/
+          cp staging/linux/AMFClient-2.1.0-Nova-Linux-x86_64.tar.gz bundle/
+          cp staging/android/AMFClient-2.1.0-Nova-Android.zip bundle/
+          cp staging/source/AMFClient-2.1.0-Nova-Source.zip bundle/
+          cp staging/linux/linux-dependencies.txt bundle/ 2>/dev/null || true
+          cp staging/android/ANDROID-MANIFEST.txt bundle/ 2>/dev/null || true
+          if [ -f staging/android-runtime/android-logcat.txt ]; then cp staging/android-runtime/android-logcat.txt bundle/; fi
+          echo "$sha" > bundle/BUILD-COMMIT.txt
+          cat > bundle/FUNCTIONAL-PARITY.md <<'EOF'
+          # AMF 2.1 Nova beta: platform status
+          The table records source/build status; it does not imply that every feature was manually exercised.
+          | Function group | Windows x64 | Linux x86_64 | Android |
+          |---|---|---|---|
+          | Core client, networking, maps | Built; startup smoke in CI | Built; startup smoke in Xvfb CI | Built; emulator launch smoke where runner permits |
+          | CFG declarations, defaults, ranges | Compared by platform-conditional source audit | Compared by platform-conditional source audit | Compared by platform-conditional source audit |
+          | Input modes, Saiko+, Debounce, Snap Tap | Shared source compiled; gameplay runtime not tested | Shared source compiled; gameplay runtime not tested | Shared source compiled; touch/gameplay runtime not feature-tested |
+          | Prediction and physics | Shared source; gameplay runtime not tested | Shared source; gameplay runtime not tested | Shared source; gameplay runtime not feature-tested |
+          | Impact, Rating, Saves, Falls, Aleds, Clutches, Consistency, MVP/history | Shared source compiled; unit suite status in CI run | Shared source compiled; unit suite status in CI run | Shared source compiled; runtime/statistics not feature-tested |
+          | HUD Editor, Smooth HUD, UI Scale, indicators, Nameplates, Scoreboard, Killfeed | Shared source compiled; runtime not fully tested | Shared source compiled; runtime not fully tested | Shared source compiled; touch/layout runtime not fully tested |
+          | Textures, skins, sound packs, weather, Thunderstorm | Shared source compiled; packaged resources; visual/audio runtime not fully tested | Shared source compiled; packaged resources; visual/audio runtime not fully tested | Shared source compiled; resource import and visual/audio runtime not fully tested |
+          | KoG Parser | Compiled; live service query not tested | Compiled; live service query not tested | Compiled; live service query not tested |
+          | Music Player Classic/Advanced, Lyrics, seek, volume | Compiled; Windows media-session behavior not fully retested | MPRIS/Pulse backends compiled if CI dependencies are present; no external player/session guaranteed | No Android MediaSession bridge; external-app playback control is not supported |
+          | Local DDNet Server | Included; dm1 smoke checked in CI | Included; dm1 smoke checked in CI | Server code/service is built into the client; no separate server executable; service runtime not tested |
+          | Updater V2 / 2.0.1 migration | Windows-only; manifest and alias validated; full 2.0.1 network migration remains untested | Not applicable; manual update | Not applicable; install APK manually with a separate app ID |
+          EOF
+          cat > bundle/BETA-README.txt <<EOF
+          AMF Client 2.1 Nova — closed beta packages
+          Source commit: $sha
+          Windows, Linux, Android, and source packages in this bundle were produced by this Actions run from the same commit.
+          Windows/Linux package checks and test results are recorded in this workflow run.
+          The Android APK is test-key signed and uses application ID org.amfclient.nova; it is separate from official DDNet.
+          Windows target: x64 Windows 10/11; CI ran on Windows Server 2022, not retail Windows 10/11.
+          Linux was built on Ubuntu 22.04; consult linux-dependencies.txt for its ABI/RPATH report. Other distributions and hardware GPU/audio backends are not claimed as runtime-tested.
+          Android requires API 24 or newer and includes the ABI set listed in ANDROID-MANIFEST.txt; no physical phone was tested.
+          The transient Android test key is not included in the packages.
+          This is not an official release. No public updater endpoint, main branch, GitHub Release, or website was changed.
+          See FUNCTIONAL-PARITY.md for known feature-level limits.
+          EOF
+          (cd bundle && sha256sum AMFClient-2.1.0-Nova-Source.zip AMFClient-2.1.0-Nova-Portable.zip AMFClient-2.1.0-Nova-Linux-x86_64.tar.gz AMFClient-2.1.0-Nova-Android.zip > SHA256SUMS.txt)
+          unzip -t bundle/AMFClient-2.1.0-Nova-Source.zip >/dev/null
+          unzip -t bundle/AMFClient-2.1.0-Nova-Portable.zip >/dev/null
+          unzip -t bundle/AMFClient-2.1.0-Nova-Android.zip >/dev/null
+          unzip -Z1 bundle/AMFClient-2.1.0-Nova-Android.zip | grep -qx 'AMFClient-2.1.0-Nova-Android.apk'
+          tar -tzf bundle/AMFClient-2.1.0-Nova-Linux-x86_64.tar.gz >/dev/null
+          zip -9 -r AMFClient-2.1.0-Nova-Beta-Full.zip bundle
+          unzip -t AMFClient-2.1.0-Nova-Beta-Full.zip >/dev/null
+          sha256sum AMFClient-2.1.0-Nova-Beta-Full.zip > AMFClient-2.1.0-Nova-Beta-Full.zip.sha256
+          cat AMFClient-2.1.0-Nova-Beta-Full.zip.sha256
+      - uses: actions/upload-artifact@v6
+        with:
+          name: amf-nova-final-beta-packages
+          path: |
+            AMFClient-2.1.0-Nova-Beta-Full.zip
+            AMFClient-2.1.0-Nova-Beta-Full.zip.sha256
+            bundle/*
+          if-no-files-found: error
+          retention-days: 90

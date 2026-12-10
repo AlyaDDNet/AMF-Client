@@ -656,6 +656,10 @@ find_package(Python3)
 find_package(Rust)
 find_package(SDL2)
 find_package(SQLite3)
+if(TARGET_OS STREQUAL "linux" AND CLIENT AND PKG_CONFIG_FOUND)
+  pkg_check_modules(AMF_DBUS QUIET IMPORTED_TARGET dbus-1)
+  pkg_check_modules(AMF_PULSE QUIET IMPORTED_TARGET libpulse-simple)
+endif()
 if(DISCORD)
   find_package(DiscordSdk)
 endif()
@@ -2604,6 +2608,14 @@ set_src(TCLIENT_EXTERNAL GLOB src/engine/external
   tinyexpr.cpp
   tinyexpr.h
 )
+
+# std::regex reports malformed patterns through std::regex_error. Keep exception
+# support scoped to this translation unit on Android; the rest of the native
+# client remains compiled with its normal no-exceptions settings.
+if(TARGET_OS STREQUAL "android" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  set_source_files_properties(src/engine/external/regex.cpp PROPERTIES COMPILE_OPTIONS "-fexceptions")
+endif()
+
 set_src(ENGINE_GFX GLOB src/engine/gfx
   # tidy-alphabetical-start
   image.cpp
@@ -2638,6 +2650,7 @@ set_src(GAME_SHARED GLOB src/game
   team_state.h
   teamscore.cpp
   teamscore.h
+  tune_zone_colors.h
   tuning.h
   version.h
   voting.h
@@ -3405,6 +3418,23 @@ if(CLIENT)
       PROPERTY OUTPUT_NAME ${CLIENT_EXECUTABLE}
   )
   target_link_libraries(game-client ${LIBS_CLIENT})
+
+  # Enable the existing Linux MPRIS and PulseAudio-compatible visualizer
+  # implementations only when their public system development libraries exist.
+  if(TARGET_OS STREQUAL "linux")
+    if(TARGET PkgConfig::AMF_DBUS)
+      target_link_libraries(game-client PRIVATE PkgConfig::AMF_DBUS)
+      target_compile_definitions(game-client PRIVATE BC_MUSICPLAYER_HAS_DBUS=1)
+    else()
+      message(STATUS "Linux Music Player MPRIS disabled: dbus-1 development files were not found")
+    endif()
+    if(TARGET PkgConfig::AMF_PULSE)
+      target_link_libraries(game-client PRIVATE PkgConfig::AMF_PULSE)
+      target_compile_definitions(game-client PRIVATE BC_MUSICPLAYER_HAS_PULSE=1)
+    else()
+      message(STATUS "Linux Music Player PulseAudio visualizer disabled: libpulse-simple was not found")
+    endif()
+  endif()
 
   # The AMF Music Player consumes the Windows System Media Transport
   # Controls API through C++/WinRT. Generate its projection with the active

@@ -4,6 +4,7 @@ on:
   push:
     branches-ignore:
       - gh-readonly-queue/**
+      - beta/amf-2.1.0-nova-20261210
 
 jobs:
   build-cmake:

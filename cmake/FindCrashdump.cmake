@@ -1,5 +1,12 @@
 if(TARGET_OS STREQUAL "windows")
   set_extra_dirs_lib(CRASHDUMP drmingw)
+  set(CRASHDUMP_EXTRA_LIBDIR "${EXTRA_CRASHDUMP_LIBDIR}")
+  if(CRASHDUMP_EXTRA_LIBDIR AND NOT IS_ABSOLUTE "${CRASHDUMP_EXTRA_LIBDIR}")
+    get_filename_component(CRASHDUMP_EXTRA_LIBDIR "${CRASHDUMP_EXTRA_LIBDIR}" ABSOLUTE BASE_DIR "${PROJECT_SOURCE_DIR}")
+  endif()
+  if(CRASHDUMP_EXTRA_LIBDIR)
+    set(HINTS_CRASHDUMP_LIBDIR "${CRASHDUMP_EXTRA_LIBDIR}" ${HINTS_CRASHDUMP_LIBDIR})
+  endif()
   find_file(CRASHDUMP_LIBRARY
     NAMES exchndl.dll
     HINTS ${HINTS_CRASHDUMP_LIBDIR}
@@ -13,16 +20,16 @@ if(TARGET_OS STREQUAL "windows")
   endif()
   if(TARGET_CPU_ARCHITECTURE STREQUAL "arm64")
     set(CRASHDUMP_COPY_FILES
-      "${EXTRA_CRASHDUMP_LIBDIR}/exchndl.dll"
-      "${EXTRA_CRASHDUMP_LIBDIR}/mgwhelp.dll"
+      "${CRASHDUMP_EXTRA_LIBDIR}/exchndl.dll"
+      "${CRASHDUMP_EXTRA_LIBDIR}/mgwhelp.dll"
     )
   else()
     set(CRASHDUMP_COPY_FILES
-      "${EXTRA_CRASHDUMP_LIBDIR}/exchndl.dll"
-      "${EXTRA_CRASHDUMP_LIBDIR}/dbgcore.dll"
-      "${EXTRA_CRASHDUMP_LIBDIR}/dbghelp.dll"
-      "${EXTRA_CRASHDUMP_LIBDIR}/mgwhelp.dll"
-      "${EXTRA_CRASHDUMP_LIBDIR}/symsrv.dll"
+      "${CRASHDUMP_EXTRA_LIBDIR}/exchndl.dll"
+      "${CRASHDUMP_EXTRA_LIBDIR}/dbgcore.dll"
+      "${CRASHDUMP_EXTRA_LIBDIR}/dbghelp.dll"
+      "${CRASHDUMP_EXTRA_LIBDIR}/mgwhelp.dll"
+      "${CRASHDUMP_EXTRA_LIBDIR}/symsrv.dll"
     )
   endif()
 endif()

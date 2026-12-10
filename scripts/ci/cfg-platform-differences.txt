@@ -1,0 +1,2 @@
+# Name=reason for an intentional platform-specific configuration declaration.
+# Keep empty until every difference is inspected and justified.
