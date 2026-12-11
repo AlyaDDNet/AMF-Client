@@ -393,7 +393,10 @@ jobs:
             mkdir -p artifacts/android-runtime/screenshots
             adb wait-for-device
             adb install artifacts/apk/AMFClient-2.1.0-Nova-Android.apk
-            adb shell am start -W -n org.amfclient.nova/org.ddnet.client.ClientActivity > artifacts/android-runtime/activity-launch.txt
+            activity=$(adb shell cmd package resolve-activity --brief org.amfclient.nova | tr -d '\r' | grep -E '^org\.amfclient\.nova/' | tail -n 1)
+            test "$activity" = 'org.amfclient.nova/org.amfclient.nova.ClientActivity'
+            printf 'Resolved launcher activity: %s\n' "$activity" > artifacts/android-runtime/activity-launch.txt
+            adb shell am start -W -n "$activity" >> artifacts/android-runtime/activity-launch.txt
             cat artifacts/android-runtime/activity-launch.txt
             grep -F 'Status: ok' artifacts/android-runtime/activity-launch.txt
             sleep 20
