@@ -59,6 +59,15 @@ constexpr int64_t PRESENCE_REFRESH_INTERVAL_MS = 90000;
 
 constexpr int PRESENCE_SHUTDOWN_POLL_INTERVAL_MS = 50;
 
+void RestrictCurlToHttps(CURL *pCurl)
+{
+#if LIBCURL_VERSION_NUM >= 0x075500
+	curl_easy_setopt(pCurl, CURLOPT_PROTOCOLS_STR, "HTTPS");
+#else
+	curl_easy_setopt(pCurl, CURLOPT_PROTOCOLS, static_cast<long>(CURLPROTO_HTTPS));
+#endif
+}
+
 CURLcode PerformPresenceRequest(CURL *pCurl, const std::atomic<bool> &StopRequested)
 {
 	CURLM *pMulti = curl_multi_init();
@@ -262,7 +271,7 @@ bool RegisterInstallation(std::string &ClientId, std::string &Token, const std::
 	pHeaders = curl_slist_append(pHeaders, "Content-Type: application/json");
 
 	curl_easy_setopt(pCurl, CURLOPT_URL, AMF_PRESENCE_REGISTER_URL);
-	curl_easy_setopt(pCurl, CURLOPT_PROTOCOLS_STR, "HTTPS");
+	RestrictCurlToHttps(pCurl);
 	curl_easy_setopt(pCurl, CURLOPT_POST, 1L);
 	curl_easy_setopt(pCurl, CURLOPT_POSTFIELDS, Body.data());
 	curl_easy_setopt(pCurl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(Body.size()));
@@ -331,7 +340,7 @@ bool FetchBrowserSnapshot(CAmfPresenceTransport::SRemoteEvent &Event, const std:
 	const std::string Url = std::string(AMF_PRESENCE_BROWSER_URL) +
 		"?refresh=" + std::to_string(SteadyNowMs());
 	curl_easy_setopt(pCurl, CURLOPT_URL, Url.c_str());
-	curl_easy_setopt(pCurl, CURLOPT_PROTOCOLS_STR, "HTTPS");
+	RestrictCurlToHttps(pCurl);
 	curl_easy_setopt(pCurl, CURLOPT_CONNECTTIMEOUT_MS, static_cast<long>(BROWSER_SNAPSHOT_TIMEOUT_MS));
 	curl_easy_setopt(pCurl, CURLOPT_TIMEOUT_MS, static_cast<long>(BROWSER_SNAPSHOT_TIMEOUT_MS));
 	curl_easy_setopt(pCurl, CURLOPT_NOSIGNAL, 1L);
@@ -603,7 +612,7 @@ EConnectResult ConnectWebSocket(const std::string &ClientId, const std::string &
 		return EConnectResult::FAILED;
 	char aError[CURL_ERROR_SIZE] = {0};
 	curl_easy_setopt(Connection.m_pCurl, CURLOPT_URL, AMF_PRESENCE_WEBSOCKET_ORIGIN);
-	curl_easy_setopt(Connection.m_pCurl, CURLOPT_PROTOCOLS_STR, "HTTPS");
+	RestrictCurlToHttps(Connection.m_pCurl);
 	curl_easy_setopt(Connection.m_pCurl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
 	curl_easy_setopt(Connection.m_pCurl, CURLOPT_CONNECT_ONLY, 1L);
 	curl_easy_setopt(Connection.m_pCurl, CURLOPT_CONNECTTIMEOUT_MS, static_cast<long>(CONNECT_TIMEOUT_MS));

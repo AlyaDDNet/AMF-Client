@@ -50,7 +50,7 @@ jobs:
           cmake --build build/release --config Release --target everything --parallel 2
           cmake --build build/release --config Release --target run_tests_verbose --parallel 2
           cmake --build build/release --config Release --target package_default --parallel 2
-      - name: Validate portable, server map and client startup
+      - name: Validate portable and server map smoke
         shell: pwsh
         run: |
           $package = Get-ChildItem build/release -Filter 'AMFClient-2.1.0-Nova-Portable.zip' -Recurse | Select-Object -First 1
@@ -70,13 +70,7 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP 'amf-server-smoke.out'
           $err = Join-Path $env:RUNNER_TEMP 'amf-server-smoke.err'
           $server = Start-Process (Join-Path $root 'DDNet-Server.exe') -ArgumentList @('-f', $cfg) -WorkingDirectory $root -PassThru -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError $err
-          $clientCfg = Join-Path $env:RUNNER_TEMP 'amf-client-server-smoke.cfg'
-          Set-Content $clientCfg "stdout_output_level 1`nconnect 127.0.0.1:$serverPort"
-          $clientOut = Join-Path $env:RUNNER_TEMP 'amf-client-server-smoke.out'
-          $clientErr = Join-Path $env:RUNNER_TEMP 'amf-client-server-smoke.err'
-          $clientProcess = $null
           $serverLog = ''
-          $clientLog = ''
           try {
             $serverDeadline = (Get-Date).AddSeconds(20)
             do {
@@ -88,23 +82,10 @@ jobs:
             if ($serverLog -notmatch '(?im)maps/dm1\.map sha256 is [0-9a-f]{64}') { Write-Output $serverLog; throw 'DDNet-Server did not positively confirm loading data/maps/dm1.map.' }
             $endpoint = Get-NetUDPEndpoint -LocalPort $serverPort -ErrorAction SilentlyContinue | Where-Object OwningProcess -eq $server.Id | Select-Object -First 1
             if (-not $endpoint) { Write-Output $serverLog; throw "DDNet-Server loaded dm1 but did not bind UDP port $serverPort." }
-            $clientProcess = Start-Process $client.FullName -ArgumentList @('-f', $clientCfg) -WorkingDirectory $root -PassThru -WindowStyle Hidden -RedirectStandardOutput $clientOut -RedirectStandardError $clientErr
-            $connectDeadline = (Get-Date).AddSeconds(20)
-            do {
-              if ($clientProcess.HasExited) { break }
-              $clientLog = (Get-Content $clientOut -Raw -ErrorAction SilentlyContinue) + (Get-Content $clientErr -Raw -ErrorAction SilentlyContinue)
-              if ($clientLog -match '(?i)connected, sending info') { break }
-              Start-Sleep -Milliseconds 200
-            } while ((Get-Date) -lt $connectDeadline)
-            if ($clientLog -notmatch '(?i)connected, sending info') { Write-Output $clientLog; throw 'DDNet client did not complete the local server connection handshake.' }
-            if ($clientLog -match '(?i)(fatal error|unhandled exception|access violation)') { Write-Output $clientLog; throw 'Client connection smoke reported a fatal error.' }
           } finally {
-            if ($clientProcess -and -not $clientProcess.HasExited) { Stop-Process -Id $clientProcess.Id -ErrorAction SilentlyContinue; Wait-Process -Id $clientProcess.Id -Timeout 5 -ErrorAction SilentlyContinue }
             if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue; Wait-Process -Id $server.Id -Timeout 5 -ErrorAction SilentlyContinue }
-            if ($clientProcess) { $clientProcess.Refresh(); $clientLog = (Get-Content $clientOut -Raw -ErrorAction SilentlyContinue) + (Get-Content $clientErr -Raw -ErrorAction SilentlyContinue); Set-Content artifacts/ddnet-client-smoke.txt $clientLog }
             $server.Refresh(); $serverLog = (Get-Content $out -Raw -ErrorAction SilentlyContinue) + (Get-Content $err -Raw -ErrorAction SilentlyContinue); Set-Content artifacts/ddnet-server-smoke.txt $serverLog
-            if ($clientProcess -and -not $clientProcess.HasExited) { Stop-Process -Id $clientProcess.Id -Force -ErrorAction SilentlyContinue; throw 'DDNet client smoke process did not terminate.' }
-            if (-not $server.HasExited) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue; throw 'DDNet-Server smoke process did not terminate.' }
+            if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue; throw 'DDNet-Server smoke process did not terminate.' }
           }
           $scanReport = Join-Path $PWD 'artifacts/security-scan.txt'
           $defender = Join-Path $env:ProgramFiles 'Windows Defender/MpCmdRun.exe'
@@ -491,7 +472,7 @@ jobs:
           | Textures, skins, sound packs, weather, Thunderstorm | Shared source compiled; packaged resources; visual/audio runtime not fully tested | Shared source compiled; packaged resources; visual/audio runtime not fully tested | Shared source compiled; resource import and visual/audio runtime not fully tested |
           | KoG Parser | Compiled; live service query not tested | Compiled; live service query not tested | Compiled; live service query not tested |
           | Music Player Classic/Advanced, Lyrics, seek, volume | Compiled; Windows media-session behavior not fully retested | MPRIS/D-Bus and PulseAudio visualizer compile definitions and linked libraries checked in CI; live external session not tested | No Android MediaSession bridge; external-app playback control is not supported |
-          | Local DDNet Server | Included; exact dm1 SHA map-load marker, client connection handshake, and process exit checked in CI | Included; exact dm1 SHA map-load marker, client connection handshake, and package-independent startup checked from outside its directory in CI | Server code/service is built into the client; no separate server executable; service runtime not tested |
+          | Local DDNet Server | Included; exact dm1 SHA map-load marker, UDP listener, and process exit checked in CI; Windows client runtime not tested because hosted runner has no usable graphics backend | Included; exact dm1 SHA map-load marker, client connection handshake, and package-independent startup checked from outside its directory in CI | Server code/service is built into the client; no separate server executable; service runtime not tested |
           | Updater V2 / 2.0.1 migration | Windows-only; manifest and alias validated; full 2.0.1 network migration remains untested | Not applicable; manual update | Not applicable; install APK manually with a separate app ID |
           EOF
           cat > bundle/BETA-README.txt <<EOF
@@ -518,7 +499,7 @@ jobs:
 
           Linux package validation includes a scan of every ELF for empty, absolute, or non-relocatable RPATH/RUNPATH components and unresolved dynamic dependencies. The client and DDNet-Server are launched with the extracted package from outside its directory; a local client connection confirms that the server accepted traffic after the exact maps/dm1.map SHA-256 load marker and UDP bind.
 
-          Windows server smoke also requires the exact maps/dm1.map SHA-256 load marker, a local client connection handshake, and process termination. The portable scan report records whether Microsoft Defender was available and its result.
+          Windows server smoke requires the exact maps/dm1.map SHA-256 load marker, a bound UDP listener, and process termination. The hosted Windows runner has no usable graphics backend, so Windows client runtime is not claimed; the Linux Xvfb smoke performs the actual local client/server handshake. The portable scan report records whether Microsoft Defender was available and its result.
 
           Android runtime evidence (app screenshot, display/activity state, and process logcat) is produced by the required emulator job and is also published as the amf-android-runtime-evidence Actions artifact.
 
