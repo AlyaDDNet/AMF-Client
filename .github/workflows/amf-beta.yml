@@ -308,8 +308,18 @@ jobs:
           tools="$ANDROID_HOME/build-tools/36.1.0"
           "$tools/apksigner" verify --verbose --print-certs artifacts/android/AMFClient-2.1.0-Nova-Android.apk
           "$tools/zipalign" -c -P 16 -v 4 artifacts/android/AMFClient-2.1.0-Nova-Android.apk
-          llvm_readelf=$(find "$ANDROID_HOME/ndk" -type f -name llvm-readelf -print -quit)
-          test -n "$llvm_readelf"
+          llvm_readelf=$(find "$ANDROID_HOME/ndk" -name llvm-readelf -print -quit)
+          if [ -z "$llvm_readelf" ]; then
+            echo 'NDK llvm-readelf was not found under ANDROID_HOME/ndk.'
+            find "$ANDROID_HOME/ndk" -maxdepth 5 -name 'llvm-read*' -print | head -n 30
+            exit 1
+          fi
+          if [ ! -x "$llvm_readelf" ]; then
+            echo "NDK llvm-readelf is not executable: $llvm_readelf"
+            ls -l "$llvm_readelf" || true
+            exit 1
+          fi
+          echo "Using NDK ELF inspection tool: $llvm_readelf"
           native_elf_dir="$RUNNER_TEMP/android-native-elf"
           mkdir -p "$native_elf_dir"
           unzip -q artifacts/android/AMFClient-2.1.0-Nova-Android.apk 'lib/*/*.so' -d "$native_elf_dir"
