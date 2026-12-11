@@ -64,6 +64,7 @@ jobs:
           New-Item -ItemType Directory -Force artifacts | Out-Null
           Copy-Item $package.FullName artifacts/AMFClient-2.1.0-Nova-Portable.zip
           Set-Content artifacts/BUILD-COMMIT.txt $env:GITHUB_SHA
+          Set-Content artifacts/windows-client-runtime-limit.txt 'The Windows hosted runner has no usable graphics backend; no Windows client runtime launch is claimed. Linux Xvfb performs the real client/server handshake.'
           $cfg = Join-Path $env:RUNNER_TEMP 'amf-server-smoke.cfg'
           $serverPort = 29303
           Set-Content $cfg "sv_register 0`nsv_sixup 0`nstdout_output_level 1`nsv_port $serverPort`nsv_map dm1"
@@ -171,7 +172,7 @@ jobs:
           python3 scripts/ci/check_cfg_parity.py --allowlist scripts/ci/cfg-platform-differences.txt --output cfg-parity.json
       - name: Configure, build and test
         run: |
-          cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DDOWNLOAD_GTEST=ON -DPREFER_BUNDLED_LIBS=ON -DVULKAN=ON -DAMF_BUILD_RELOCATABLE_PORTABLE=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DSERVER=ON -DDOWNLOAD_GTEST=ON -DPREFER_BUNDLED_LIBS=ON -DVULKAN=ON -DAMF_BUILD_RELOCATABLE_PORTABLE=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
           cmake --build build/linux --target everything --parallel 2
           cmake --build build/linux --target run_tests_verbose --parallel 2
           cmake --build build/linux --target package_default --parallel 2
@@ -307,6 +308,33 @@ jobs:
           tools="$ANDROID_HOME/build-tools/36.1.0"
           "$tools/apksigner" verify --verbose --print-certs artifacts/android/AMFClient-2.1.0-Nova-Android.apk
           "$tools/zipalign" -c -P 16 -v 4 artifacts/android/AMFClient-2.1.0-Nova-Android.apk
+          llvm_readelf=$(find "$ANDROID_HOME/ndk" -type f -name llvm-readelf -print -quit)
+          test -n "$llvm_readelf"
+          native_elf_dir="$RUNNER_TEMP/android-native-elf"
+          mkdir -p "$native_elf_dir"
+          unzip -q artifacts/android/AMFClient-2.1.0-Nova-Android.apk 'lib/*/*.so' -d "$native_elf_dir"
+          python3 - "$llvm_readelf" "$native_elf_dir" artifacts/android/ANDROID-NATIVE-LOAD-ALIGNMENT.txt <<'PY'
+          import pathlib, re, subprocess, sys
+          readelf = sys.argv[1]
+          root = pathlib.Path(sys.argv[2])
+          report = pathlib.Path(sys.argv[3])
+          libraries = sorted(root.rglob('*.so'))
+          if not libraries:
+              raise SystemExit('APK contains no extracted native shared libraries')
+          lines = []
+          for library in libraries:
+              result = subprocess.run([readelf, '-lW', str(library)], check=True, text=True, capture_output=True)
+              aligns = [int(line.split()[-1], 16) for line in result.stdout.splitlines() if re.match(r'^\s*LOAD\s', line)]
+              if not aligns:
+                  raise SystemExit(f'No ELF LOAD segments in {library}')
+              minimum = min(aligns)
+              relative = library.relative_to(root).as_posix()
+              lines.append(f'{relative}: minimum PT_LOAD alignment 0x{minimum:x}')
+              if minimum < 0x4000:
+                  raise SystemExit(f'{relative} is not 16 KB page compatible (minimum PT_LOAD alignment 0x{minimum:x})')
+          report.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+          print('\n'.join(lines))
+          PY
           analyzer=$(find "$ANDROID_HOME" -type f -name apkanalyzer -print -quit)
           test -n "$analyzer"
           test "$("$analyzer" manifest application-id artifacts/android/AMFClient-2.1.0-Nova-Android.apk)" = "org.amfclient.nova"
@@ -365,10 +393,12 @@ jobs:
             mkdir -p artifacts/android-runtime/screenshots
             adb wait-for-device
             adb install artifacts/apk/AMFClient-2.1.0-Nova-Android.apk
-            adb shell am start -W -n org.amfclient.nova/org.ddnet.client.ClientActivity | tee artifacts/android-runtime/activity-launch.txt
+            adb shell am start -W -n org.amfclient.nova/org.ddnet.client.ClientActivity > artifacts/android-runtime/activity-launch.txt
+            cat artifacts/android-runtime/activity-launch.txt
+            grep -F 'Status: ok' artifacts/android-runtime/activity-launch.txt
             sleep 20
             app_pid=$(adb shell pidof org.amfclient.nova:client_process | tr -d '\r' || true)
-            if [ -z "$app_pid" ]; then adb shell ps -A | grep -F org.amfclient.nova || true; exit 1; fi
+            if [ -z "$app_pid" ]; then adb shell ps -A | grep -F org.amfclient.nova || true; adb logcat -d -v threadtime > artifacts/android-runtime/emulator-logcat.txt; exit 1; fi
             adb shell dumpsys activity activities > artifacts/android-runtime/activity-state.txt
             adb shell wm size > artifacts/android-runtime/display.txt
             adb shell wm density >> artifacts/android-runtime/display.txt
@@ -452,28 +482,34 @@ jobs:
           cp staging/linux/ddnet-server-smoke.txt bundle/LINUX-SERVER-SMOKE.txt
           cp staging/linux/ddnet-client-smoke.txt bundle/LINUX-CLIENT-SMOKE.txt
           cp staging/windows/ddnet-server-smoke.txt bundle/WINDOWS-SERVER-SMOKE.txt
-          cp staging/windows/ddnet-client-smoke.txt bundle/WINDOWS-CLIENT-SMOKE.txt
+          cp staging/windows/windows-client-runtime-limit.txt bundle/WINDOWS-CLIENT-RUNTIME-LIMIT.txt
           cp staging/windows/security-scan.txt bundle/WINDOWS-SECURITY-SCAN.txt
           cp staging/android/ANDROID-MANIFEST.txt bundle/ 2>/dev/null || true
+          cp staging/android/ANDROID-NATIVE-LOAD-ALIGNMENT.txt bundle/
           cp staging/android-runtime/android-logcat.txt bundle/ANDROID-RUNTIME-LOGCAT.txt
           cp staging/android-runtime/emulator-logcat.txt bundle/ANDROID-EMULATOR-LOGCAT.txt
+          mkdir -p bundle/ANDROID-RUNTIME-SCREENSHOTS
+          cp staging/android-runtime/screenshots/*.png bundle/ANDROID-RUNTIME-SCREENSHOTS/
           echo "$sha" > bundle/BUILD-COMMIT.txt
           cat > bundle/FUNCTIONAL-PARITY.md <<'EOF'
           # AMF 2.1 Nova beta: platform status
           The table records source/build status; it does not imply that every feature was manually exercised.
           | Function group | Windows x64 | Linux x86_64 | Android |
           |---|---|---|---|
-          | Core client, networking, maps | Built; client startup smoke in CI | Built; extracted-package startup smoke from a different working directory in Xvfb CI | Installed and launched in Android emulator; screenshot and logcat in runtime artifact |
+          | Core client, networking, maps | Built; portable contents/dependencies checked; client runtime not tested on the headless Windows runner | Built; extracted-package startup and local server handshake from another working directory in Xvfb CI | Installed and launched through the declared Activity; process, screenshot, touch-event survival and logcat checked in emulator CI |
           | CFG declarations, defaults, ranges | Compared by platform-conditional source audit | Compared by platform-conditional source audit | Compared by platform-conditional source audit |
+          | CFG save/reload and cross-platform user-profile transfer | Not runtime-tested | Not runtime-tested | Not runtime-tested; no settings round-trip is claimed |
           | Input modes, Saiko+, Debounce, Snap Tap | Shared source compiled; gameplay runtime not tested | Shared source compiled; gameplay runtime not tested | Shared source compiled; touch/gameplay runtime not feature-tested |
           | Prediction and physics | Shared source; gameplay runtime not tested | Shared source; gameplay runtime not tested | Shared source; gameplay runtime not feature-tested |
           | Impact, Rating, Saves, Falls, Aleds, Clutches, Consistency, MVP/history | Shared source compiled; unit suite status in CI run | Shared source compiled; unit suite status in CI run | Shared source compiled; runtime/statistics not feature-tested |
           | HUD Editor, Smooth HUD, UI Scale, indicators, Nameplates, Scoreboard, Killfeed | Shared source compiled; runtime not fully tested | Shared source compiled; runtime not fully tested | Shared source compiled; touch/layout runtime not fully tested |
+          | Fast Practice and Smart AFK | Shared source compiled; gameplay runtime not tested | Shared source compiled; gameplay runtime not tested | Shared source compiled; gameplay runtime not tested |
           | Textures, skins, sound packs, weather, Thunderstorm | Shared source compiled; packaged resources; visual/audio runtime not fully tested | Shared source compiled; packaged resources; visual/audio runtime not fully tested | Shared source compiled; resource import and visual/audio runtime not fully tested |
           | KoG Parser | Compiled; live service query not tested | Compiled; live service query not tested | Compiled; live service query not tested |
           | Music Player Classic/Advanced, Lyrics, seek, volume | Compiled; Windows media-session behavior not fully retested | MPRIS/D-Bus and PulseAudio visualizer compile definitions and linked libraries checked in CI; live external session not tested | No Android MediaSession bridge; external-app playback control is not supported |
           | Local DDNet Server | Included; exact dm1 SHA map-load marker, UDP listener, and process exit checked in CI; Windows client runtime not tested because hosted runner has no usable graphics backend | Included; exact dm1 SHA map-load marker, client connection handshake, and package-independent startup checked from outside its directory in CI | Server code/service is built into the client; no separate server executable; service runtime not tested |
           | Updater V2 / 2.0.1 migration | Windows-only; manifest and alias validated; full 2.0.1 network migration remains untested | Not applicable; manual update | Not applicable; install APK manually with a separate app ID |
+          | RU/UA/EN localization and bundled resources | Package manifest checked; interactive localization not fully exercised | Resource package checked; interactive localization not fully exercised | APK resources packaged; UI localization not fully exercised |
           EOF
           cat > bundle/BETA-README.txt <<EOF
           AMF Client 2.1 Nova — closed beta packages
@@ -484,6 +520,7 @@ jobs:
           Windows target: x64 Windows 10/11; CI ran on Windows Server 2022, not retail Windows 10/11.
           Linux was built on Ubuntu 22.04; consult linux-dependencies.txt for its ABI/RPATH report. Other distributions and hardware GPU/audio backends are not claimed as runtime-tested.
           Android requires API 24 or newer and includes the ABI set listed in ANDROID-MANIFEST.txt; no physical phone was tested.
+          The APK signature, 16 KB ZIP alignment, and each packaged ELF LOAD-segment alignment are checked in CI.
           The transient Android test key is not included in the packages.
           This is not an official release. No public updater endpoint, main branch, GitHub Release, or website was changed.
           See FUNCTIONAL-PARITY.md for known feature-level limits.
@@ -503,6 +540,8 @@ jobs:
 
           Android runtime evidence (app screenshot, display/activity state, and process logcat) is produced by the required emulator job and is also published as the amf-android-runtime-evidence Actions artifact.
 
+          Android CI verifies installation, explicit launcher Activity start, app-process survival, a synthetic touch event, screenshots, and absence of fatal/ANR markers. It does not navigate into Settings or HUD Editor, modify and reload a setting, connect to a server, or test background/restore lifecycle.
+
           Windows Defender results are recorded in WINDOWS-SECURITY-SCAN.txt; that report explicitly states whether the runner provided its scanner.
 
           The functional parity document distinguishes shared-source/build coverage from runtime-confirmed behavior. No physical Android device, retail Windows 10/11 installation, or external MPRIS media session is claimed as tested.
@@ -517,6 +556,10 @@ jobs:
           test -s bundle/WINDOWS-SECURITY-SCAN.txt
           test -s bundle/LINUX-SERVER-SMOKE.txt
           test -s bundle/WINDOWS-SERVER-SMOKE.txt
+          test -s bundle/WINDOWS-CLIENT-RUNTIME-LIMIT.txt
+          test -s bundle/ANDROID-NATIVE-LOAD-ALIGNMENT.txt
+          test -s bundle/ANDROID-RUNTIME-SCREENSHOTS/00-home.png
+          test -s bundle/ANDROID-RUNTIME-SCREENSHOTS/01-after-touch.png
           unzip -Z1 bundle/AMFClient-2.1.0-Nova-Android.zip | grep -qx 'AMFClient-2.1.0-Nova-Android.apk'
           tar -tzf bundle/AMFClient-2.1.0-Nova-Linux-x86_64.tar.gz >/dev/null
           zip -9 -r AMFClient-2.1.0-Nova-Beta-Full.zip bundle
