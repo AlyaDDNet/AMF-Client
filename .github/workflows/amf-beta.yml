@@ -172,7 +172,7 @@ jobs:
           python3 scripts/ci/check_cfg_parity.py --allowlist scripts/ci/cfg-platform-differences.txt --output cfg-parity.json
       - name: Configure, build and test
         run: |
-          cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DSERVER=ON -DDOWNLOAD_GTEST=ON -DPREFER_BUNDLED_LIBS=ON -DVULKAN=ON -DAMF_BUILD_RELOCATABLE_PORTABLE=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DDOWNLOAD_GTEST=ON -DPREFER_BUNDLED_LIBS=ON -DVULKAN=ON -DAMF_BUILD_RELOCATABLE_PORTABLE=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
           cmake --build build/linux --target everything --parallel 2
           cmake --build build/linux --target run_tests_verbose --parallel 2
           cmake --build build/linux --target package_default --parallel 2
@@ -184,7 +184,7 @@ jobs:
           package=$(find build/linux -maxdepth 1 -type f -name '*linux_x86_64.tar.xz' -print -quit)
           test -n "$package"
           tar -xf "$package" -C stage
-          client=$(find stage -type f -name DDNet -perm -u+x -print -quit)
+          client=$(find "$GITHUB_WORKSPACE/stage" -type f -name DDNet -perm -u+x -print -quit)
           test -n "$client"
           root=$(dirname "$client")
           python3 scripts/ci/check_distribution_package.py --platform linux --root "$root"
