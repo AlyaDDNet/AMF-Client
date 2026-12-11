@@ -16,6 +16,8 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/imgutils.h>
+#include <libavutil/mem.h>
 #include <libswscale/swscale.h>
 }
 #endif
@@ -187,13 +189,26 @@ namespace
 			Image.m_Width = Width;
 			Image.m_Height = Height;
 			Image.m_Format = CImageInfo::FORMAT_RGBA;
-			Image.Allocate();
-			uint8_t *apDestination[4] = {Image.m_pData, nullptr, nullptr, nullptr};
-			int aDestinationLinesize[4] = {Width * 4, 0, 0, 0};
-			if(sws_scale(pSwsCtx, pFrame->data, pFrame->linesize, 0, Height, apDestination, aDestinationLinesize) != Height)
-				break;
 
-			Success = true;
+			// swscale may write SIMD padding past the final packed row. Scale into an
+			// FFmpeg-aligned plane with its required padding, then copy only image bytes.
+			uint8_t *apDestination[4] = {};
+			int aDestinationLinesize[4] = {};
+			if(av_image_alloc(apDestination, aDestinationLinesize, Width, Height, AV_PIX_FMT_RGBA, 32) < 0)
+				break;
+			const int ScaledHeight = sws_scale(pSwsCtx, pFrame->data, pFrame->linesize, 0, Height, apDestination, aDestinationLinesize);
+			if(ScaledHeight == Height)
+			{
+				Image.Allocate();
+				if(Image.m_pData != nullptr)
+				{
+					const size_t RowBytes = (size_t)Width * 4;
+					for(int y = 0; y < Height; ++y)
+						mem_copy(Image.m_pData + (size_t)y * RowBytes, apDestination[0] + (size_t)y * (size_t)aDestinationLinesize[0], RowBytes);
+					Success = true;
+				}
+			}
+			av_freep(&apDestination[0]);
 		} while(false);
 
 		if(!Success)
