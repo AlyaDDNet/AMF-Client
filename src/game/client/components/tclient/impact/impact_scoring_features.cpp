@@ -6,9 +6,6 @@
 #include "impact_scoring_features.h"
 
 #include <algorithm>
-#include <locale>
-#include <sstream>
-
 namespace AmfImpact
 {
 	namespace
@@ -310,49 +307,78 @@ namespace AmfImpact
 	{
 		if(!Features.m_Available)
 			return "Phase4 scoring features: UNAVAILABLE";
-		std::ostringstream Output;
-		Output.imbue(std::locale::classic());
-		Output << "Phase4 run=" << Features.m_RunId << " uid=" << (Features.m_RunUid.empty() ? "UNKNOWN" : Features.m_RunUid)
-			<< " team=" << Features.m_TeamId << " result=" << RunResultName(Features.m_Result)
-			<< " map=" << Features.m_Map << " cohort=" << Features.m_FinalizedEngagedParticipantCount
-			<< " roster=" << Features.m_RosterParticipantCount << " not_engaged=" << Features.m_NotEngagedRosterParticipantCount
-			<< " totals[saves=" << Features.m_TotalSaves << ",falls=" << Features.m_TotalFalls
-			<< ",aled=" << Features.m_TotalAleds << ",clutch=" << Features.m_TotalClutches << "]"
-			<< " rescues_received=" << (Features.m_TotalRescuesReceivedKnown ? "known:" : "partial:") << Features.m_TotalKnownRescuesReceived
-			<< " participation_ticks=" << (Features.m_ParticipationSampleComplete ? "complete:" : "partial:") << Features.m_TotalKnownParticipationTicks
-			<< " evidence=" << Phase4EvidenceStatusName(Features.m_ScoringEvidenceStatus)
-			<< " evidence_dropped=" << Features.m_ScoringEvidenceDroppedEvents
-			<< " save_patterns[independent=" << Features.m_IndependentSaveCount << ",repeated=" << Features.m_RepeatedContextSaveCount
-			<< ",unknown=" << Features.m_UnknownSavePatternCount << "]"
-			<< " rescue_assists=" << Phase4FeatureSupportName(Features.m_ProvenRescueAssistSupport) << '\n';
+		std::string Output = "Phase4 run=" + std::to_string(Features.m_RunId);
+		Output += " uid=";
+		Output += Features.m_RunUid.empty() ? "UNKNOWN" : Features.m_RunUid;
+		Output += " team=" + std::to_string(Features.m_TeamId);
+		Output += " result=";
+		Output += RunResultName(Features.m_Result);
+		Output += " map=" + Features.m_Map;
+		Output += " cohort=" + std::to_string(Features.m_FinalizedEngagedParticipantCount);
+		Output += " roster=" + std::to_string(Features.m_RosterParticipantCount);
+		Output += " not_engaged=" + std::to_string(Features.m_NotEngagedRosterParticipantCount);
+		Output += " totals[saves=" + std::to_string(Features.m_TotalSaves);
+		Output += ",falls=" + std::to_string(Features.m_TotalFalls);
+		Output += ",aled=" + std::to_string(Features.m_TotalAleds);
+		Output += ",clutch=" + std::to_string(Features.m_TotalClutches) + "]";
+		Output += " rescues_received=";
+		Output += Features.m_TotalRescuesReceivedKnown ? "known:" : "partial:";
+		Output += std::to_string(Features.m_TotalKnownRescuesReceived);
+		Output += " participation_ticks=";
+		Output += Features.m_ParticipationSampleComplete ? "complete:" : "partial:";
+		Output += std::to_string(Features.m_TotalKnownParticipationTicks);
+		Output += " evidence=";
+		Output += Phase4EvidenceStatusName(Features.m_ScoringEvidenceStatus);
+		Output += " evidence_dropped=" + std::to_string(Features.m_ScoringEvidenceDroppedEvents);
+		Output += " save_patterns[independent=" + std::to_string(Features.m_IndependentSaveCount);
+		Output += ",repeated=" + std::to_string(Features.m_RepeatedContextSaveCount);
+		Output += ",unknown=" + std::to_string(Features.m_UnknownSavePatternCount) + "]";
+		Output += " rescue_assists=";
+		Output += Phase4FeatureSupportName(Features.m_ProvenRescueAssistSupport);
+		Output += '\n';
 		for(const SPlayerScoringFeatures &Player : Features.m_vPlayers)
 		{
-			Output << "player id=" << Player.m_Id.m_ClientId << ':' << Player.m_Id.m_SlotGeneration
-				<< " name=\"" << SafeDiagnosticName(Player.m_Name) << "\" terminal=" << TerminalStatusName(Player.m_TerminalStatus)
-				<< " engaged=" << (Player.m_Engaged ? "yes" : "no") << " finalized=" << (Player.m_Finalized ? "yes" : "no")
-				<< " cohort=" << (Player.m_InFinalizedScoringCohort ? "yes" : "no")
-				<< " participation=" << (Player.m_ParticipationKnown ? "known:" : "UNKNOWN:") << Player.m_ParticipationTicks
-				<< " saves=" << Player.m_Saves << " saves_independent=" << Player.m_IndependentSaveCount
-				<< " saves_repeated=" << Player.m_RepeatedContextSaveCount << " saves_unknown=" << Player.m_UnknownSavePatternCount
-				<< " aleds=" << Player.m_Aleds << " clutches=" << Player.m_Clutches << " falls=" << Player.m_Falls
-				<< " evidence=" << Phase4EvidenceStatusName(Features.m_ScoringEvidenceStatus)
-				<< "/dropped=" << Features.m_ScoringEvidenceDroppedEvents
-				<< " save_evidence_coverage=" << (Player.m_SavePatternEvidenceCoverageComplete ? "complete" : "incomplete")
-				<< " rescues_received=" << (Player.m_RescuesReceivedKnown ? "known:" : "UNKNOWN:") << Player.m_RescuesReceived
-				<< " proven_rescue_assists=" << Phase4FeatureSupportName(Player.m_ProvenRescueAssistSupport) << ":"
-				<< (Player.m_ProvenRescueAssistsKnown ? std::to_string(Player.m_ProvenRescueAssists) : "UNKNOWN")
-				<< " save_share=";
+			Output += "player id=" + std::to_string(Player.m_Id.m_ClientId) + ":";
+			Output += std::to_string(Player.m_Id.m_SlotGeneration);
+			Output += " name=\"" + SafeDiagnosticName(Player.m_Name) + "\" terminal=";
+			Output += TerminalStatusName(Player.m_TerminalStatus);
+			Output += Player.m_Engaged ? " engaged=yes" : " engaged=no";
+			Output += Player.m_Finalized ? " finalized=yes" : " finalized=no";
+			Output += Player.m_InFinalizedScoringCohort ? " cohort=yes" : " cohort=no";
+			Output += " participation=";
+			Output += Player.m_ParticipationKnown ? "known:" : "UNKNOWN:";
+			Output += std::to_string(Player.m_ParticipationTicks);
+			Output += " saves=" + std::to_string(Player.m_Saves);
+			Output += " saves_independent=" + std::to_string(Player.m_IndependentSaveCount);
+			Output += " saves_repeated=" + std::to_string(Player.m_RepeatedContextSaveCount);
+			Output += " saves_unknown=" + std::to_string(Player.m_UnknownSavePatternCount);
+			Output += " aleds=" + std::to_string(Player.m_Aleds);
+			Output += " clutches=" + std::to_string(Player.m_Clutches);
+			Output += " falls=" + std::to_string(Player.m_Falls);
+			Output += " evidence=";
+			Output += Phase4EvidenceStatusName(Features.m_ScoringEvidenceStatus);
+			Output += "/dropped=" + std::to_string(Features.m_ScoringEvidenceDroppedEvents);
+			Output += " save_evidence_coverage=";
+			Output += Player.m_SavePatternEvidenceCoverageComplete ? "complete" : "incomplete";
+			Output += " rescues_received=";
+			Output += Player.m_RescuesReceivedKnown ? "known:" : "UNKNOWN:";
+			Output += std::to_string(Player.m_RescuesReceived);
+			Output += " proven_rescue_assists=";
+			Output += Phase4FeatureSupportName(Player.m_ProvenRescueAssistSupport);
+			Output += ":";
+			Output += Player.m_ProvenRescueAssistsKnown ? std::to_string(Player.m_ProvenRescueAssists) : "UNKNOWN";
+			Output += " save_share=";
 			if(Player.m_SavesToTeamSaves.m_Known)
-				Output << Player.m_SavesToTeamSaves.m_Numerator << '/' << Player.m_SavesToTeamSaves.m_Denominator;
+				Output += std::to_string(Player.m_SavesToTeamSaves.m_Numerator) + "/" + std::to_string(Player.m_SavesToTeamSaves.m_Denominator);
 			else
-				Output << "UNKNOWN";
-			Output << " fall_share=";
+				Output += "UNKNOWN";
+			Output += " fall_share=";
 			if(Player.m_FallsToTeamFalls.m_Known)
-				Output << Player.m_FallsToTeamFalls.m_Numerator << '/' << Player.m_FallsToTeamFalls.m_Denominator;
+				Output += std::to_string(Player.m_FallsToTeamFalls.m_Numerator) + "/" + std::to_string(Player.m_FallsToTeamFalls.m_Denominator);
 			else
-				Output << "UNKNOWN";
-			Output << '\n';
+				Output += "UNKNOWN";
+			Output += '\n';
 		}
-		return Output.str();
+		return Output;
 	}
 }
