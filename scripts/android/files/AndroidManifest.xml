@@ -87,10 +87,11 @@
 			android:name="org.ddnet.client.ServerService"
 			android:exported="false"
 			android:process=":server_process"
-			android:foregroundServiceType="specialUse" />
+			android:foregroundServiceType="specialUse">
 			<property
 				android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
 				android:value="This service is used for hosting a LAN server to play the game in a local area network as well as without internet. A foreground service is used because the server should also continue running while the client activity is not in the foreground as other players may be connected to the server." />
+		</service>
 			<meta-data
 				android:name="android.app.lib_name"
 				android:value="DDNet-Server" />
