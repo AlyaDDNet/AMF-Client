@@ -513,10 +513,25 @@ function(set_src VAR GLOBBING DIRECTORY) # ...
 endfunction()
 set(CHECKSUM_SRC)
 
+# The portable Linux package copies target binaries from the build tree instead
+# of installing them. Its release configuration uses this option to keep those
+# copied binaries independent of build-machine link directories.
+option(AMF_BUILD_RELOCATABLE_PORTABLE "Use relocatable RPATH for Linux portable packages" OFF)
+if(TARGET_OS STREQUAL "linux" AND AMF_BUILD_RELOCATABLE_PORTABLE)
+  set(CMAKE_BUILD_WITH_INSTALL_RPATH TRUE)
+  set(CMAKE_BUILD_RPATH_USE_ORIGIN TRUE)
+  set(CMAKE_INSTALL_RPATH_USE_LINK_PATH FALSE)
+  set(CMAKE_INSTALL_RPATH "$ORIGIN")
+endif()
+
 function(set_own_rpath TARGET)
   if(NOT TARGET_OS STREQUAL "windows" AND NOT TARGET_OS STREQUAL "mac")
     set_property(TARGET ${TARGET} PROPERTY BUILD_RPATH "$ORIGIN")
-    set_property(TARGET ${TARGET} PROPERTY INSTALL_RPATH "$ORIGIN/../lib/ddnet")
+    if(TARGET_OS STREQUAL "linux" AND AMF_BUILD_RELOCATABLE_PORTABLE)
+      set_property(TARGET ${TARGET} PROPERTY INSTALL_RPATH "$ORIGIN")
+    else()
+      set_property(TARGET ${TARGET} PROPERTY INSTALL_RPATH "$ORIGIN/../lib/ddnet")
+    endif()
   endif()
 endfunction()
 

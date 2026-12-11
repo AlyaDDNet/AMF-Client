@@ -65,25 +65,61 @@ jobs:
           Copy-Item $package.FullName artifacts/AMFClient-2.1.0-Nova-Portable.zip
           Set-Content artifacts/BUILD-COMMIT.txt $env:GITHUB_SHA
           $cfg = Join-Path $env:RUNNER_TEMP 'amf-server-smoke.cfg'
-          Set-Content $cfg "sv_register 0`nsv_map dm1"
+          $serverPort = 29303
+          Set-Content $cfg "sv_register 0`nsv_sixup 0`nstdout_output_level 1`nsv_port $serverPort`nsv_map dm1"
           $out = Join-Path $env:RUNNER_TEMP 'amf-server-smoke.out'
           $err = Join-Path $env:RUNNER_TEMP 'amf-server-smoke.err'
           $server = Start-Process (Join-Path $root 'DDNet-Server.exe') -ArgumentList @('-f', $cfg) -WorkingDirectory $root -PassThru -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError $err
-          Start-Sleep -Seconds 8
-          $serverLog = (Get-Content $out -Raw -ErrorAction SilentlyContinue) + (Get-Content $err -Raw -ErrorAction SilentlyContinue)
-          if (-not $server.HasExited) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
-          if ($serverLog -notmatch '(?i)(map.*dm1|dm1.*map)') { Write-Output $serverLog; throw 'DDNet-Server did not confirm loading dm1.' }
-          $clientCfg = Join-Path $env:RUNNER_TEMP 'amf-client-smoke.cfg'
-          Set-Content $clientCfg 'quit'
-          $clientOut = Join-Path $env:RUNNER_TEMP 'amf-client-smoke.out'
-          $clientErr = Join-Path $env:RUNNER_TEMP 'amf-client-smoke.err'
-          $clientProcess = Start-Process $client.FullName -ArgumentList @('-f', $clientCfg) -WorkingDirectory $root -PassThru -WindowStyle Hidden -RedirectStandardOutput $clientOut -RedirectStandardError $clientErr
-          Start-Sleep -Seconds 12
-          $clientProcess.Refresh()
-          $clientLog = (Get-Content $clientOut -Raw -ErrorAction SilentlyContinue) + (Get-Content $clientErr -Raw -ErrorAction SilentlyContinue)
-          if ($clientProcess.HasExited -and $clientProcess.ExitCode -ne 0) { Write-Output $clientLog; throw 'DDNet client startup smoke exited with an error.' }
-          if (-not $clientProcess.HasExited) { Stop-Process -Id $clientProcess.Id -Force -ErrorAction SilentlyContinue }
-          if ($clientLog -match '(?i)(fatal error|unhandled exception|access violation)') { Write-Output $clientLog; throw 'Client startup smoke reported a fatal error.' }
+          $clientCfg = Join-Path $env:RUNNER_TEMP 'amf-client-server-smoke.cfg'
+          Set-Content $clientCfg "stdout_output_level 1`nconnect 127.0.0.1:$serverPort"
+          $clientOut = Join-Path $env:RUNNER_TEMP 'amf-client-server-smoke.out'
+          $clientErr = Join-Path $env:RUNNER_TEMP 'amf-client-server-smoke.err'
+          $clientProcess = $null
+          $serverLog = ''
+          $clientLog = ''
+          try {
+            $serverDeadline = (Get-Date).AddSeconds(20)
+            do {
+              if ($server.HasExited) { break }
+              $serverLog = (Get-Content $out -Raw -ErrorAction SilentlyContinue) + (Get-Content $err -Raw -ErrorAction SilentlyContinue)
+              if ($serverLog -match '(?im)maps/dm1\.map sha256 is [0-9a-f]{64}') { break }
+              Start-Sleep -Milliseconds 200
+            } while ((Get-Date) -lt $serverDeadline)
+            if ($serverLog -notmatch '(?im)maps/dm1\.map sha256 is [0-9a-f]{64}') { Write-Output $serverLog; throw 'DDNet-Server did not positively confirm loading data/maps/dm1.map.' }
+            $endpoint = Get-NetUDPEndpoint -LocalPort $serverPort -ErrorAction SilentlyContinue | Where-Object OwningProcess -eq $server.Id | Select-Object -First 1
+            if (-not $endpoint) { Write-Output $serverLog; throw "DDNet-Server loaded dm1 but did not bind UDP port $serverPort." }
+            $clientProcess = Start-Process $client.FullName -ArgumentList @('-f', $clientCfg) -WorkingDirectory $root -PassThru -WindowStyle Hidden -RedirectStandardOutput $clientOut -RedirectStandardError $clientErr
+            $connectDeadline = (Get-Date).AddSeconds(20)
+            do {
+              if ($clientProcess.HasExited) { break }
+              $clientLog = (Get-Content $clientOut -Raw -ErrorAction SilentlyContinue) + (Get-Content $clientErr -Raw -ErrorAction SilentlyContinue)
+              if ($clientLog -match '(?i)connected, sending info') { break }
+              Start-Sleep -Milliseconds 200
+            } while ((Get-Date) -lt $connectDeadline)
+            if ($clientLog -notmatch '(?i)connected, sending info') { Write-Output $clientLog; throw 'DDNet client did not complete the local server connection handshake.' }
+            if ($clientLog -match '(?i)(fatal error|unhandled exception|access violation)') { Write-Output $clientLog; throw 'Client connection smoke reported a fatal error.' }
+          } finally {
+            if ($clientProcess -and -not $clientProcess.HasExited) { Stop-Process -Id $clientProcess.Id -ErrorAction SilentlyContinue; Wait-Process -Id $clientProcess.Id -Timeout 5 -ErrorAction SilentlyContinue }
+            if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue; Wait-Process -Id $server.Id -Timeout 5 -ErrorAction SilentlyContinue }
+            if ($clientProcess) { $clientProcess.Refresh(); $clientLog = (Get-Content $clientOut -Raw -ErrorAction SilentlyContinue) + (Get-Content $clientErr -Raw -ErrorAction SilentlyContinue); Set-Content artifacts/ddnet-client-smoke.txt $clientLog }
+            $server.Refresh(); $serverLog = (Get-Content $out -Raw -ErrorAction SilentlyContinue) + (Get-Content $err -Raw -ErrorAction SilentlyContinue); Set-Content artifacts/ddnet-server-smoke.txt $serverLog
+            if ($clientProcess -and -not $clientProcess.HasExited) { Stop-Process -Id $clientProcess.Id -Force -ErrorAction SilentlyContinue; throw 'DDNet client smoke process did not terminate.' }
+            if (-not $server.HasExited) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue; throw 'DDNet-Server smoke process did not terminate.' }
+          }
+          $scanReport = Join-Path $PWD 'artifacts/security-scan.txt'
+          $defender = Join-Path $env:ProgramFiles 'Windows Defender/MpCmdRun.exe'
+          if (-not (Test-Path -LiteralPath $defender)) {
+            $platformDir = Join-Path $env:ProgramData 'Microsoft/Windows Defender/Platform'
+            if (Test-Path $platformDir) { $defender = Get-ChildItem $platformDir -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName 'MpCmdRun.exe' } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1 }
+          }
+          if (Test-Path -LiteralPath $defender) {
+            "Microsoft Defender custom scan of $root" | Set-Content $scanReport
+            & $defender -Scan -ScanType 3 -File $root 2>&1 | Tee-Object -FilePath $scanReport -Append
+            if ($LASTEXITCODE -ne 0) { throw "Microsoft Defender scan failed or reported a detection (exit $LASTEXITCODE)." }
+            'Result: scan completed with exit code 0.' | Add-Content $scanReport
+          } else {
+            'Microsoft Defender command-line scanner unavailable on this runner; scan not performed.' | Set-Content $scanReport
+          }
       - uses: actions/upload-artifact@v6
         with:
           name: amf-windows-portable
@@ -146,9 +182,7 @@ jobs:
       - name: Install Linux build and smoke dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build pkg-config libdbus-1-dev libpulse-dev libsdl2-dev libglew-dev libfreetype6-dev libpng-dev libsqlite3-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libx264-dev libnotify-dev libogg-dev libopus-dev libopusfile-dev libwavpack-dev libcurl4-openssl-dev xvfb xauth
-      - name: Refresh Linux curl link stub for current source symbols
-        run: python3 scripts/generate_fake_curl.py --output ddnet-libs/curl/linux/lib64/libcurl.so
+          sudo apt-get install -y binutils cmake ninja-build pkg-config libvulkan1 libdbus-1-dev libpulse-dev libsdl2-dev libglew-dev libfreetype6-dev libpng-dev libsqlite3-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libx264-dev libnotify-dev libogg-dev libopus-dev libopusfile-dev libwavpack-dev libcurl4-openssl-dev xvfb xauth
       - name: Test platform condition handling in CFG parity checker
         run: python3 scripts/ci/test_cfg_parity.py
       - name: Compare platform configuration declarations
@@ -156,7 +190,7 @@ jobs:
           python3 scripts/ci/check_cfg_parity.py --allowlist scripts/ci/cfg-platform-differences.txt --output cfg-parity.json
       - name: Configure, build and test
         run: |
-          cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DDOWNLOAD_GTEST=ON -DPREFER_BUNDLED_LIBS=ON -DVULKAN=ON
+          cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DDOWNLOAD_GTEST=ON -DPREFER_BUNDLED_LIBS=ON -DVULKAN=ON -DAMF_BUILD_RELOCATABLE_PORTABLE=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
           cmake --build build/linux --target everything --parallel 2
           cmake --build build/linux --target run_tests_verbose --parallel 2
           cmake --build build/linux --target package_default --parallel 2
@@ -175,26 +209,68 @@ jobs:
           : > artifacts/linux-dependencies.txt
           for binary in "$client" "$root/DDNet-Server"; do
             printf '\n== %s ==\n' "$binary" >> artifacts/linux-dependencies.txt
-            ldd "$binary" | tee -a artifacts/linux-dependencies.txt
-            if grep -q 'not found' artifacts/linux-dependencies.txt; then exit 1; fi
-            readelf -d "$binary" | grep -E 'RPATH|RUNPATH' >> artifacts/linux-dependencies.txt || true
+            readelf -dW "$binary" | grep -E 'RPATH|RUNPATH' >> artifacts/linux-dependencies.txt || true
             readelf --version-info "$binary" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -n 1 >> artifacts/linux-dependencies.txt
           done
           ldd --version | head -n 1 >> artifacts/linux-dependencies.txt
-          printf 'sv_register 0\nsv_map dm1\n' > "$RUNNER_TEMP/amf-server-smoke.cfg"
+          python3 scripts/ci/check_linux_elf.py --root "$root" --report artifacts/linux-elf-audit.txt
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          commands = json.loads(Path('build/linux/compile_commands.json').read_text())
+          def command_for(suffix):
+              matches = [entry.get('command', ' '.join(entry.get('arguments', []))) for entry in commands if entry['file'].replace('\\', '/').endswith(suffix)]
+              assert matches, f'No compile command found for {suffix}'
+              return '\n'.join(matches)
+          player = command_for('src/game/client/components/tclient/music_player/music_player.cpp')
+          pulse = command_for('src/game/client/components/tclient/music_player/visualizer/source_pulse.cpp')
+          assert 'BC_MUSICPLAYER_HAS_DBUS=1' in player, 'Linux MPRIS/D-Bus compile definition is absent'
+          assert 'BC_MUSICPLAYER_HAS_PULSE=1' in pulse, 'Linux PulseAudio visualizer compile definition is absent'
+          print('Linux MPRIS/D-Bus and PulseAudio compile definitions: present')
+          PY
+          ldd "$client" | tee artifacts/linux-music-player-linkage.txt
+          grep -q 'libdbus-1\.so' artifacts/linux-music-player-linkage.txt
+          grep -q 'libpulse-simple\.so' artifacts/linux-music-player-linkage.txt
+          grep -q 'libcurl\.so\.4 =>' artifacts/linux-music-player-linkage.txt
+          if grep -Eq 'libcurl\.so\.4 => .*(ddnet-libs/curl|/home/runner/work/)' artifacts/linux-music-player-linkage.txt; then
+            echo 'Linux client resolved libcurl from a build workspace instead of a system runtime library.'
+            exit 1
+          fi
+          printf 'sv_register 0\nsv_sixup 0\nstdout_output_level 1\nsv_port 29303\nsv_map dm1\n' > "$RUNNER_TEMP/amf-server-smoke.cfg"
+          server_log="$RUNNER_TEMP/amf-server-smoke.log"
+          client_log="$RUNNER_TEMP/amf-client-server-smoke.log"
+          cd "$RUNNER_TEMP"
+          "$root/DDNet-Server" -f "$RUNNER_TEMP/amf-server-smoke.cfg" > "$server_log" 2>&1 &
+          server_pid=$!
+          cleanup_server() {
+            if kill -0 "$server_pid" 2>/dev/null; then
+              kill -INT "$server_pid" 2>/dev/null || true
+              wait "$server_pid" 2>/dev/null || true
+            fi
+          }
+          trap cleanup_server EXIT
+          for _ in $(seq 1 100); do
+            if ! kill -0 "$server_pid" 2>/dev/null; then cat "$server_log"; exit 1; fi
+            if grep -Eiq 'maps/dm1\.map sha256 is [0-9a-f]{64}' "$server_log"; then break; fi
+            sleep 0.2
+          done
+          if ! grep -Eiq 'maps/dm1\.map sha256 is [0-9a-f]{64}' "$server_log"; then cat "$server_log"; kill -INT "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; exit 1; fi
+          grep -Eiq 'maps/dm1\.map sha256 is [0-9a-f]{64}' "$server_log"
+          ss -H -uln | grep -Eq '(:|\])29303([[:space:]]|$)' || { cat "$server_log"; kill -INT "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; echo 'DDNet-Server did not bind UDP port 29303.'; exit 1; }
+          printf 'stdout_output_level 1\nconnect 127.0.0.1:29303\n' > "$RUNNER_TEMP/amf-client-server-smoke.cfg"
           set +e
-          timeout --signal=TERM --kill-after=3s 12s "$root/DDNet-Server" -f "$RUNNER_TEMP/amf-server-smoke.cfg" > "$RUNNER_TEMP/amf-server-smoke.log" 2>&1
-          server_code=$?
-          set -e
-          if [ "$server_code" -ne 124 ] && [ "$server_code" -ne 143 ] && [ "$server_code" -ne 0 ]; then cat "$RUNNER_TEMP/amf-server-smoke.log"; exit "$server_code"; fi
-          grep -Ei '(map.*dm1|dm1.*map)' "$RUNNER_TEMP/amf-server-smoke.log"
-          printf 'quit\n' > "$RUNNER_TEMP/amf-client-smoke.cfg"
-          set +e
-          timeout --signal=TERM --kill-after=3s 15s xvfb-run -a "$client" -f "$RUNNER_TEMP/amf-client-smoke.cfg" > "$RUNNER_TEMP/amf-client-smoke.log" 2>&1
+          timeout --signal=TERM --kill-after=3s 20s xvfb-run -a bash -c 'cd "$1" && exec "$2" -f "$3"' _ "$RUNNER_TEMP" "$client" "$RUNNER_TEMP/amf-client-server-smoke.cfg" > "$client_log" 2>&1
           client_code=$?
           set -e
-          if [ "$client_code" -ne 124 ] && [ "$client_code" -ne 143 ] && [ "$client_code" -ne 0 ]; then cat "$RUNNER_TEMP/amf-client-smoke.log"; exit "$client_code"; fi
-          if grep -Eiq '(segmentation fault|assertion failed|fatal error)' "$RUNNER_TEMP/amf-client-smoke.log"; then cat "$RUNNER_TEMP/amf-client-smoke.log"; exit 1; fi
+          if [ "$client_code" -ne 124 ] && [ "$client_code" -ne 143 ] && [ "$client_code" -ne 0 ]; then cat "$client_log"; exit "$client_code"; fi
+          if ! grep -Eiq 'connected, sending info' "$client_log"; then cat "$client_log"; echo 'DDNet client did not complete the local server connection handshake.'; exit 1; fi
+          if grep -Eiq '(segmentation fault|assertion failed|fatal error)' "$client_log"; then cat "$client_log"; exit 1; fi
+          cp "$server_log" "$GITHUB_WORKSPACE/artifacts/ddnet-server-smoke.txt"
+          cp "$client_log" "$GITHUB_WORKSPACE/artifacts/ddnet-client-smoke.txt"
+          kill -INT "$server_pid"
+          wait "$server_pid"
+          trap - EXIT
+          cd "$GITHUB_WORKSPACE"
           root_parent=$(dirname "$root")
           package_root=$(basename "$root")
           tar -czf artifacts/AMFClient-2.1.0-Nova-Linux-x86_64.tar.gz -C "$root_parent" "$package_root"
@@ -273,7 +349,6 @@ jobs:
     name: Android emulator install and launch smoke
     runs-on: ubuntu-24.04
     needs: android-apk
-    continue-on-error: true
     steps:
       - uses: actions/download-artifact@v6
         with:
@@ -281,6 +356,21 @@ jobs:
           path: artifacts
       - name: Unpack Android package
         run: unzip -o artifacts/AMFClient-2.1.0-Nova-Android.zip -d artifacts/apk
+      - name: Enable KVM when the runner provides it, otherwise allow TCG
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+          fi
+          if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+            echo 'KVM is available to the runner; emulator action will use hardware acceleration.'
+          else
+            echo 'KVM is unavailable; explicitly enabling emulator TCG software CPU emulation.'
+            echo 'ANDROID_I_WANT_MY_TCG=yes' >> "$GITHUB_ENV"
+          fi
       - name: Install, launch, and inspect logcat
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
@@ -288,22 +378,37 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_2
-          emulator-options: -no-window -no-audio -no-boot-anim -camera-back none
+          emulator-options: -no-window -no-audio -no-boot-anim -no-metrics -camera-back none
           disable-animations: true
           script: |
+            mkdir -p artifacts/android-runtime/screenshots
+            adb wait-for-device
             adb install artifacts/apk/AMFClient-2.1.0-Nova-Android.apk
             adb shell monkey -p org.amfclient.nova 1
             sleep 20
             app_pid=$(adb shell pidof org.amfclient.nova | tr -d '\r')
             test -n "$app_pid"
-            adb logcat -d --pid="$app_pid" > artifacts/android-logcat.txt
-            if grep -Eiq '(FATAL EXCEPTION|Fatal signal|SIGSEGV)' artifacts/android-logcat.txt; then cat artifacts/android-logcat.txt; exit 1; fi
+            adb shell dumpsys activity activities > artifacts/android-runtime/activity-state.txt
+            adb shell wm size > artifacts/android-runtime/display.txt
+            adb shell wm density >> artifacts/android-runtime/display.txt
+            adb shell screencap -p /sdcard/amf-home.png
+            adb pull /sdcard/amf-home.png artifacts/android-runtime/screenshots/00-home.png
+            adb shell input tap 540 960
+            adb shell screencap -p /sdcard/amf-after-touch.png
+            adb pull /sdcard/amf-after-touch.png artifacts/android-runtime/screenshots/01-after-touch.png
+            sleep 1
+            test -n "$(adb shell pidof org.amfclient.nova | tr -d '\r')"
+            adb logcat -d --pid="$app_pid" > artifacts/android-runtime/android-logcat.txt
+            adb logcat -d -v threadtime > artifacts/android-runtime/emulator-logcat.txt
+            if grep -Eiq '(FATAL EXCEPTION|Fatal signal|SIGSEGV|ANR in org\.amfclient\.nova)' artifacts/android-runtime/android-logcat.txt; then cat artifacts/android-runtime/android-logcat.txt; exit 1; fi
+            if grep -Eiq '(FATAL EXCEPTION|Fatal signal|SIGSEGV|ANR in org\.amfclient\.nova)' artifacts/android-runtime/emulator-logcat.txt; then cat artifacts/android-runtime/emulator-logcat.txt; exit 1; fi
+            grep -F 'org.amfclient.nova' artifacts/android-runtime/activity-state.txt
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: amf-android-runtime-log
-          path: artifacts/android-logcat.txt
-          if-no-files-found: ignore
+          name: amf-android-runtime-evidence
+          path: artifacts/android-runtime
+          if-no-files-found: warn
           retention-days: 90
 
   source-archive:
@@ -347,10 +452,8 @@ jobs:
           name: amf-source
           path: staging/source
       - uses: actions/download-artifact@v6
-        continue-on-error: true
-        if: always()
         with:
-          name: amf-android-runtime-log
+          name: amf-android-runtime-evidence
           path: staging/android-runtime
       - name: Verify common source SHA and assemble full bundle
         run: |
@@ -363,15 +466,23 @@ jobs:
           cp staging/android/AMFClient-2.1.0-Nova-Android.zip bundle/
           cp staging/source/AMFClient-2.1.0-Nova-Source.zip bundle/
           cp staging/linux/linux-dependencies.txt bundle/ 2>/dev/null || true
+          cp staging/linux/linux-elf-audit.txt bundle/
+          cp staging/linux/linux-music-player-linkage.txt bundle/
+          cp staging/linux/ddnet-server-smoke.txt bundle/LINUX-SERVER-SMOKE.txt
+          cp staging/linux/ddnet-client-smoke.txt bundle/LINUX-CLIENT-SMOKE.txt
+          cp staging/windows/ddnet-server-smoke.txt bundle/WINDOWS-SERVER-SMOKE.txt
+          cp staging/windows/ddnet-client-smoke.txt bundle/WINDOWS-CLIENT-SMOKE.txt
+          cp staging/windows/security-scan.txt bundle/WINDOWS-SECURITY-SCAN.txt
           cp staging/android/ANDROID-MANIFEST.txt bundle/ 2>/dev/null || true
-          if [ -f staging/android-runtime/android-logcat.txt ]; then cp staging/android-runtime/android-logcat.txt bundle/; fi
+          cp staging/android-runtime/android-logcat.txt bundle/ANDROID-RUNTIME-LOGCAT.txt
+          cp staging/android-runtime/emulator-logcat.txt bundle/ANDROID-EMULATOR-LOGCAT.txt
           echo "$sha" > bundle/BUILD-COMMIT.txt
           cat > bundle/FUNCTIONAL-PARITY.md <<'EOF'
           # AMF 2.1 Nova beta: platform status
           The table records source/build status; it does not imply that every feature was manually exercised.
           | Function group | Windows x64 | Linux x86_64 | Android |
           |---|---|---|---|
-          | Core client, networking, maps | Built; startup smoke in CI | Built; startup smoke in Xvfb CI | Built; emulator launch smoke where runner permits |
+          | Core client, networking, maps | Built; client startup smoke in CI | Built; extracted-package startup smoke from a different working directory in Xvfb CI | Installed and launched in Android emulator; screenshot and logcat in runtime artifact |
           | CFG declarations, defaults, ranges | Compared by platform-conditional source audit | Compared by platform-conditional source audit | Compared by platform-conditional source audit |
           | Input modes, Saiko+, Debounce, Snap Tap | Shared source compiled; gameplay runtime not tested | Shared source compiled; gameplay runtime not tested | Shared source compiled; touch/gameplay runtime not feature-tested |
           | Prediction and physics | Shared source; gameplay runtime not tested | Shared source; gameplay runtime not tested | Shared source; gameplay runtime not feature-tested |
@@ -379,8 +490,8 @@ jobs:
           | HUD Editor, Smooth HUD, UI Scale, indicators, Nameplates, Scoreboard, Killfeed | Shared source compiled; runtime not fully tested | Shared source compiled; runtime not fully tested | Shared source compiled; touch/layout runtime not fully tested |
           | Textures, skins, sound packs, weather, Thunderstorm | Shared source compiled; packaged resources; visual/audio runtime not fully tested | Shared source compiled; packaged resources; visual/audio runtime not fully tested | Shared source compiled; resource import and visual/audio runtime not fully tested |
           | KoG Parser | Compiled; live service query not tested | Compiled; live service query not tested | Compiled; live service query not tested |
-          | Music Player Classic/Advanced, Lyrics, seek, volume | Compiled; Windows media-session behavior not fully retested | MPRIS/Pulse backends compiled if CI dependencies are present; no external player/session guaranteed | No Android MediaSession bridge; external-app playback control is not supported |
-          | Local DDNet Server | Included; dm1 smoke checked in CI | Included; dm1 smoke checked in CI | Server code/service is built into the client; no separate server executable; service runtime not tested |
+          | Music Player Classic/Advanced, Lyrics, seek, volume | Compiled; Windows media-session behavior not fully retested | MPRIS/D-Bus and PulseAudio visualizer compile definitions and linked libraries checked in CI; live external session not tested | No Android MediaSession bridge; external-app playback control is not supported |
+          | Local DDNet Server | Included; exact dm1 SHA map-load marker, client connection handshake, and process exit checked in CI | Included; exact dm1 SHA map-load marker, client connection handshake, and package-independent startup checked from outside its directory in CI | Server code/service is built into the client; no separate server executable; service runtime not tested |
           | Updater V2 / 2.0.1 migration | Windows-only; manifest and alias validated; full 2.0.1 network migration remains untested | Not applicable; manual update | Not applicable; install APK manually with a separate app ID |
           EOF
           cat > bundle/BETA-README.txt <<EOF
@@ -395,11 +506,36 @@ jobs:
           The transient Android test key is not included in the packages.
           This is not an official release. No public updater endpoint, main branch, GitHub Release, or website was changed.
           See FUNCTIONAL-PARITY.md for known feature-level limits.
+          On Linux, install the shared runtime libraries listed by the packaged ELF audit in linux-elf-audit.txt using the distribution's package manager.
+          EOF
+          cat > bundle/FINAL-REPORT.md <<EOF
+          # AMF Client 2.1 Nova beta: final CI report
+
+          Source commit: $sha
+          Workflow: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+
+          This bundle job only runs when Windows Release, Windows Debug tests, Linux Release/tests/smoke, Android APK validation, Android emulator runtime smoke, and source archive jobs have all succeeded.
+
+          Linux package validation includes a scan of every ELF for empty, absolute, or non-relocatable RPATH/RUNPATH components and unresolved dynamic dependencies. The client and DDNet-Server are launched with the extracted package from outside its directory; a local client connection confirms that the server accepted traffic after the exact maps/dm1.map SHA-256 load marker and UDP bind.
+
+          Windows server smoke also requires the exact maps/dm1.map SHA-256 load marker, a local client connection handshake, and process termination. The portable scan report records whether Microsoft Defender was available and its result.
+
+          Android runtime evidence (app screenshot, display/activity state, and process logcat) is produced by the required emulator job and is also published as the amf-android-runtime-evidence Actions artifact.
+
+          Windows Defender results are recorded in WINDOWS-SECURITY-SCAN.txt; that report explicitly states whether the runner provided its scanner.
+
+          The functional parity document distinguishes shared-source/build coverage from runtime-confirmed behavior. No physical Android device, retail Windows 10/11 installation, or external MPRIS media session is claimed as tested.
           EOF
           (cd bundle && sha256sum AMFClient-2.1.0-Nova-Source.zip AMFClient-2.1.0-Nova-Portable.zip AMFClient-2.1.0-Nova-Linux-x86_64.tar.gz AMFClient-2.1.0-Nova-Android.zip > SHA256SUMS.txt)
           unzip -t bundle/AMFClient-2.1.0-Nova-Source.zip >/dev/null
           unzip -t bundle/AMFClient-2.1.0-Nova-Portable.zip >/dev/null
           unzip -t bundle/AMFClient-2.1.0-Nova-Android.zip >/dev/null
+          test -s bundle/FINAL-REPORT.md
+          test -s bundle/ANDROID-RUNTIME-LOGCAT.txt
+          test -s bundle/ANDROID-EMULATOR-LOGCAT.txt
+          test -s bundle/WINDOWS-SECURITY-SCAN.txt
+          test -s bundle/LINUX-SERVER-SMOKE.txt
+          test -s bundle/WINDOWS-SERVER-SMOKE.txt
           unzip -Z1 bundle/AMFClient-2.1.0-Nova-Android.zip | grep -qx 'AMFClient-2.1.0-Nova-Android.apk'
           tar -tzf bundle/AMFClient-2.1.0-Nova-Linux-x86_64.tar.gz >/dev/null
           zip -9 -r AMFClient-2.1.0-Nova-Beta-Full.zip bundle
@@ -412,6 +548,5 @@ jobs:
           path: |
             AMFClient-2.1.0-Nova-Beta-Full.zip
             AMFClient-2.1.0-Nova-Beta-Full.zip.sha256
-            bundle/*
           if-no-files-found: error
           retention-days: 90
