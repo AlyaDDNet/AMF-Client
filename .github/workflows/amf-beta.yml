@@ -218,6 +218,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+          cache: gradle
       - uses: dtolnay/rust-toolchain@stable
       - uses: humbletim/install-vulkan-sdk@v1.2
         with:
@@ -241,7 +242,7 @@ jobs:
           unset ANDROID_SDK_ROOT
           bash scripts/android/cmake_android.sh all AMFClient org.amfclient.nova Release build-android
           mkdir -p artifacts/android
-          cp build-android/DDNet.apk artifacts/android/AMFClient-2.1.0-Nova-Android.apk
+          cp build-android/AMFClient.apk artifacts/android/AMFClient-2.1.0-Nova-Android.apk
           printf '%s\n' "$GITHUB_SHA" > artifacts/android/BUILD-COMMIT.txt
           sdkmanager=$(find "$ANDROID_HOME" -type f -name sdkmanager -print -quit)
           test -n "$sdkmanager"

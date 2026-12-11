@@ -91,9 +91,10 @@ public:
 using JsonWriterTestFixures = ::testing::Types<JsonFileWriter, JsonStringWriter>;
 struct JsonWriterTypeNameGenerator
 {
+	template<typename T>
 	static std::string GetName(int Index)
 	{
-		return Index == 0 ? "FileWriter" : "StringWriter";
+		return std::string("JsonWriter") + std::to_string(Index);
 	}
 };
 TYPED_TEST_SUITE(JsonWriters, JsonWriterTestFixures, JsonWriterTypeNameGenerator);
