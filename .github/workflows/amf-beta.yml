@@ -365,10 +365,19 @@ jobs:
           if app is None:
               raise SystemExit('APK manifest has no application element')
           android = '{http://schemas.android.com/apk/res/android}'
+          manifest_package = manifest.get('package', '')
+          def resolve_component(name):
+              if not name:
+                  return ''
+              if name.startswith('.'):
+                  return manifest_package + name
+              if '.' not in name:
+                  return manifest_package + '.' + name
+              return name
           expected_activity = 'org.amfclient.nova.ClientActivity'
           launcher_found = False
           for activity in app.findall('activity'):
-              if activity.get(android + 'name') != expected_activity:
+              if resolve_component(activity.get(android + 'name', '')) != expected_activity:
                   continue
               actions = {node.get(android + 'name') for node in activity.findall('./intent-filter/action')}
               categories = {node.get(android + 'name') for node in activity.findall('./intent-filter/category')}
@@ -378,16 +387,26 @@ jobs:
           if not launcher_found:
               raise SystemExit(f'Expected launcher activity is absent: {expected_activity}')
           expected_service = 'org.amfclient.nova.ServerService'
-          service = next((node for node in app.findall('service') if node.get(android + 'name') == expected_service), None)
-          if service is None or 'specialUse' not in service.get(android + 'foregroundServiceType', '').split('|'):
-              raise SystemExit('Android ServerService specialUse foreground type is absent')
+          services = app.findall('service')
+          service = next((node for node in services if resolve_component(node.get(android + 'name', '')) == expected_service), None)
+          service_info = [(node.get(android + 'name', ''), node.get(android + 'foregroundServiceType', '')) for node in services]
+          if service is None:
+              raise SystemExit(f'Expected Android service {expected_service} is absent; merged services: {service_info}')
+          foreground_type = service.get(android + 'foregroundServiceType', '').strip()
+          special_use = 'specialUse' in foreground_type.split('|')
+          try:
+              special_use = special_use or bool(int(foreground_type, 0) & 0x40000000)
+          except ValueError:
+              pass
+          if not special_use:
+              raise SystemExit(f'Android ServerService lacks specialUse foreground type; merged services: {service_info}')
           subtype_name = 'android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE'
           subtype = next((node.get(android + 'value', '').strip() for node in service.findall('property') if node.get(android + 'name') == subtype_name), '')
           if not subtype:
               raise SystemExit('Android ServerService is missing its service-scoped special-use explanation')
           with open(sys.argv[2], 'a', encoding='utf-8') as report:
               report.write(f'Launcher Activity: {expected_activity}\n')
-              report.write(f'ServerService foreground type: specialUse\nServerService subtype: {subtype}\n')
+              report.write(f'ServerService foreground type: {foreground_type}\nServerService subtype: {subtype}\n')
           print('Validated launcher activity and service-scoped special-use declaration')
           PY
           unzip -Z1 artifacts/android/AMFClient-2.1.0-Nova-Android.apk | grep '^lib/' | cut -d/ -f2 | sort -u >> artifacts/android/ANDROID-MANIFEST.txt
