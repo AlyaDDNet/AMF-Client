@@ -331,6 +331,9 @@ jobs:
           libraries = sorted(root.rglob('*.so'))
           if not libraries:
               raise SystemExit('APK contains no extracted native shared libraries')
+          # Android's 16 KB ELF compatibility guidance applies to arm64-v8a and x86_64;
+          # report every ABI, but enforce the 16 KB PT_LOAD threshold only for those ABIs.
+          page_size_abis = {'arm64-v8a', 'x86_64'}
           lines = []
           for library in libraries:
               result = subprocess.run([readelf, '-lW', str(library)], check=True, text=True, capture_output=True)
@@ -339,8 +342,9 @@ jobs:
                   raise SystemExit(f'No ELF LOAD segments in {library}')
               minimum = min(aligns)
               relative = library.relative_to(root).as_posix()
+              abi = pathlib.PurePosixPath(relative).parts[1]
               lines.append(f'{relative}: minimum PT_LOAD alignment 0x{minimum:x}')
-              if minimum < 0x4000:
+              if abi in page_size_abis and minimum < 0x4000:
                   raise SystemExit(f'{relative} is not 16 KB page compatible (minimum PT_LOAD alignment 0x{minimum:x})')
           report.write_text('\n'.join(lines) + '\n', encoding='utf-8')
           print('\n'.join(lines))
@@ -567,7 +571,7 @@ jobs:
           Windows target: x64 Windows 10/11; CI ran on Windows Server 2022, not retail Windows 10/11.
           Linux was built on Ubuntu 22.04; consult linux-dependencies.txt for its ABI/RPATH report. Other distributions and hardware GPU/audio backends are not claimed as runtime-tested.
           Android requires API 24 or newer and includes the ABI set listed in ANDROID-MANIFEST.txt; no physical phone was tested.
-          The APK signature, 16 KB ZIP alignment, and each packaged ELF LOAD-segment alignment are checked in CI.
+          The APK signature and 16 KB ZIP alignment are checked. CI reports every packaged ELF LOAD alignment and enforces the 16 KB ELF threshold for arm64-v8a and x86_64.
           The transient Android test key is not included in the packages.
           This is not an official release. No public updater endpoint, main branch, GitHub Release, or website was changed.
           See FUNCTIONAL-PARITY.md for known feature-level limits.
