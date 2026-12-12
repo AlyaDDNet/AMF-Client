@@ -1236,8 +1236,8 @@ void CAmfHudEditor::OnRender()
 	const vec2 MousePos(
 		(UiMousePos.x - UiScreen.x) * HudWidth() / std::max(UiScreen.w, 1.0f),
 		(UiMousePos.y - UiScreen.y) * HudHeight() / std::max(UiScreen.h, 1.0f));
-	const bool LeftDown = Input()->KeyIsPressed(KEY_MOUSE_1);
-	const bool RightDown = Input()->KeyIsPressed(KEY_MOUSE_2);
+	const bool LeftDown = Ui()->MouseButton(0);
+	const bool RightDown = Ui()->MouseButton(1);
 	const bool LeftClicked = LeftDown && !m_MouseDownLast;
 	const bool RightClicked = RightDown && !m_RightMouseDownLast;
 	const bool PopupOpen = Ui()->IsPopupOpen(&m_SettingsPopupId);
