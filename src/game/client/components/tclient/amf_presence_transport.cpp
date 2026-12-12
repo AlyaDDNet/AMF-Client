@@ -61,6 +61,11 @@ constexpr int PRESENCE_SHUTDOWN_POLL_INTERVAL_MS = 50;
 
 void RestrictCurlToHttps(CURL *pCurl)
 {
+#if defined(CONF_PLATFORM_ANDROID)
+	// Presence uses dedicated libcurl handles rather than the shared HTTP
+	// component, so provide Android's system CA directory here as well.
+	curl_easy_setopt(pCurl, CURLOPT_CAPATH, "/system/etc/security/cacerts");
+#endif
 #if LIBCURL_VERSION_NUM >= 0x075500
 	curl_easy_setopt(pCurl, CURLOPT_PROTOCOLS_STR, "HTTPS");
 #else
