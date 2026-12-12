@@ -870,6 +870,9 @@ int CInput::Update()
 				break;
 			case SDL_WINDOWEVENT_FOCUS_LOST:
 				std::fill(std::begin(m_aCurrentKeyStates), std::end(m_aCurrentKeyStates), false);
+				// SDL may not send finger-up events when Android loses focus. Drop
+				// contacts here so touch controls receive a release on the next update.
+				m_vTouchFingerStates.clear();
 				m_MouseFocus = false;
 				IgnoreKeys = true;
 				if(m_InputGrabbed)
@@ -880,7 +883,9 @@ int CInput::Update()
 				}
 				break;
 			case SDL_WINDOWEVENT_MINIMIZED:
-#if defined(CONF_PLATFORM_ANDROID) // Save the config when minimized on Android.
+#if defined(CONF_PLATFORM_ANDROID)
+				m_vTouchFingerStates.clear();
+				// Save the config when minimized on Android.
 				m_pConfigManager->Save();
 #endif
 				Graphics()->WindowDestroyNtf(Event.window.windowID);

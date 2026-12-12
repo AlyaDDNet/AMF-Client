@@ -108,6 +108,7 @@
 #include "components/tclient/translate.h"
 #include "components/tclient/warlist.h"
 #include "components/touch_controls.h"
+#include "components/touch_state_dispatch.h"
 #include "components/voting.h"
 
 #include <memory>
@@ -300,6 +301,7 @@ public:
 private:
 	std::vector<class CComponent *> m_vpAll;
 	std::vector<class CComponent *> m_vpInput;
+	CTouchStateDispatch m_TouchStateDispatch;
 	CNetObjHandler m_NetObjHandler;
 	protocol7::CNetObjHandler m_NetObjHandler7;
 

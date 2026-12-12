@@ -649,7 +649,7 @@ void CGameClient::OnUpdate()
 
 	// handle touch events
 	std::vector<IInput::CTouchFingerState> vTouchFingerStates = Input()->TouchFingerStates();
-	if(!vTouchFingerStates.empty())
+	if(m_TouchStateDispatch.ShouldDispatch(!vTouchFingerStates.empty()))
 	{
 		for(auto &pComponent : m_vpInput)
 		{

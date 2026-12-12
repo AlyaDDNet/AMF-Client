@@ -4044,6 +4044,7 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     thread_test.cpp
     time_test.cpp
     timestamp_test.cpp
+    touch_state_dispatch_test.cpp
     unix_test.cpp
     updater_launch_policy_test.cpp
     uuid_test.cpp

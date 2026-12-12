@@ -159,7 +159,7 @@ MACRO_CONFIG_STR(AmfPresenceClientId, amf_presence_client_id, 64, "", CFGFLAG_CL
 MACRO_CONFIG_STR(AmfPresenceToken, amf_presence_token, 128, "", CFGFLAG_CLIENT | CFGFLAG_SAVE, "AMF Presence installation token")
 MACRO_CONFIG_STR(AmfPresenceStorageId, amf_presence_storage_id, 65, "", CFGFLAG_CLIENT | CFGFLAG_SAVE, "Hash binding AMF Presence identity to the writable client profile")
 MACRO_CONFIG_INT(AmfPresenceDebug, amf_presence_debug, 0, 0, 1, CFGFLAG_CLIENT, "Log AMF Presence diagnostics without credentials")
-MACRO_CONFIG_INT(AmfMusicPlayer, amf_music_player, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Enable Music Player HUD element")
+MACRO_CONFIG_INT(AmfMusicPlayer, amf_music_player, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Enable Music Player HUD element")
 MACRO_CONFIG_INT(AmfMusicPlayerStyle, amf_music_player_style, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Music Player visual style (0=Old, 1=New)")
 MACRO_CONFIG_INT(AmfMusicPlayerShowWhenPaused, amf_music_player_show_when_paused, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Keep Music Player visible while playback is paused")
 MACRO_CONFIG_INT(AmfMusicPlayerVisualizer, amf_music_player_visualizer, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Enable music player visualizer")
