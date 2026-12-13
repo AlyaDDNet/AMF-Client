@@ -340,10 +340,10 @@ jobs:
           sdkmanager=$(find "$ANDROID_HOME" -type f -name sdkmanager -print -quit)
           test -n "$sdkmanager"
           set +e
-          yes | "$sdkmanager" "platform-tools" "platforms;android-36"
+          yes 2>/dev/null | "$sdkmanager" "platform-tools" "platforms;android-36"
           sdkmanager_status=("${PIPESTATUS[@]}")
           set -e
-          if [ "${sdkmanager_status[1]}" -ne 0 ] || { [ "${sdkmanager_status[0]}" -ne 0 ] && [ "${sdkmanager_status[0]}" -ne 141 ]; }; then
+          if [ "${sdkmanager_status[1]}" -ne 0 ] || { [ "${sdkmanager_status[0]}" -ne 0 ] && [ "${sdkmanager_status[0]}" -ne 1 ] && [ "${sdkmanager_status[0]}" -ne 141 ]; }; then
             echo "sdkmanager failed (sdkmanager=${sdkmanager_status[1]}, yes=${sdkmanager_status[0]})."
             exit 1
           fi
