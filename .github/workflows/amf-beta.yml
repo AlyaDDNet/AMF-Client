@@ -164,7 +164,7 @@ jobs:
       - name: Install Linux build and smoke dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y binutils cmake ninja-build pkg-config libvulkan1 libdbus-1-dev libpulse-dev libsdl2-dev libglew-dev libfreetype6-dev libpng-dev libsqlite3-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libx264-dev libnotify-dev libogg-dev libopus-dev libopusfile-dev libwavpack-dev libcurl4-openssl-dev xvfb xauth
+          sudo apt-get install -y binutils cmake ninja-build pkg-config patchelf dpkg-dev libvulkan1 libdbus-1-dev libpulse-dev libsdl2-dev libglew-dev libfreetype6-dev libpng-dev libsqlite3-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libx264-dev libnotify-dev libogg-dev libopus-dev libopusfile-dev libwavpack-dev libcurl4-openssl-dev xvfb xauth
       - name: Test platform condition handling in CFG parity checker
         run: python3 scripts/ci/test_cfg_parity.py
       - name: Compare platform configuration declarations
@@ -187,6 +187,7 @@ jobs:
           client=$(find "$GITHUB_WORKSPACE/stage" -type f -name DDNet -perm -u+x -print -quit)
           test -n "$client"
           root=$(dirname "$client")
+          python3 scripts/ci/bundle_linux_ffmpeg.py --root "$root"
           python3 scripts/ci/check_distribution_package.py --platform linux --root "$root"
           : > artifacts/linux-dependencies.txt
           for binary in "$client" "$root/DDNet-Server"; do
@@ -289,13 +290,24 @@ jobs:
           rustup target add armv7-linux-androideabi i686-linux-android aarch64-linux-android x86_64-linux-android
           cargo install cargo-ndk --locked
           bash scripts/android/download_android_sdk.sh /home/runner
-      - name: Build test-signed universal APK with isolated application ID
+      - name: Build permanently signed Nova universal APK
         env:
-          TW_KEY_NAME: /home/runner/AMF-Nova-Test.jks
-          TW_KEY_ALIAS: AMF-Nova-Test
+          AMF_ANDROID_KEYSTORE_BASE64: ${{ secrets.AMF_ANDROID_KEYSTORE_BASE64 }}
+          TW_KEY_PW: ${{ secrets.AMF_ANDROID_KEYSTORE_PASSWORD }}
+          TW_KEY_KEY_PW: ${{ secrets.AMF_ANDROID_KEY_PASSWORD }}
+          TW_KEY_ALIAS: ${{ secrets.AMF_ANDROID_KEY_ALIAS }}
         run: |
-          export TW_KEY_PW="$(openssl rand -hex 32)"
-          keytool -genkey -v -keystore "$TW_KEY_NAME" -keyalg RSA -keysize 2048 -validity 10000 -alias "$TW_KEY_ALIAS" -storepass "$TW_KEY_PW" -dname "CN=AMF Client Beta, OU=AMF, O=AMF Client"
+          set +x
+          set -euo pipefail
+          umask 077
+          test -n "$AMF_ANDROID_KEYSTORE_BASE64"
+          test -n "$TW_KEY_PW"
+          test -n "$TW_KEY_KEY_PW"
+          test -n "$TW_KEY_ALIAS"
+          export TW_KEY_NAME="$RUNNER_TEMP/AMFClient-Android-Release.jks"
+          printf '%s' "$AMF_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$TW_KEY_NAME"
+          keytool -list -keystore "$TW_KEY_NAME" -storetype JKS -alias "$TW_KEY_ALIAS" -storepass:env TW_KEY_PW >/dev/null
+          unset AMF_ANDROID_KEYSTORE_BASE64
           export ANDROID_HOME=/home/runner/Android/Sdk
           unset ANDROID_SDK_ROOT
           bash scripts/android/cmake_android.sh all AMFClient org.amfclient.nova Release build-android
@@ -306,8 +318,41 @@ jobs:
           test -n "$sdkmanager"
           yes | "$sdkmanager" "platform-tools" "platforms;android-36"
           tools="$ANDROID_HOME/build-tools/36.1.0"
-          "$tools/apksigner" verify --verbose --print-certs artifacts/android/AMFClient-2.1.0-Nova-Android.apk
+          apk="$PWD/artifacts/android/AMFClient-2.1.0-Nova-Android.apk"
+          "$tools/apksigner" verify --verbose --print-certs "$apk" > artifacts/android/ANDROID-SIGNING.txt
           "$tools/zipalign" -c -P 16 -v 4 artifacts/android/AMFClient-2.1.0-Nova-Android.apk
+          analyzer=$(find "$ANDROID_HOME" -type f -name apkanalyzer -print -quit)
+          test -n "$analyzer"
+          first_code=$("$analyzer" manifest version-code "$apk")
+          first_signer=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' artifacts/android/ANDROID-SIGNING.txt | head -n 1)
+          test -n "$first_code" && test -n "$first_signer"
+          upgrade_code=$((first_code + 1))
+          python3 - "build-android/build.gradle" "$first_code" "$upgrade_code" <<'PY'
+          import pathlib, re, sys
+          path = pathlib.Path(sys.argv[1])
+          expected, replacement = map(int, sys.argv[2:4])
+          text = path.read_text(encoding='utf-8')
+          pattern = re.compile(r'(?m)^(\s*versionCode\s+)(\d+)(\s*)$')
+          match = pattern.search(text)
+          if not match or int(match.group(2)) != expected:
+              raise SystemExit('Generated Android versionCode did not match the first APK')
+          path.write_text(text[:match.start(2)] + str(replacement) + text[match.end(2):], encoding='utf-8')
+          PY
+          (cd build-android && ./gradlew --no-daemon assembleRelease)
+          mkdir -p artifacts/android-upgrade-test
+          cp build-android/build/outputs/apk/release/AMFClient-release.apk artifacts/android-upgrade-test/AMFClient-Android-Upgrade-Test.apk
+          upgrade_apk=artifacts/android-upgrade-test/AMFClient-Android-Upgrade-Test.apk
+          "$tools/apksigner" verify --verbose --print-certs "$upgrade_apk" > artifacts/android-upgrade-test/ANDROID-UPGRADE-SIGNING.txt
+          "$tools/zipalign" -c -P 16 -v 4 "$upgrade_apk"
+          second_signer=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' artifacts/android-upgrade-test/ANDROID-UPGRADE-SIGNING.txt | head -n 1)
+          second_code=$("$analyzer" manifest version-code "$upgrade_apk")
+          test "$first_signer" = "$second_signer"
+          test "$second_code" -gt "$first_code"
+          test "$("$analyzer" manifest application-id "$upgrade_apk")" = "org.amfclient.nova"
+          printf 'Application ID: org.amfclient.nova\nInitial versionCode: %s\nUpdate versionCode: %s\nSigner SHA-256: %s\n' "$first_code" "$second_code" "$first_signer" > artifacts/android-upgrade-test/ANDROID-UPGRADE-TEST.txt
+          unset TW_KEY_PW TW_KEY_KEY_PW TW_KEY_ALIAS
+          rm -f "$TW_KEY_NAME"
+          unset TW_KEY_NAME
           llvm_readelf=$(find "$ANDROID_HOME/ndk" -name llvm-readelf -print -quit)
           if [ -z "$llvm_readelf" ]; then
             echo 'NDK llvm-readelf was not found under ANDROID_HOME/ndk.'
@@ -349,8 +394,6 @@ jobs:
           report.write_text('\n'.join(lines) + '\n', encoding='utf-8')
           print('\n'.join(lines))
           PY
-          analyzer=$(find "$ANDROID_HOME" -type f -name apkanalyzer -print -quit)
-          test -n "$analyzer"
           test "$("$analyzer" manifest application-id artifacts/android/AMFClient-2.1.0-Nova-Android.apk)" = "org.amfclient.nova"
           "$analyzer" manifest min-sdk artifacts/android/AMFClient-2.1.0-Nova-Android.apk | tee artifacts/android/ANDROID-MANIFEST.txt
           "$analyzer" manifest target-sdk artifacts/android/AMFClient-2.1.0-Nova-Android.apk | tee -a artifacts/android/ANDROID-MANIFEST.txt
@@ -421,6 +464,12 @@ jobs:
           path: artifacts/android
           if-no-files-found: error
           retention-days: 90
+      - uses: actions/upload-artifact@v6
+        with:
+          name: amf-android-upgrade-smoke
+          path: artifacts/android-upgrade-test
+          if-no-files-found: error
+          retention-days: 90
 
   android-runtime:
     name: Android emulator install and launch smoke
@@ -432,6 +481,10 @@ jobs:
         with:
           name: amf-android-apk
           path: artifacts
+      - uses: actions/download-artifact@v6
+        with:
+          name: amf-android-upgrade-smoke
+          path: artifacts/upgrade-test
       - name: Unpack Android package
         run: unzip -o artifacts/AMFClient-2.1.0-Nova-Android.zip -d artifacts/apk
       - name: Enable KVM when the runner provides it, otherwise allow TCG
@@ -533,6 +586,7 @@ jobs:
           cp staging/android/ANDROID-NATIVE-LOAD-ALIGNMENT.txt bundle/
           cp staging/android-runtime/android-logcat.txt bundle/ANDROID-RUNTIME-LOGCAT.txt
           cp staging/android-runtime/emulator-logcat.txt bundle/ANDROID-EMULATOR-LOGCAT.txt
+          cp staging/android-runtime/ANDROID-UPGRADE-TEST.txt bundle/ANDROID-UPGRADE-TEST.txt
           mkdir -p bundle/ANDROID-RUNTIME-SCREENSHOTS
           cp staging/android-runtime/screenshots/*.png bundle/ANDROID-RUNTIME-SCREENSHOTS/
           echo "$sha" > bundle/BUILD-COMMIT.txt
@@ -553,7 +607,7 @@ jobs:
           | KoG Parser | Compiled; live service query not tested | Compiled; live service query not tested | Compiled; live service query not tested |
           | Music Player Classic/Advanced, Lyrics, seek, volume | Compiled; Windows media-session behavior not fully retested | MPRIS/D-Bus and PulseAudio visualizer compile definitions and linked libraries checked in CI; live external session not tested | No Android MediaSession bridge; external-app playback control is not supported |
           | Local DDNet Server | Included; exact dm1 SHA map-load marker, UDP listener, and process exit checked in CI; Windows client runtime not tested because hosted runner has no usable graphics backend | Included; exact dm1 SHA map-load marker, client connection handshake, and package-independent startup checked from outside its directory in CI | Server code/service is built into the client; no separate server executable; service runtime not tested |
-          | Updater V2 / 2.0.1 migration | Windows-only; manifest and alias validated; full 2.0.1 network migration remains untested | Not applicable; manual update | Not applicable; install APK manually with a separate app ID |
+          | Updater V2 / 2.0.1 migration | Windows-only; manifest and alias validated; full 2.0.1 network migration remains untested | No in-app updater; install a verified newer package manually | No in-app APK updater; system installer remains manual; same-certificate APK replacement is exercised in CI |
           | RU/UA/EN localization and bundled resources | Package manifest checked; interactive localization not fully exercised | Resource package checked; interactive localization not fully exercised | APK resources packaged; UI localization not fully exercised |
           EOF
           cat > bundle/BETA-README.txt <<EOF
@@ -561,12 +615,13 @@ jobs:
           Source commit: $sha
           Windows, Linux, Android, and source packages in this bundle were produced by this Actions run from the same commit.
           Windows/Linux package checks and test results are recorded in this workflow run.
-          The Android APK is test-key signed and uses application ID org.amfclient.nova; it is separate from official DDNet.
+          The Android APK uses the persistent AMF release signing certificate and application ID org.amfclient.nova; it is separate from official DDNet.
           Windows target: x64 Windows 10/11; CI ran on Windows Server 2022, not retail Windows 10/11.
           Linux was built on Ubuntu 22.04; consult linux-dependencies.txt for its ABI/RPATH report. Other distributions and hardware GPU/audio backends are not claimed as runtime-tested.
           Android requires API 24 or newer and includes the ABI set listed in ANDROID-MANIFEST.txt; no physical phone was tested.
+          Signing migration: earlier beta APKs used temporary CI certificates. Android will reject an update across signing certificates; testers on those builds must remove that older beta before installing the first permanent-signed APK. Removing an app also removes its private app data; export any needed files first.
           The APK signature and 16 KB ZIP alignment are checked. CI reports every packaged ELF LOAD alignment and enforces the 16 KB ELF threshold for arm64-v8a and x86_64.
-          The transient Android test key is not included in the packages.
+          The Android signing key and passwords are not included in any package or Actions artifact.
           This is not an official release. No public updater endpoint, main branch, GitHub Release, or website was changed.
           See FUNCTIONAL-PARITY.md for known feature-level limits.
           On Linux, install the shared runtime libraries listed by the packaged ELF audit in linux-elf-audit.txt using the distribution's package manager.
@@ -598,6 +653,7 @@ jobs:
           test -s bundle/FINAL-REPORT.md
           test -s bundle/ANDROID-RUNTIME-LOGCAT.txt
           test -s bundle/ANDROID-EMULATOR-LOGCAT.txt
+          test -s bundle/ANDROID-UPGRADE-TEST.txt
           test -s bundle/WINDOWS-SECURITY-SCAN.txt
           test -s bundle/LINUX-SERVER-SMOKE.txt
           test -s bundle/WINDOWS-SERVER-SMOKE.txt

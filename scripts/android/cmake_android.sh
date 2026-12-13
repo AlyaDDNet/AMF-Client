@@ -64,6 +64,7 @@ fi
 # so you don't need to create it yourself.
 DEFAULT_KEY_NAME=~/.android/debug.keystore
 DEFAULT_KEY_PW=android
+DEFAULT_KEY_KEY_PW=android
 DEFAULT_KEY_ALIAS=androiddebugkey
 
 if [ -z ${TW_KEY_NAME+x} ]; then
@@ -76,6 +77,11 @@ if [ -z ${TW_KEY_PW+x} ]; then
 else
 	DEFAULT_KEY_PW=$TW_KEY_PW
 fi
+if [ -z ${TW_KEY_KEY_PW+x} ]; then
+	DEFAULT_KEY_KEY_PW=$DEFAULT_KEY_PW
+else
+	DEFAULT_KEY_KEY_PW=$TW_KEY_KEY_PW
+fi
 if [ -z ${TW_KEY_ALIAS+x} ]; then
 	log_warn "Did not pass a key alias for the APK signer, using default: ${DEFAULT_KEY_ALIAS}"
 else
@@ -84,6 +90,7 @@ fi
 
 export TW_KEY_NAME="${DEFAULT_KEY_NAME}"
 export TW_KEY_PW=$DEFAULT_KEY_PW
+export TW_KEY_KEY_PW=$DEFAULT_KEY_KEY_PW
 export TW_KEY_ALIAS=$DEFAULT_KEY_ALIAS
 
 ANDROID_VERSION_CODE=1

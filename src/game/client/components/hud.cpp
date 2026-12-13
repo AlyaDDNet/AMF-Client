@@ -2935,11 +2935,29 @@ void CHud::RenderAmfKeyIndicator()
 	const HudLayout::SModuleRect Bounds = GetAmfKeyIndicatorBounds();
 	const float X = Bounds.m_X;
 	const float Y = Bounds.m_Y;
+	auto IsIndicatorInputActive = [&](int Key) {
+		bool Active = Input()->KeyIsPressed(Key);
+#if defined(CONF_PLATFORM_ANDROID)
+		const CNetObj_PlayerInput &TouchInput = GameClient()->m_Controls.m_aInputData[g_Config.m_ClDummy];
+		switch(Key)
+		{
+		case KEY_W: Active = Active || TouchInput.m_TargetY < 0; break;
+		case KEY_A: Active = Active || TouchInput.m_Direction < 0; break;
+		case KEY_S: Active = Active || TouchInput.m_TargetY > 0; break;
+		case KEY_D: Active = Active || TouchInput.m_Direction > 0; break;
+		case KEY_MOUSE_1: Active = Active || (TouchInput.m_Fire & 1) != 0; break;
+		case KEY_MOUSE_2: Active = Active || TouchInput.m_Hook != 0; break;
+		case KEY_SPACE: Active = Active || TouchInput.m_Jump != 0; break;
+		default: break;
+		}
+#endif
+		return Active;
+	};
 
 	if(ShowCps)
 	{
 		const int64_t Now = time_get();
-		const bool aMousePressed[] = {Input()->KeyIsPressed(KEY_MOUSE_1), Input()->KeyIsPressed(KEY_MOUSE_2)};
+		const bool aMousePressed[] = {IsIndicatorInputActive(KEY_MOUSE_1), IsIndicatorInputActive(KEY_MOUSE_2)};
 		for(int MouseButton = 0; MouseButton < 2; MouseButton++)
 		{
 			if(aMousePressed[MouseButton] && !m_aAmfKeyIndicatorMousePressed[MouseButton])
@@ -2983,7 +3001,7 @@ void CHud::RenderAmfKeyIndicator()
 				pCpsText = aMouseCps[0];
 			else if(ShowCps && Key.m_Key == KEY_MOUSE_2)
 				pCpsText = aMouseCps[1];
-			DrawAmfKeyIndicatorKey(Graphics(), TextRender(), X + Key.m_X, Y + Key.m_Y, Key.m_W, KeySize, Input()->KeyIsPressed(Key.m_Key), Opacity, Key.m_pLabel, HudStyle, pCpsText);
+			DrawAmfKeyIndicatorKey(Graphics(), TextRender(), X + Key.m_X, Y + Key.m_Y, Key.m_W, KeySize, IsIndicatorInputActive(Key.m_Key), Opacity, Key.m_pLabel, HudStyle, pCpsText);
 		}
 	};
 
@@ -3085,6 +3103,11 @@ void CHud::RenderAmfMouseIndicator()
 	const int TrackedClientId = GetAmfMouseIndicatorTrackedClientId();
 	const bool HasTrackedPlayer = TrackedClientId >= 0;
 	const CNetObj_PlayerInput *pTrackedInput = GetAmfMouseIndicatorTrackedInput();
+#if defined(CONF_PLATFORM_ANDROID)
+	const CNetObj_PlayerInput *pLocalTouchInput = &GameClient()->m_Controls.m_aInputData[g_Config.m_ClDummy];
+#else
+	const CNetObj_PlayerInput *pLocalTouchInput = nullptr;
+#endif
 	const CNetObj_Character *pTrackedCharacter = HasTrackedPlayer && GameClient()->m_Snap.m_aCharacters[TrackedClientId].m_Active ?
 		&GameClient()->m_Snap.m_aCharacters[TrackedClientId].m_Cur : nullptr;
 	const CNetObj_Character *pPrevTrackedCharacter = HasTrackedPlayer && GameClient()->m_Snap.m_aCharacters[TrackedClientId].m_Active ?
@@ -3111,6 +3134,8 @@ void CHud::RenderAmfMouseIndicator()
 		Aim = vec2((float)pTrackedInput->m_TargetX, (float)pTrackedInput->m_TargetY);
 	else if(HasTrackedPlayer)
 		GetAmfMouseIndicatorTrackedAim(TrackedClientId, Client()->IntraGameTick(g_Config.m_ClDummy), Aim);
+	else if(pLocalTouchInput != nullptr)
+		Aim = vec2((float)pLocalTouchInput->m_TargetX, (float)pLocalTouchInput->m_TargetY);
 	else
 		Aim = GameClient()->m_Controls.m_aMousePos[g_Config.m_ClDummy];
 	const float MaxDistance = std::max(GameClient()->m_Controls.GetMaxMouseDistance(), 0.001f);
@@ -3140,7 +3165,8 @@ void CHud::RenderAmfMouseIndicator()
 			Active = HasTrackedPlayer ?
 				(pTrackedInput != nullptr ? IsAmfMouseIndicatorButtonPressed(pTrackedInput, Element.m_MouseButton) :
 					IsAmfMouseIndicatorButtonPressedFromCharacter(pPrevTrackedCharacter, pTrackedCharacter, Element.m_MouseButton, Now, m_AmfMouseIndicatorMouse1EndTime)) :
-				IsAmfMouseIndicatorButtonPressed(Input(), Element.m_MouseButton);
+				(pLocalTouchInput != nullptr ? IsAmfMouseIndicatorButtonPressed(pLocalTouchInput, Element.m_MouseButton) :
+					IsAmfMouseIndicatorButtonPressed(Input(), Element.m_MouseButton));
 			break;
 		case EAmfMouseIndicatorInputKind::WHEEL:
 			Active = IsAmfMouseIndicatorWheelActive(Element.m_WheelDir, Now, m_AmfMouseIndicatorWheelUpEndTime, m_AmfMouseIndicatorWheelDownEndTime);

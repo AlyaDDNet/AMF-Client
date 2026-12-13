@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Bundle the FFmpeg shared-library closure into a relocatable Linux package."""
+
+from __future__ import annotations
+
+import argparse
+import re
+import shutil
+import subprocess
+from collections import deque
+from pathlib import Path
+
+
+FFMPEG_LIBRARY = re.compile(r"^lib(?:avcodec|avformat|avutil|swresample|swscale|x264)\.so(?:\.|$)")
+SYSTEM_LIBRARY = re.compile(
+	r"^(?:linux-vdso|ld-linux|libc\.so|libm\.so|libdl\.so|libpthread\.so|librt\.so|"
+	r"libresolv\.so|libgcc_s\.so|libstdc\+\+\.so|libnss_|libutil\.so|libz\.so)"
+)
+DEPENDENCY = re.compile(r"^\s*(\S+)\s+=>\s+(\S+)")
+
+
+def run(args: list[str], *, capture: bool = True) -> str:
+	result = subprocess.run(args, check=True, text=True, capture_output=capture)
+	return result.stdout if capture else ""
+
+
+def dependencies(path: Path) -> list[tuple[str, Path]]:
+	output = run(["ldd", str(path)])
+	if "not found" in output:
+		raise RuntimeError(f"Unresolved dependency while inspecting {path}: {output.strip()}")
+	result = []
+	for line in output.splitlines():
+		match = DEPENDENCY.match(line)
+		if match and match.group(2).startswith("/"):
+			result.append((match.group(1), Path(match.group(2))))
+	return result
+
+
+def copy_license(source: Path, destination: Path, soname: str) -> None:
+	owners = subprocess.run(["dpkg-query", "-S", str(source)], text=True, capture_output=True)
+	if owners.returncode != 0 or not owners.stdout.strip():
+		raise RuntimeError(f"No package license owner found for bundled library {soname}")
+	package = owners.stdout.splitlines()[0].split(": ", 1)[0].split(":", 1)[0]
+	license_file = Path("/usr/share/doc") / package / "copyright"
+	if not license_file.is_file():
+		raise RuntimeError(f"No distro copyright notice found for bundled package {package}")
+	license_dir = destination / "licenses" / "linux-runtime"
+	license_dir.mkdir(parents=True, exist_ok=True)
+	shutil.copy2(license_file, license_dir / f"{soname}.copyright")
+
+
+def main() -> None:
+	parser = argparse.ArgumentParser()
+	parser.add_argument("--root", type=Path, required=True, help="Extracted portable package root")
+	args = parser.parse_args()
+	root = args.root.resolve(strict=True)
+	clients = [root / "DDNet", root / "DDNet-Server"]
+	clients = [path for path in clients if path.is_file()]
+	if not clients:
+		raise SystemExit("Portable package contains neither DDNet nor DDNet-Server")
+
+	queue: deque[tuple[str, Path]] = deque()
+	for executable in clients:
+		queue.extend((name, source) for name, source in dependencies(executable) if FFMPEG_LIBRARY.match(name))
+	if not queue:
+		raise SystemExit("FFmpeg shared libraries are not linked by the packaged client")
+
+	visited: set[str] = set()
+	bundled = 0
+	while queue:
+		soname, source = queue.popleft()
+		if soname in visited or SYSTEM_LIBRARY.match(soname):
+			continue
+		visited.add(soname)
+		if not source.is_file():
+			raise RuntimeError(f"Resolved runtime library does not exist: {soname}")
+
+		destination = root / soname
+		if not destination.exists():
+			shutil.copy2(source, destination)
+			run(["patchelf", "--set-rpath", "$ORIGIN", str(destination)])
+			copy_license(source.resolve(), root, soname)
+			bundled += 1
+
+		for child_name, child_path in dependencies(destination):
+			if child_name not in visited and not SYSTEM_LIBRARY.match(child_name):
+				queue.append((child_name, child_path))
+
+	if bundled == 0:
+		# A previous package step may already have supplied the libraries; the
+		# normal ELF audit still verifies that they resolve inside this directory.
+		print("FFmpeg runtime closure already present in the portable package")
+	else:
+		print(f"Bundled {bundled} FFmpeg runtime libraries and their non-base dependencies")
+
+
+if __name__ == "__main__":
+	main()

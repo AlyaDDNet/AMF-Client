@@ -424,6 +424,22 @@ namespace AmfMusicPlayerControls
 		return Result;
 	}
 
+	inline std::string_view PathFilename(std::string_view Path)
+	{
+		const size_t Separator = Path.find_last_of("/\\");
+		return Separator == std::string_view::npos ? Path : Path.substr(Separator + 1);
+	}
+
+	inline bool IsSimpleExecutableAppId(std::string_view AppId)
+	{
+		if(AppId.size() <= 4 || !EqualInsensitive(AppId.substr(AppId.size() - 4), ".exe") ||
+			AppId.find_first_of("/\\!") != std::string_view::npos)
+			return false;
+		return std::all_of(AppId.begin(), AppId.end(), [](unsigned char Character) {
+			return std::isalnum(Character) || Character == '.' || Character == '_' || Character == '-';
+		});
+	}
+
 	inline bool MatchesSourceIdentity(std::string_view SourceAppUserModelId, std::string_view ResolvedExecutablePath, const SAudioSessionIdentity &Session)
 	{
 		if(SourceAppUserModelId.empty())
@@ -433,8 +449,16 @@ namespace AmfMusicPlayerControls
 		// A package family can contain multiple app identities. Matching only the
 		// family prefix could bind volume control to a sibling app's audio session.
 		// Require the complete AUMID or an independently resolved exact executable.
-		return !ResolvedExecutablePath.empty() && !Session.m_ExecutablePath.empty() &&
-			NormalizePath(ResolvedExecutablePath) == NormalizePath(Session.m_ExecutablePath);
+		if(!ResolvedExecutablePath.empty() && !Session.m_ExecutablePath.empty() &&
+			NormalizePath(ResolvedExecutablePath) == NormalizePath(Session.m_ExecutablePath))
+			return true;
+		// Unpackaged desktop apps such as Spotify publish a bare executable name
+		// (for example, "Spotify.exe") as their media-session AUMID. The AppsFolder
+		// lookup cannot resolve that form, while the WASAPI process may have no AUMID.
+		// Match only the exact executable basename; FindUniqueAudioSession rejects
+		// ambiguous sessions before any per-app volume control is enabled.
+		return IsSimpleExecutableAppId(SourceAppUserModelId) && !Session.m_ExecutablePath.empty() &&
+			EqualInsensitive(PathFilename(SourceAppUserModelId), PathFilename(Session.m_ExecutablePath));
 	}
 
 	inline std::optional<size_t> FindUniqueAudioSession(std::string_view SourceAppUserModelId, std::string_view ResolvedExecutablePath, const std::vector<SAudioSessionIdentity> &Sessions)

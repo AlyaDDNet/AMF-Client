@@ -764,15 +764,28 @@ namespace
 
 		bool EnsureConnection()
 		{
-			if(m_pConnection != nullptr)
+			if(m_pConnection != nullptr && dbus_connection_get_is_connected(m_pConnection))
 				return true;
+			if(m_pConnection != nullptr)
+			{
+				dbus_connection_close(m_pConnection);
+				dbus_connection_unref(m_pConnection);
+				m_pConnection = nullptr;
+			}
 
 			DBusError Error;
 			dbus_error_init(&Error);
-			m_pConnection = dbus_bus_get(DBUS_BUS_SESSION, &Error);
+			// Use a private connection so a disconnected shared singleton cannot be
+			// returned again by dbus_bus_get during a bus restart.
+			m_pConnection = dbus_bus_get_private(DBUS_BUS_SESSION, &Error);
 			if(dbus_error_is_set(&Error))
 			{
 				dbus_error_free(&Error);
+				if(m_pConnection != nullptr)
+				{
+					dbus_connection_close(m_pConnection);
+					dbus_connection_unref(m_pConnection);
+				}
 				m_pConnection = nullptr;
 			}
 			if(m_pConnection != nullptr)
@@ -1087,28 +1100,32 @@ namespace
 			return SendMethodMessage(pMsg);
 		}
 
-		std::vector<std::string> ListServices()
+		std::vector<std::string> ListServices(bool &ValidReply)
 		{
+			ValidReply = false;
 			std::vector<std::string> vServices;
 			DBusMessage *pReply = CallMethod("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames");
 			if(pReply == nullptr)
 				return vServices;
 
 			DBusMessageIter RootIter;
-			if(dbus_message_iter_init(pReply, &RootIter) && dbus_message_iter_get_arg_type(&RootIter) == DBUS_TYPE_ARRAY)
+			if(!dbus_message_iter_init(pReply, &RootIter) || dbus_message_iter_get_arg_type(&RootIter) != DBUS_TYPE_ARRAY)
 			{
-				DBusMessageIter ArrayIter;
-				dbus_message_iter_recurse(&RootIter, &ArrayIter);
-				while(dbus_message_iter_get_arg_type(&ArrayIter) == DBUS_TYPE_STRING)
-				{
-					const char *pName = nullptr;
-					dbus_message_iter_get_basic(&ArrayIter, &pName);
-					if(pName != nullptr && str_startswith(pName, "org.mpris.MediaPlayer2.") &&
-						!BestClientVisualizer::LooksLikeDiscordPlayer(pName))
-						vServices.emplace_back(pName);
-					if(!dbus_message_iter_next(&ArrayIter))
-						break;
-				}
+				dbus_message_unref(pReply);
+				return vServices;
+			}
+			ValidReply = true;
+			DBusMessageIter ArrayIter;
+			dbus_message_iter_recurse(&RootIter, &ArrayIter);
+			while(dbus_message_iter_get_arg_type(&ArrayIter) == DBUS_TYPE_STRING)
+			{
+				const char *pName = nullptr;
+				dbus_message_iter_get_basic(&ArrayIter, &pName);
+				if(pName != nullptr && str_startswith(pName, "org.mpris.MediaPlayer2.") &&
+					!BestClientVisualizer::LooksLikeDiscordPlayer(pName))
+					vServices.emplace_back(pName);
+				if(!dbus_message_iter_next(&ArrayIter))
+					break;
 			}
 			dbus_message_unref(pReply);
 
@@ -1287,17 +1304,44 @@ namespace
 		~CLinuxNowPlayingProvider() override
 		{
 			if(m_pConnection != nullptr)
+			{
+				dbus_connection_close(m_pConnection);
 				dbus_connection_unref(m_pConnection);
+			}
 		}
 
 		bool Poll(SNowPlayingSnapshot &Out) override
 		{
 			Out = SNowPlayingSnapshot();
 			if(!EnsureConnection())
+			{
+				// A session bus restart can briefly make the connection unavailable.
+				// Keep the most recent media state until a valid bus response confirms
+				// that the player has actually disappeared.
+				if(!m_LastSnapshot.m_ServiceId.empty())
+				{
+					Out = m_LastSnapshot;
+					return true;
+				}
 				return false;
+			}
+
+			bool ServicesReplyValid = false;
+			const std::vector<std::string> vServices = ListServices(ServicesReplyValid);
+			if(!ServicesReplyValid)
+			{
+				// A short D-Bus outage/restart is not proof that the player stopped.
+				// Keep the last snapshot until ListNames or the player confirms a change.
+				if(!m_LastSnapshot.m_ServiceId.empty())
+				{
+					Out = m_LastSnapshot;
+					return true;
+				}
+				return false;
+			}
 
 			int BestScore = -1;
-			for(const std::string &Service : ListServices())
+			for(const std::string &Service : vServices)
 			{
 				SNowPlayingSnapshot Candidate;
 				if(!ReadServiceSnapshot(Service, Candidate))
@@ -1319,6 +1363,14 @@ namespace
 
 			if(BestScore < 0)
 			{
+				if(!m_CurrentService.empty() && !m_LastSnapshot.m_ServiceId.empty() &&
+					std::find(vServices.begin(), vServices.end(), m_CurrentService) != vServices.end())
+				{
+					// The service still exists but a single GetAll failed. Preserve the
+					// current media clock rather than treating it as a disconnect.
+					Out = m_LastSnapshot;
+					return true;
+				}
 				m_CurrentService.clear();
 				m_CapabilityService.clear();
 				m_TrackIdentity.clear();

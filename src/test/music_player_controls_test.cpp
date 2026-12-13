@@ -483,6 +483,20 @@ TEST(MusicPlayerControls, VolumeMatchRequiresExactIdentity)
 	EXPECT_FALSE(FindUniqueAudioSession("", "C:\\Apps\\Spotify\\Spotify.exe", Sessions));
 }
 
+TEST(MusicPlayerControls, DesktopExecutableAumidMatchesUniqueWasapiSession)
+{
+	const std::vector<SAudioSessionIdentity> Sessions{
+		{"", "", "C:\\Users\\Player\\AppData\\Roaming\\Spotify\\Spotify.exe"},
+		{"", "", "C:/Games/DDNet/DDNet.exe"},
+	};
+	EXPECT_EQ(FindUniqueAudioSession("Spotify.exe", "", Sessions), 0);
+	EXPECT_FALSE(FindUniqueAudioSession("Spotify.exe", "", {
+		{"", "", "C:\\Spotify\\Spotify.exe"},
+		{"", "", "D:\\Spotify\\Spotify.exe"},
+	}));
+	EXPECT_FALSE(FindUniqueAudioSession("Spotify!Other.exe", "", Sessions));
+}
+
 TEST(MusicPlayerControls, MultipleMatchingAudioSessionsAreAmbiguous)
 {
 	const std::vector<SAudioSessionIdentity> Sessions{

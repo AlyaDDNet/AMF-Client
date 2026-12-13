@@ -3350,15 +3350,32 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		if(HasTwoGeneralColumns)
 			Content = GeneralRightColumn;
 		CUIRect PriorityCard, PriorityContent;
-		PriorityCard = AmfSettingsPolicy::TakeCard(Content, 2.0f * 8.0f + HeadlineHeight + 3.0f * MarginExtraSmall + 3.0f * LineSize);
+		const float PriorityUnavailableHeight =
+#if defined(CONF_PLATFORM_ANDROID)
+			MarginExtraSmall + LineSize;
+#else
+			0.0f;
+#endif
+		PriorityCard = AmfSettingsPolicy::TakeCard(Content, 2.0f * 8.0f + HeadlineHeight + PriorityUnavailableHeight + 3.0f * MarginExtraSmall + 3.0f * LineSize);
 		PriorityCard.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.25f), IGraphics::CORNER_ALL, 8.0f);
 		PriorityCard.Margin(8.0f, &PriorityContent);
 		PriorityContent.HSplitTop(HeadlineHeight, &Label, &PriorityContent);
 		Ui()->DoLabel(&Label, TCLocalize("System", "AMF Client"), HeadlineFontSize, TEXTALIGN_ML);
+#if defined(CONF_PLATFORM_ANDROID)
+		PriorityContent.HSplitTop(MarginExtraSmall, nullptr, &PriorityContent);
+		PriorityContent.HSplitTop(LineSize, &Label, &PriorityContent);
+		SLabelProperties PriorityUnavailableProperties;
+		PriorityUnavailableProperties.SetColor(ColorRGBA(0.62f, 0.64f, 0.68f, 1.0f));
+		Ui()->DoLabel(&Label, TCLocalize("Unavailable on Android", "AMF Client"), 11.0f, TEXTALIGN_ML, PriorityUnavailableProperties);
+#endif
 		PriorityContent.HSplitTop(MarginExtraSmall, nullptr, &PriorityContent);
 		PriorityContent.HSplitTop(LineSize, &Button, &PriorityContent);
 		static CButtonContainer s_AmfHighPriorityButton;
 		AmfSettingsSearch::DrawItemHighlight(&g_Config.m_AmfHighPriority, &Button);
+		#if defined(CONF_PLATFORM_ANDROID)
+		DoButton_CheckBox_Common(&s_AmfHighPriorityButton, TCLocalize("High Priority DDNet", "AMF Client"), g_Config.m_AmfHighPriority ? "X" : "", &Button, 0);
+		Button.Draw(ColorRGBA(0.32f, 0.33f, 0.36f, 0.28f), IGraphics::CORNER_ALL, 3.0f);
+		#else
 		// Keep this transition explicit. Unlike regular visual settings it changes
 		// a Windows process property and must not depend on a deferred config poll.
 		if(DoButton_CheckBox(
@@ -3370,6 +3387,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			g_Config.m_AmfHighPriority ^= 1;
 			GameClient()->ApplyAmfProcessPriority();
 		}
+		#endif
 		Ui()->DoToolTip(
 			&s_AmfHighPriorityButton,
 			&Button,
@@ -3379,6 +3397,10 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		PriorityContent.HSplitTop(LineSize, &Button, &PriorityContent);
 		static CButtonContainer s_AmfDiscordLowPriorityButton;
 		AmfSettingsSearch::DrawItemHighlight(&g_Config.m_AmfDiscordLowPriority, &Button);
+		#if defined(CONF_PLATFORM_ANDROID)
+		DoButton_CheckBox_Common(&s_AmfDiscordLowPriorityButton, TCLocalize("Low Priority Discord", "AMF Client"), g_Config.m_AmfDiscordLowPriority ? "X" : "", &Button, 0);
+		Button.Draw(ColorRGBA(0.32f, 0.33f, 0.36f, 0.28f), IGraphics::CORNER_ALL, 3.0f);
+		#else
 		if(DoButton_CheckBox(
 			&s_AmfDiscordLowPriorityButton,
 			TCLocalize("Low Priority Discord", "AMF Client"),
@@ -3388,6 +3410,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			g_Config.m_AmfDiscordLowPriority ^= 1;
 			GameClient()->ApplyAmfProcessPrioritySettings();
 		}
+		#endif
 		Ui()->DoToolTip(
 			&s_AmfDiscordLowPriorityButton,
 			&Button,
@@ -3397,6 +3420,10 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		PriorityContent.HSplitTop(LineSize, &Button, &PriorityContent);
 		static CButtonContainer s_AmfSpotifySoundCloudLowPriorityButton;
 		AmfSettingsSearch::DrawItemHighlight(&g_Config.m_AmfSpotifySoundCloudLowPriority, &Button);
+		#if defined(CONF_PLATFORM_ANDROID)
+		DoButton_CheckBox_Common(&s_AmfSpotifySoundCloudLowPriorityButton, TCLocalize("Low Priority Spotify | SoundCloud", "AMF Client"), g_Config.m_AmfSpotifySoundCloudLowPriority ? "X" : "", &Button, 0);
+		Button.Draw(ColorRGBA(0.32f, 0.33f, 0.36f, 0.28f), IGraphics::CORNER_ALL, 3.0f);
+		#else
 		if(DoButton_CheckBox(
 			&s_AmfSpotifySoundCloudLowPriorityButton,
 			TCLocalize("Low Priority Spotify | SoundCloud", "AMF Client"),
@@ -3406,6 +3433,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			g_Config.m_AmfSpotifySoundCloudLowPriority ^= 1;
 			GameClient()->ApplyAmfProcessPrioritySettings();
 		}
+		#endif
 		Ui()->DoToolTip(
 			&s_AmfSpotifySoundCloudLowPriorityButton,
 			&Button,

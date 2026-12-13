@@ -6801,3 +6801,7 @@ New
 Advanced
 == Расширенный
 
+[AMF Client]
+Unavailable on Android
+== Недоступно на Android
+
