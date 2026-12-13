@@ -5,12 +5,29 @@ on:
     branches:
       - beta/amf-2.1.0-nova-20261210
   workflow_dispatch:
+    inputs:
+      android_recovery:
+        description: "Reuse successful Run 35 Windows/Linux/source artifacts and rebuild Android"
+        required: false
+        default: false
+        type: boolean
+      source_sha:
+        description: "Pinned application source commit"
+        required: false
+        default: ""
+        type: string
+      source_run_id:
+        description: "Successful workflow run whose platform artifacts will be reused"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   windows-release:
+    if: ${{ !inputs.android_recovery }}
     name: Windows x64 Release, tests, portable smoke
     runs-on: windows-2022
     steps:
@@ -110,6 +127,7 @@ jobs:
           retention-days: 90
 
   windows-debug:
+    if: ${{ !inputs.android_recovery }}
     name: Windows x64 Debug tests
     runs-on: windows-2022
     steps:
@@ -150,6 +168,7 @@ jobs:
           cmake --build build/debug --config Debug --target run_tests_verbose --parallel 2
 
   linux-release:
+    if: ${{ !inputs.android_recovery }}
     name: Linux x86_64 Release, tests and smoke
     runs-on: ubuntu-22.04
     steps:
@@ -267,11 +286,15 @@ jobs:
           retention-days: 90
 
   android-apk:
+    if: ${{ !inputs.android_recovery || (inputs.source_sha == '41d529dfe0cd1ad7db0dd7608ff5c1594120aa1a' && inputs.source_run_id == '49165133700') }}
+    env:
+      AMF_SOURCE_SHA: ${{ inputs.android_recovery && inputs.source_sha || github.sha }}
     name: Android universal APK build and validation
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: ${{ inputs.android_recovery && inputs.source_sha || github.sha }}
           submodules: recursive
       - uses: actions/setup-java@v4
         with:
@@ -313,10 +336,18 @@ jobs:
           bash scripts/android/cmake_android.sh all AMFClient org.amfclient.nova Release build-android
           mkdir -p artifacts/android
           cp build-android/AMFClient.apk artifacts/android/AMFClient-2.1.0-Nova-Android.apk
-          printf '%s\n' "$GITHUB_SHA" > artifacts/android/BUILD-COMMIT.txt
+          printf '%s\n' "$AMF_SOURCE_SHA" > artifacts/android/BUILD-COMMIT.txt
           sdkmanager=$(find "$ANDROID_HOME" -type f -name sdkmanager -print -quit)
           test -n "$sdkmanager"
+          set +e
           yes | "$sdkmanager" "platform-tools" "platforms;android-36"
+          sdkmanager_status=("${PIPESTATUS[@]}")
+          set -e
+          if [ "${sdkmanager_status[1]}" -ne 0 ] || { [ "${sdkmanager_status[0]}" -ne 0 ] && [ "${sdkmanager_status[0]}" -ne 141 ]; }; then
+            echo "sdkmanager failed (sdkmanager=${sdkmanager_status[1]}, yes=${sdkmanager_status[0]})."
+            exit 1
+          fi
+
           tools="$ANDROID_HOME/build-tools/36.1.0"
           apk="$PWD/artifacts/android/AMFClient-2.1.0-Nova-Android.apk"
           "$tools/apksigner" verify --verbose --print-certs "$apk" > artifacts/android/ANDROID-SIGNING.txt
@@ -477,6 +508,8 @@ jobs:
     needs: android-apk
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.android_recovery && inputs.source_sha || github.sha }}
       - uses: actions/download-artifact@v6
         with:
           name: amf-android-apk
@@ -521,6 +554,7 @@ jobs:
           retention-days: 90
 
   source-archive:
+    if: ${{ !inputs.android_recovery }}
     name: Complete pinned source archive and secret scan
     runs-on: ubuntu-22.04
     steps:
@@ -540,23 +574,57 @@ jobs:
           retention-days: 90
 
   final-beta-bundle:
+    if: ${{ always() && needs.android-apk.result == 'success' && needs.android-runtime.result == 'success' && ((inputs.android_recovery && inputs.source_sha == '41d529dfe0cd1ad7db0dd7608ff5c1594120aa1a' && inputs.source_run_id == '49165133700') || (!inputs.android_recovery && needs.windows-release.result == 'success' && needs.windows-debug.result == 'success' && needs.linux-release.result == 'success' && needs.source-archive.result == 'success')) }}
+    permissions:
+      actions: read
+      contents: read
+    env:
+      AMF_SOURCE_SHA: ${{ inputs.android_recovery && inputs.source_sha || github.sha }}
     name: Verify and assemble four beta packages
     runs-on: ubuntu-22.04
     needs: [windows-release, windows-debug, linux-release, android-apk, android-runtime, source-archive]
     steps:
       - uses: actions/download-artifact@v6
+        if: ${{ !inputs.android_recovery }}
         with:
           name: amf-windows-portable
           path: staging/windows
       - uses: actions/download-artifact@v6
+        if: ${{ !inputs.android_recovery }}
         with:
           name: amf-linux-x86_64
           path: staging/linux
+      - uses: actions/download-artifact@v6
+        if: ${{ inputs.android_recovery }}
+        with:
+          name: amf-windows-portable
+          path: staging/windows
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.source_run_id }}
+      - uses: actions/download-artifact@v6
+        if: ${{ inputs.android_recovery }}
+        with:
+          name: amf-linux-x86_64
+          path: staging/linux
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.source_run_id }}
+      - uses: actions/download-artifact@v6
+        if: ${{ inputs.android_recovery }}
+        with:
+          name: amf-source
+          path: staging/source
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.source_run_id }}
+
       - uses: actions/download-artifact@v6
         with:
           name: amf-android-apk
           path: staging/android
       - uses: actions/download-artifact@v6
+        if: ${{ !inputs.android_recovery }}
         with:
           name: amf-source
           path: staging/source
@@ -567,7 +635,7 @@ jobs:
       - name: Verify common source SHA and assemble full bundle
         run: |
           set -euo pipefail
-          sha="$GITHUB_SHA"
+          sha="$AMF_SOURCE_SHA"
           for f in staging/windows/BUILD-COMMIT.txt staging/linux/BUILD-COMMIT.txt staging/android/BUILD-COMMIT.txt staging/source/BUILD-COMMIT.txt; do test "$(tr -d '\r\n' < "$f")" = "$sha"; done
           mkdir -p bundle
           cp staging/windows/AMFClient-2.1.0-Nova-Portable.zip bundle/
@@ -613,8 +681,9 @@ jobs:
           cat > bundle/BETA-README.txt <<EOF
           AMF Client 2.1 Nova — closed beta packages
           Source commit: $sha
-          Windows, Linux, Android, and source packages in this bundle were produced by this Actions run from the same commit.
-          Windows/Linux package checks and test results are recorded in this workflow run.
+          CI workflow revision: $GITHUB_SHA
+          All package BUILD-COMMIT markers refer to the same application source commit. Android-only recovery reuses the successful Windows/Linux/source packages from Run 35 and rebuilds Android from that same source commit.
+          Windows/Linux package checks and test results are recorded in Run 35 when recovery mode is used; Android signing and emulator results are recorded in this run.
           The Android APK uses the persistent AMF release signing certificate and application ID org.amfclient.nova; it is separate from official DDNet.
           Windows target: x64 Windows 10/11; CI ran on Windows Server 2022, not retail Windows 10/11.
           Linux was built on Ubuntu 22.04; consult linux-dependencies.txt for its ABI/RPATH report. Other distributions and hardware GPU/audio backends are not claimed as runtime-tested.
@@ -630,9 +699,10 @@ jobs:
           # AMF Client 2.1 Nova beta: final CI report
 
           Source commit: $sha
+          CI workflow revision: $GITHUB_SHA
           Workflow: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
 
-          This bundle job only runs when Windows Release, Windows Debug tests, Linux Release/tests/smoke, Android APK validation, Android emulator runtime smoke, and source archive jobs have all succeeded.
+          Normal assembly requires successful Windows Release/Debug, Linux, Android APK/runtime, and source jobs. Android-only recovery reuses the successful Windows/Linux/source artifacts from the specified prior run after source-SHA checks.
 
           Linux package validation includes a scan of every ELF for empty, absolute, or non-relocatable RPATH/RUNPATH components and unresolved dynamic dependencies. The client and DDNet-Server are launched with the extracted package from outside its directory; a local client connection confirms that the server accepted traffic after the exact maps/dm1.map SHA-256 load marker and UDP bind.
 
