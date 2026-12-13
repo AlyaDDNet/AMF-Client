@@ -40,16 +40,30 @@ def dependencies(path: Path) -> list[tuple[str, Path]]:
 
 
 def copy_license(source: Path, destination: Path, soname: str) -> None:
-	owners = subprocess.run(["dpkg-query", "-S", str(source)], text=True, capture_output=True)
-	if owners.returncode != 0 or not owners.stdout.strip():
+	packages: list[str] = []
+	paths = dict.fromkeys((str(source), str(source.resolve())))
+	for path in paths:
+		owners = subprocess.run(["dpkg-query", "-S", path], text=True, capture_output=True)
+		if owners.returncode != 0:
+			continue
+		for line in owners.stdout.splitlines():
+			package, separator, _ = line.partition(": ")
+			if separator:
+				package = package.split(":", 1)[0]
+				if package and package not in packages:
+					packages.append(package)
+
+	for package in packages:
+		license_file = Path("/usr/share/doc") / package / "copyright"
+		if license_file.is_file():
+			license_dir = destination / "licenses" / "linux-runtime"
+			license_dir.mkdir(parents=True, exist_ok=True)
+			shutil.copy2(license_file, license_dir / f"{soname}.copyright")
+			return
+
+	if not packages:
 		raise RuntimeError(f"No package license owner found for bundled library {soname}")
-	package = owners.stdout.splitlines()[0].split(": ", 1)[0].split(":", 1)[0]
-	license_file = Path("/usr/share/doc") / package / "copyright"
-	if not license_file.is_file():
-		raise RuntimeError(f"No distro copyright notice found for bundled package {package}")
-	license_dir = destination / "licenses" / "linux-runtime"
-	license_dir.mkdir(parents=True, exist_ok=True)
-	shutil.copy2(license_file, license_dir / f"{soname}.copyright")
+	raise RuntimeError(f"No distro copyright notice found for bundled library {soname} (owners: {', '.join(packages)})")
 
 
 def main() -> None:
