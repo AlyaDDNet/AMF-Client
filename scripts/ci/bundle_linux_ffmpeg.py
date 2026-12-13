@@ -96,6 +96,11 @@ def main() -> None:
 	else:
 		print(f"Bundled {bundled} FFmpeg runtime libraries and their non-base dependencies")
 
+	for executable in clients:
+		for soname, resolved_path in dependencies(executable):
+			if FFMPEG_LIBRARY.match(soname) and root not in resolved_path.resolve().parents:
+				raise RuntimeError(f"{executable.name} resolves {soname} outside the portable package: {resolved_path}")
+
 
 if __name__ == "__main__":
 	main()
