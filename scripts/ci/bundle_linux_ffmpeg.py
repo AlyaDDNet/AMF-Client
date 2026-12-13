@@ -16,6 +16,9 @@ SYSTEM_LIBRARY = re.compile(
 	r"^(?:linux-vdso|ld-linux|libc\.so|libm\.so|libdl\.so|libpthread\.so|librt\.so|"
 	r"libresolv\.so|libgcc_s\.so|libstdc\+\+\.so|libnss_|libutil\.so|libz\.so)"
 )
+HOST_RUNTIME_LIBRARY = re.compile(
+	r"^(?:lib(?:X|xcb|drm|va|vdpau|vulkan|GL|EGL|gbm|wayland|pulse|asound|pipewire|dbus|udev|input|systemd))"
+)
 DEPENDENCY = re.compile(r"^\s*(\S+)\s+=>\s+(\S+)")
 
 
@@ -69,7 +72,7 @@ def main() -> None:
 	bundled = 0
 	while queue:
 		soname, source = queue.popleft()
-		if soname in visited or SYSTEM_LIBRARY.match(soname):
+		if soname in visited or SYSTEM_LIBRARY.match(soname) or HOST_RUNTIME_LIBRARY.match(soname):
 			continue
 		visited.add(soname)
 		if not source.is_file():
@@ -83,7 +86,7 @@ def main() -> None:
 			bundled += 1
 
 		for child_name, child_path in dependencies(destination):
-			if child_name not in visited and not SYSTEM_LIBRARY.match(child_name):
+			if child_name not in visited and not SYSTEM_LIBRARY.match(child_name) and not HOST_RUNTIME_LIBRARY.match(child_name):
 				queue.append((child_name, child_path))
 
 	if bundled == 0:
