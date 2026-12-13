@@ -82,7 +82,9 @@ def main() -> None:
 		if not destination.exists():
 			shutil.copy2(source, destination)
 			run(["patchelf", "--set-rpath", "$ORIGIN", str(destination)])
-			copy_license(source.resolve(), root, soname)
+			# Keep the path reported by ldd: dpkg may own the symlink path rather
+			# than its canonical target, so resolving it can lose the license owner.
+			copy_license(source, root, soname)
 			bundled += 1
 
 		for child_name, child_path in dependencies(destination):
