@@ -102,6 +102,25 @@ def wait_text_any(evidence: Path, phrases: tuple[str, ...], timeout: int, label:
 	raise RuntimeError(f"Timed out waiting for Android UI text {phrases!r}; last OCR: {last[:500]}")
 
 
+def wait_for_update_screen(evidence: Path, timeout: int) -> None:
+	"""Dismiss first-run UI through its visible buttons, then wait for updater UI."""
+	deadline = time.monotonic() + timeout
+	iteration = 0
+	last = ""
+	while time.monotonic() < deadline:
+		last, words = screen(evidence, f"start-screen-{iteration:03d}")
+		iteration += 1
+		if "Check for updates" in last:
+			return
+		for phrase in ("Ok", "Continue", "Close"):
+			if phrase.lower() in last.lower() and tap_text(words, phrase):
+				time.sleep(1)
+				break
+		else:
+			time.sleep(1)
+	raise RuntimeError(f"Timed out waiting for the AMF update screen; last OCR: {last[:500]}")
+
+
 def wait_install_ui(evidence: Path, timeout: int) -> None:
 	deadline = time.monotonic() + timeout
 	iteration = 0
@@ -186,7 +205,8 @@ def main() -> None:
 	run("shell", "am", "start", "-W", "-n", activity)
 	run("logcat", "-c")
 
-	wait_text(args.evidence, "Check for updates", 90, "start-screen", tap=True)
+	wait_for_update_screen(args.evidence, 120)
+	wait_text(args.evidence, "Check for updates", 30, "check-button", tap=True)
 	wait_text(args.evidence, "is available", 60, "release-available")
 	wait_text(args.evidence, "Download update", 30, "download-button", tap=True)
 	wait_text(args.evidence, "Update failed", 90, "bad-digest-rejected")

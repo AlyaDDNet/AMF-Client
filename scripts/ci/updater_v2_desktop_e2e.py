@@ -154,7 +154,9 @@ def main() -> None:
 				break
 			if "Check for updates" in text:
 				break
-			if click_text(words, "Continue") or click_text(words, "Close"):
+			# Fresh CI profiles can stop at DDNet's first-run language picker.
+			# Confirm its visible button before looking for the updater controls.
+			if click_text(words, "Ok") or click_text(words, "Continue") or click_text(words, "Close"):
 				time.sleep(1)
 			else:
 				pyautogui.press("esc")
