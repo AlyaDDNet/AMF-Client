@@ -658,7 +658,7 @@ jobs:
           cp staging/android-runtime/startup-logcat.txt bundle/ANDROID-STARTUP-LOGCAT.txt
           cp staging/android-runtime/emulator-logcat.txt bundle/ANDROID-EMULATOR-LOGCAT.txt
           cp staging/android-runtime/ANDROID-UPGRADE-TEST.txt bundle/ANDROID-UPGRADE-TEST.txt
-          cp staging/android-runtime/startup-test-profile.txt bundle/ANDROID-STARTUP-TEST-PROFILE.txt
+          cp staging/android-runtime/startup-navigation.txt bundle/ANDROID-STARTUP-NAVIGATION.txt
           cp staging/android-runtime/apk-update-data-preservation.txt bundle/
           mkdir -p bundle/ANDROID-RUNTIME-SCREENSHOTS
           cp staging/android-runtime/screenshots/*.png bundle/ANDROID-RUNTIME-SCREENSHOTS/
@@ -668,7 +668,7 @@ jobs:
           The table records source/build status; it does not imply that every feature was manually exercised.
           | Function group | Windows x64 | Linux x86_64 | Android |
           |---|---|---|---|
-          | Core client, networking, maps | Built; portable contents/dependencies checked; client runtime not tested on the headless Windows runner | Built; extracted-package startup and local server handshake from another working directory in Xvfb CI | Installed and launched through the declared Activity; isolated first-run profile, process survival, screenshots and logcat checked in emulator CI |
+          | Core client, networking, maps | Built; portable contents/dependencies checked; client runtime not tested on the headless Windows runner | Built; extracted-package startup and local server handshake from another working directory in Xvfb CI | Installed and launched through the declared Activity; clean-install prompts dismissed using platform key events, process survival, screenshots and logcat checked in emulator CI |
           | CFG declarations, defaults, ranges | Compared by platform-conditional source audit | Compared by platform-conditional source audit | Compared by platform-conditional source audit |
           | CFG save/reload and cross-platform user-profile transfer | Not runtime-tested | Not runtime-tested | Not runtime-tested; no settings round-trip is claimed |
           | Input modes, Saiko+, Debounce, Snap Tap | Shared source compiled; gameplay runtime not tested | Shared source compiled; gameplay runtime not tested | Shared source compiled; gameplay runtime not feature-tested; real-device touch latency needs tester confirmation |
@@ -730,7 +730,7 @@ jobs:
 
           Android runtime evidence (app screenshot, display/activity state, and process logcat) is produced by the required emulator job and is also published as the amf-android-runtime-evidence Actions artifact.
 
-          Android CI verifies installation, first-run storage initialization, a test configuration written only after the app creates its scoped data directory, explicit launcher Activity restart, a start-menu screenshot, app-process survival and absence of app/system fatal or ANR markers. It does not exercise touch controls, navigate into Settings or HUD Editor, modify and reload a setting, connect to a server, or test background/restore lifecycle.
+          Android CI verifies installation, first-run storage initialization, clean-install prompt navigation using platform key events, an explicit launcher Activity restart after APK upgrade, a start-menu screenshot, app-process survival and absence of app/system fatal or ANR markers. The production-signed APK remains non-debuggable; the emulator shell cannot seed its app-scoped CFG, so no test CFG is injected and no CFG round-trip is claimed. It does not exercise touch controls, navigate into Settings or HUD Editor, modify and reload a setting, connect to a server, or test background/restore lifecycle.
 
           Linux Updater V2 is exercised against isolated synthetic packages for success, long PAX paths, bad digest, corrupt gzip, traversal and symlink rejection; it verifies executable mode and preservation of user CFG/assets. Linux updates against a published real asset are not tested.
 

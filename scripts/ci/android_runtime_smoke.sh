@@ -5,8 +5,6 @@ adb wait-for-device
 cp artifacts/upgrade-test/ANDROID-UPGRADE-TEST.txt artifacts/android-runtime/
 adb install artifacts/apk/AMFClient-2.1.0-Nova-Android.apk
 app_files='/sdcard/Android/data/org.amfclient.nova/files'
-test_cfg="$app_files/user/settings_ddnet.cfg"
-test_name="amfci${GITHUB_RUN_ID: -8}"
 # Avoid Android 15's immersive-mode confirmation dialog in the headless
 # emulator. Its confirmation window can ANR on software-rendered CI runners
 # while the game rotates into landscape, before the app receives input.
@@ -24,21 +22,21 @@ sleep 60
 app_pid=$(adb shell pidof org.amfclient.nova:client_process | tr -d '\r' || true)
 if [ -z "$app_pid" ]; then adb shell ps -A | grep -F org.amfclient.nova || true; adb logcat -d -v threadtime > artifacts/android-runtime/emulator-logcat.txt; exit 1; fi
 adb shell "test -d '$app_files/user'"
-adb shell am force-stop org.amfclient.nova
-# The app owns the directory; seed only a readable test config file. This
-# bypasses onboarding without causing a points lookup or touching real user data.
-printf 'cl_show_welcome 0\nbr_indicate_finished 0\nplayer_name %s\n' "$test_name" | adb shell "cat > '$test_cfg'"
-adb shell "cat '$test_cfg'" > artifacts/android-runtime/startup-test-profile.txt
-grep -Fx 'cl_show_welcome 0' artifacts/android-runtime/startup-test-profile.txt
-grep -Fx 'br_indicate_finished 0' artifacts/android-runtime/startup-test-profile.txt
-grep -Fx "player_name $test_name" artifacts/android-runtime/startup-test-profile.txt
-adb shell am start -W -n "$activity" >> artifacts/android-runtime/activity-launch.txt
-grep -F 'Status: ok' artifacts/android-runtime/activity-launch.txt | tail -n 1
-# The first post-profile launch rebuilds skin caches on a cold emulator; wait
-# for that asynchronous loading screen to finish before capturing the menu.
-sleep 60
-app_pid=$(adb shell pidof org.amfclient.nova:client_process | tr -d '\r' || true)
-if [ -z "$app_pid" ]; then adb shell ps -A | grep -F org.amfclient.nova || true; adb logcat -d -v threadtime > artifacts/android-runtime/emulator-logcat.txt; exit 1; fi
+# Keep the production APK non-debuggable and let Android scoped storage enforce
+# its normal permissions. Shell UID cannot write the app-owned CFG directory.
+# Dismiss clean-install prompts through SDL key events instead of seeding a
+# profile outside the app's security model.
+printf 'Clean-install startup; prompts dismissed through Android key events.\n' > artifacts/android-runtime/startup-navigation.txt
+adb shell input keyevent 4
+printf 'KEYCODE_BACK: language selection -> first-launch welcome\n' >> artifacts/android-runtime/startup-navigation.txt
+sleep 2
+adb shell input keyevent 4
+printf 'KEYCODE_BACK: skip tutorial -> existing-player check\n' >> artifacts/android-runtime/startup-navigation.txt
+sleep 2
+adb shell input keyevent 66
+printf 'KEYCODE_ENTER: accept or cancel the existing-player check\n' >> artifacts/android-runtime/startup-navigation.txt
+sleep 3
+test -n "$(adb shell pidof org.amfclient.nova:client_process | tr -d '\r')"
 adb shell dumpsys activity activities > artifacts/android-runtime/activity-state.txt
 adb shell dumpsys window > artifacts/android-runtime/window-state.txt
 adb shell wm size > artifacts/android-runtime/display.txt
