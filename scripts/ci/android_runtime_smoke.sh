@@ -23,8 +23,20 @@ adb pull /sdcard/amf-after-touch.png artifacts/android-runtime/screenshots/01-af
 sleep 1
 test -n "$(adb shell pidof org.amfclient.nova:client_process | tr -d '\r')"
 user_files="/sdcard/Android/data/org.amfclient.nova/files/user"
-adb shell mkdir -p "$user_files"
-printf 'android update preservation sentinel\n' | adb shell "cat > '$user_files/amf-update-preservation-sentinel.txt'"
+# The Google APIs CI image is a userdebug emulator, but Android's scoped
+# storage correctly prevents the adb shell UID from writing Android/data.
+# Use root only on this disposable emulator so the test can seed an
+# app-specific external-storage file; the packaged APK and its permissions
+# remain unchanged.
+root_output=$(adb root)
+printf '%s\n' "$root_output"
+case "$root_output" in
+  *"restarting adbd as root"*|*"adbd is already running as root"*) ;;
+  *) echo 'The CI emulator does not permit root adb for the isolated data-preservation fixture.' >&2; exit 1 ;;
+esac
+adb wait-for-device
+test "$(adb shell id -u | tr -d '\r')" = "0"
+adb shell "mkdir -p '$user_files' && printf 'android update preservation sentinel\\n' > '$user_files/amf-update-preservation-sentinel.txt'"
 printf 'Installing a higher-version APK signed with the same release certificate.\n' >> artifacts/android-runtime/activity-launch.txt
 adb install -r artifacts/upgrade-test/AMFClient-Android-Upgrade-Test.apk | tee artifacts/android-runtime/apk-update-install.txt
 test "$(adb shell "cat '$user_files/amf-update-preservation-sentinel.txt'" | tr -d '\r')" = "android update preservation sentinel"
