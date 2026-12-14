@@ -73,9 +73,9 @@ bool StrEndsWithNoCase(const char *pStr, const char *pSuffix)
 int ScoreArchiveAsset(const char *pAssetName)
 {
 #if defined(CONF_FAMILY_WINDOWS)
-	return pAssetName ? UpdaterArchivePolicy::ScoreReleaseAsset(pAssetName, UpdaterArchivePolicy::EReleasePlatform::WINDOWS) : -1;
+	return pAssetName ? UpdaterArchivePolicy::ScoreReleaseAsset(pAssetName, UpdaterArchivePolicy::EReleasePlatform::WINDOWS_PORTABLE) : -1;
 #elif defined(CONF_PLATFORM_ANDROID)
-	return pAssetName ? UpdaterArchivePolicy::ScoreReleaseAsset(pAssetName, UpdaterArchivePolicy::EReleasePlatform::ANDROID) : -1;
+	return pAssetName ? UpdaterArchivePolicy::ScoreReleaseAsset(pAssetName, UpdaterArchivePolicy::EReleasePlatform::ANDROID_APK) : -1;
 #elif defined(CONF_PLATFORM_LINUX)
 	return pAssetName ? UpdaterArchivePolicy::ScoreReleaseAsset(pAssetName, UpdaterArchivePolicy::EReleasePlatform::LINUX_X86_64) : -1;
 #else
