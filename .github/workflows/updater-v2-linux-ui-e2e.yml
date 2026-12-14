@@ -75,7 +75,7 @@ jobs:
           test -n "$client"
           root="$(dirname "$client")"
           profile="$RUNNER_TEMP/amf-e2e-user"
-          userdir="$profile/.local/share/DDNet"
+          userdir="$profile/.local/share/ddnet"
           mkdir -p "$profile/.local/share"
           export HOME="$profile" XDG_DATA_HOME="$profile/.local/share"
           xvfb-run -a -s '-screen 0 1280x800x24' "$RUNNER_TEMP/amf-updater-ui-venv/bin/python" scripts/ci/updater_v2_desktop_e2e.py --client "$PWD/$client" --install "$PWD/$root" --target-asset "$PWD/$target" --user-data "$userdir" --fixture-mode-file "$PWD/artifacts/linux-e2e/fixture-mode.txt" --evidence "$PWD/artifacts/linux-e2e"
