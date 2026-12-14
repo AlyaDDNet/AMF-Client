@@ -667,7 +667,7 @@ jobs:
           The table records source/build status; it does not imply that every feature was manually exercised.
           | Function group | Windows x64 | Linux x86_64 | Android |
           |---|---|---|---|
-          | Core client, networking, maps | Built; portable contents/dependencies checked; client runtime not tested on the headless Windows runner | Built; extracted-package startup and local server handshake from another working directory in Xvfb CI | Installed and launched through the declared Activity; process, screenshot, touch-event survival and logcat checked in emulator CI |
+          | Core client, networking, maps | Built; portable contents/dependencies checked; client runtime not tested on the headless Windows runner | Built; extracted-package startup and local server handshake from another working directory in Xvfb CI | Installed and launched through the declared Activity; process survival, screenshots and logcat checked in emulator CI |
           | CFG declarations, defaults, ranges | Compared by platform-conditional source audit | Compared by platform-conditional source audit | Compared by platform-conditional source audit |
           | CFG save/reload and cross-platform user-profile transfer | Not runtime-tested | Not runtime-tested | Not runtime-tested; no settings round-trip is claimed |
           | Input modes, Saiko+, Debounce, Snap Tap | Shared source compiled; gameplay runtime not tested | Shared source compiled; gameplay runtime not tested | Shared source compiled; gameplay runtime not feature-tested; real-device touch latency needs tester confirmation |
@@ -689,7 +689,7 @@ jobs:
           | Windows Music Player volume for Spotify, SoundCloud and browser sessions | Requires manual verification | Volume uses the uniquely matched per-application WASAPI session, never Windows master volume; slider is enabled only when that session exposes volume control. Ambiguous browser/process sessions remain disabled. CI unit coverage checks exact identity and ambiguity, but no real media sessions were exercised. |
           | Linux MPRIS controls and playback clock | Requires manual verification | DBus error replies are treated as failures; temporary bus/property failures retain the last valid snapshot; the playback clock waits for advancing MPRIS Position after start/resume and includes track ID in identity. Requires a real MPRIS player for button/clock confirmation. |
           | Linux portable FFmpeg dependencies | Implemented; CI verification required | Release packager bundles FFmpeg runtime closure and licenses, refreshes the manifest, and audits all packaged ELF RUNPATH/dependencies before smoke tests. Distribution runtime coverage is Ubuntu 22.04 CI; Arch, Debian, Fedora and Ubuntu desktop installs need tester checks. |
-          | Android touch-control indicators | Implemented; device verification required | Existing HUD indicators read active touch movement/jump/fire/hook and aim state; these values are presentation-only. Emulator smoke sends a synthetic touch event, not every HUD action; confirm on a physical device. |
+          | Android touch-control indicators | Implemented; device verification required | Existing HUD indicators read active touch movement/jump/fire/hook and aim state; these values are presentation-only. Emulator startup smoke does not exercise touch controls; confirm each action on a physical device. |
           | Android computer-only process priorities | Implemented | AMF Client, Discord, and Spotify/SoundCloud process-priority controls are noninteractive on Android; all process-priority operations compile to Windows-only paths and existing CFG values are not reset. |
           | Android Music Player vs BestClient 3.1.1 | Implemented as donor behavior | Both use the null playback provider on Android; neither integrates Spotify MediaSession nor scans a local music folder. |
           | Music Player default | Implemented | `amf_music_player` defaults to 0 in the shared config declaration; saved user values remain authoritative. |
@@ -729,7 +729,7 @@ jobs:
 
           Android runtime evidence (app screenshot, display/activity state, and process logcat) is produced by the required emulator job and is also published as the amf-android-runtime-evidence Actions artifact.
 
-          Android CI verifies installation, explicit launcher Activity start, app-process survival, a synthetic touch event, screenshots, and absence of fatal/ANR markers. It does not navigate into Settings or HUD Editor, modify and reload a setting, connect to a server, or test background/restore lifecycle.
+          Android CI verifies installation, explicit launcher Activity start, app-process survival, startup-dialog dismissal through Android Back key events, screenshots, and absence of app/system fatal or ANR markers. It does not exercise touch controls, navigate into Settings or HUD Editor, modify and reload a setting, connect to a server, or test background/restore lifecycle.
 
           Linux Updater V2 is exercised against isolated synthetic packages for success, long PAX paths, bad digest, corrupt gzip, traversal and symlink rejection; it verifies executable mode and preservation of user CFG/assets. Linux updates against a published real asset are not tested.
 
