@@ -33,14 +33,14 @@ jobs:
         with:
           name: amf-linux-x86_64
           repository: AlyaDDNet/AMF-Client
-          run-id: ${{ inputs.base_run_id }}
+          run-id: ${{ inputs.base_run_id || 49212615310 }}
           github-token: ${{ github.token }}
           path: base
       - uses: actions/download-artifact@v6
         with:
           name: updater-v2-linux-test-asset
           repository: AlyaDDNet/AMF-Client
-          run-id: ${{ inputs.test_run_id }}
+          run-id: ${{ inputs.test_run_id || 49344134312 }}
           github-token: ${{ github.token }}
           path: artifacts/target
       - name: Install runtime and virtual-display dependencies
@@ -96,14 +96,14 @@ jobs:
         with:
           name: amf-android-apk
           repository: AlyaDDNet/AMF-Client
-          run-id: ${{ inputs.base_run_id }}
+          run-id: ${{ inputs.base_run_id || 49212615310 }}
           github-token: ${{ github.token }}
           path: base
       - uses: actions/download-artifact@v6
         with:
           name: updater-v2-android-target
           repository: AlyaDDNet/AMF-Client
-          run-id: ${{ inputs.test_run_id }}
+          run-id: ${{ inputs.test_run_id || 49344134312 }}
           github-token: ${{ github.token }}
           path: artifacts/android-e2e
       - name: Install Android UI evidence tools
