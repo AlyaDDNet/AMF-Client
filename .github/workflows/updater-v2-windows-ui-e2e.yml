@@ -1,0 +1,112 @@
+name: AMF Updater V2 Windows UI E2E recovery
+
+on:
+  push:
+    branches:
+      - beta/amf-2.1.0-nova-20261210
+    paths:
+      - .github/workflows/updater-v2-windows-ui-e2e.yml
+  workflow_dispatch:
+    inputs:
+      base_run_id:
+        description: Successful AMF 2.1.0 base artifact run
+        required: true
+        default: '49212615310'
+        type: string
+      test_run_id:
+        description: Run containing the disposable Windows 2.1.1 asset
+        required: true
+        default: '49344134312'
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  windows-ui-e2e:
+    name: Windows UI update path (reuses existing test packages)
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v6
+        with:
+          name: amf-windows-portable
+          repository: AlyaDDNet/AMF-Client
+          run-id: ${{ inputs.base_run_id || 49212615310 }}
+          github-token: ${{ github.token }}
+          path: base
+      - uses: actions/download-artifact@v6
+        with:
+          name: updater-v2-windows-test-asset
+          repository: AlyaDDNet/AMF-Client
+          run-id: ${{ inputs.test_run_id || 49344134312 }}
+          github-token: ${{ github.token }}
+          path: artifacts/target
+      - name: Install UI automation tools
+        shell: pwsh
+        run: |
+          choco install tesseract --no-progress -y
+          python -m pip install --disable-pip-version-check pyautogui pytesseract psutil cryptography pillow
+      - name: Run AMF update buttons against isolated HTTPS fixture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $evidence = Join-Path $PWD 'artifacts/windows-e2e'
+          New-Item -ItemType Directory -Force $evidence | Out-Null
+          $cert = Join-Path $env:RUNNER_TEMP 'amf-e2e.crt'
+          $key = Join-Path $env:RUNNER_TEMP 'amf-e2e.key'
+          python scripts/ci/updater_v2_make_tls_fixture.py --cert $cert --key $key
+          certutil.exe -user -addstore Root $cert | Out-File (Join-Path $evidence 'tls-trust.txt')
+          $hosts = Join-Path $env:WINDIR 'System32/drivers/etc/hosts'
+          $hostsBackup = Join-Path $env:RUNNER_TEMP 'hosts.before'
+          Copy-Item $hosts $hostsBackup
+          $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Any, 443)
+          try { $listener.Start(); $listener.Stop() } catch { throw 'Port 443 is already occupied on the ephemeral runner; isolated release fixture cannot bind.' }
+          Add-Content -LiteralPath $hosts "`r`n127.0.0.1 api.github.com github.com amf-client-presence.amfclient.workers.dev # AMF updater E2E"
+          $target = Resolve-Path 'artifacts/target/AMFClient-2.1.1-Nova-Portable.zip'
+          $fixtureLog = Join-Path $evidence 'fixture-server.log'
+          $fixtureStdout = Join-Path $evidence 'fixture-process.out.log'
+          $fixtureStderr = Join-Path $evidence 'fixture-process.err.log'
+          $modeFile = Join-Path $evidence 'fixture-mode.txt'
+          $server = Start-Process python -WindowStyle Hidden -PassThru -RedirectStandardOutput $fixtureStdout -RedirectStandardError $fixtureStderr -ArgumentList @('scripts/ci/updater_v2_fixture_server.py','--asset',$target.Path,'--name','AMFClient-2.1.1-Nova-Portable.zip','--version','2.1.1','--cert',$cert,'--key',$key,'--mode-file',$modeFile,'--log',$fixtureLog,'--delay-ms','120')
+          try {
+            $env:HTTP_PROXY = ''; $env:HTTPS_PROXY = ''; $env:ALL_PROXY = ''
+            $env:http_proxy = ''; $env:https_proxy = ''; $env:all_proxy = ''
+            $env:NO_PROXY = 'api.github.com,github.com,amf-client-presence.amfclient.workers.dev,localhost,127.0.0.1'
+            $env:no_proxy = $env:NO_PROXY
+            $ready = $false
+            for ($i = 0; $i -lt 40; $i++) {
+              try { Invoke-WebRequest 'https://api.github.com/repos/AlyaDDNet/AMF-Client/releases?per_page=10' -UseBasicParsing -NoProxy -TimeoutSec 3 | Out-Null; $ready = $true; break }
+              catch { $server.Refresh(); if ($server.HasExited) { throw "Local HTTPS fixture exited with code $($server.ExitCode). $((Get-Content $fixtureStderr -Raw -ErrorAction SilentlyContinue))" }; Start-Sleep -Milliseconds 500 }
+            }
+            if (-not $ready) { throw 'Isolated local HTTPS fixture did not become ready within 20 seconds.' }
+            $baseZip = Resolve-Path 'base/AMFClient-2.1.0-Nova-Portable.zip'
+            $extract = Join-Path $env:RUNNER_TEMP 'AMF-Base-Extract'
+            $install = Join-Path $env:RUNNER_TEMP 'AMF-E2E-Install'
+            Expand-Archive -LiteralPath $baseZip.Path -DestinationPath $extract
+            $client = Get-ChildItem $extract -Recurse -File -Filter DDNet.exe | Select-Object -First 1
+            if (-not $client) { throw 'Base DDNet.exe was not found.' }
+            Move-Item -LiteralPath $client.Directory.FullName -Destination $install
+            $client = Get-Item (Join-Path $install 'DDNet.exe')
+            $profile = Join-Path $env:RUNNER_TEMP 'AMF-E2E-User-Profile'
+            $userdir = Join-Path $profile 'DDNet'
+            $env:APPDATA = $profile
+            $env:LOCALAPPDATA = Join-Path $profile 'Local'
+            $env:CURL_CA_BUNDLE = $cert
+            $env:SSL_CERT_FILE = $cert
+            python scripts/ci/updater_v2_desktop_e2e.py --windows --client $client.FullName --install $client.DirectoryName --user-data $userdir --fixture-mode-file $modeFile --evidence $evidence
+            if ($LASTEXITCODE -ne 0) { throw 'Windows updater UI E2E failed.' }
+            Set-Content (Join-Path $evidence 'base-build-commit.txt') (Get-Content 'base/BUILD-COMMIT.txt' -Raw)
+          } finally {
+            if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue }
+            Copy-Item -LiteralPath $hostsBackup -Destination $hosts -Force
+          }
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: updater-v2-windows-ui-final-e2e
+          path: artifacts/windows-e2e
+          if-no-files-found: warn
+          retention-days: 14
