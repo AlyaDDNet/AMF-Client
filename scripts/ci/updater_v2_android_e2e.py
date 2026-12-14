@@ -42,7 +42,13 @@ def click_update_button(evidence: Path, label: str) -> None:
 	width, height = screenshot(evidence, label)
 	if width < 500 or height < 400:
 		raise RuntimeError(f"Unexpected Android render size {width}x{height}")
-	run("shell", "input", "tap", str(width - 85), "44")
+	# Match CMenusStart's virtual layout: the button center is at
+	# (screen.w - 135, 54) after the 10-unit outer menu margin. The UI uses
+	# a 600-unit virtual height at 100% scale in the seeded profile.
+	pixel_per_ui_unit = height / 600.0
+	x = round(width - 135.0 * pixel_per_ui_unit)
+	y = round(54.0 * pixel_per_ui_unit)
+	run("shell", "input", "tap", str(x), str(y))
 	time.sleep(1)
 
 
@@ -163,7 +169,7 @@ def main() -> None:
 	run("wait-for-device")
 	markers = {
 		"settings.cfg": 'cl_show_welcome 0\namf_client_info_agreement_revision 2\namf_show_client_info_on_start 0\ncl_dummy 1\ncl_showhud 1\nbind x "+hook"\n# updater-v2-e2e marker\n',
-		"settings_amfclient.cfg": "amf_music_player 0\namf_ui_scale 85\n# updater-v2-e2e marker\n",
+		"settings_amfclient.cfg": "amf_music_player 0\nui_scale 100\n# updater-v2-e2e marker\n",
 		"amf_hud_layout.cfg": "# updater-v2-e2e HUD marker\n",
 		"amf_impact/history.json": '{"schema_version":1,"runs":[]}\n',
 		"amf_impact/history.json.bak": '{"schema_version":1,"runs":[]}\n',

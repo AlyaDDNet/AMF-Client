@@ -24,9 +24,15 @@ def capture(directory: Path, name: str) -> None:
 
 
 def click_update_button() -> None:
-	# CMenusStart lays the update action in the top-right, 35–53 px from top.
-	width, _height = pyautogui.size()
-	pyautogui.click(width - 85, 44)
+	# CMenusStart receives Ui()->Screen() after a 10-unit margin. Its update
+	# button center is therefore at virtual (screen.w - 135, 54). Convert the
+	# virtual UI units to physical pixels using Ui()->Screen()'s 600-unit basis.
+	width, height = pyautogui.size()
+	pixel_per_ui_unit = height / 600.0
+	pyautogui.click(
+		round(width - 135.0 * pixel_per_ui_unit),
+		round(54.0 * pixel_per_ui_unit),
+	)
 	time.sleep(1)
 
 
@@ -87,7 +93,7 @@ def main() -> None:
 
 	markers = {
 		"settings.cfg": b"cl_show_welcome 0\namf_client_info_agreement_revision 2\namf_show_client_info_on_start 0\ncl_dummy 1\ncl_showhud 1\nbind x \"+hook\"\n# updater-e2e profile marker\n",
-		"settings_amfclient.cfg": b"amf_music_player 0\namf_ui_scale 85\n# updater-e2e AMF marker\n",
+		"settings_amfclient.cfg": b"amf_music_player 0\nui_scale 100\n# updater-e2e AMF marker\n",
 		"amf_hud_layout.cfg": b"# updater-e2e HUD layout marker\n",
 		"amf_impact/history.json": b'{"schema_version":1,"runs":[]}\n',
 		"amf_impact/history.json.bak": b'{"schema_version":1,"runs":[]}\n',
