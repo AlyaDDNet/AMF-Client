@@ -655,6 +655,7 @@ jobs:
           cp staging/android/ANDROID-MANIFEST.txt bundle/ 2>/dev/null || true
           cp staging/android/ANDROID-NATIVE-LOAD-ALIGNMENT.txt bundle/
           cp staging/android-runtime/android-logcat.txt bundle/ANDROID-RUNTIME-LOGCAT.txt
+          cp staging/android-runtime/startup-logcat.txt bundle/ANDROID-STARTUP-LOGCAT.txt
           cp staging/android-runtime/emulator-logcat.txt bundle/ANDROID-EMULATOR-LOGCAT.txt
           cp staging/android-runtime/ANDROID-UPGRADE-TEST.txt bundle/ANDROID-UPGRADE-TEST.txt
           cp staging/android-runtime/apk-update-data-preservation.txt bundle/
