@@ -69,7 +69,7 @@ jobs:
           arch: x86_64
           profile: pixel_2
           emulator-boot-timeout: 1200
-          emulator-options: -no-window -no-audio -no-boot-anim -no-metrics -camera-back none -gpu swiftshader_indirect
+          emulator-options: -no-window -no-audio -no-boot-anim -no-metrics -camera-back none -gpu swiftshader_indirect -writable-system
           disable-animations: true
           script: |
             set -eu
