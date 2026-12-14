@@ -1,6 +1,11 @@
 name: AMF Updater V2 targeted E2E recovery
 
 on:
+  push:
+    branches:
+      - beta/amf-2.1.0-nova-20261210
+    paths:
+      - .github/workflows/updater-v2-targeted-e2e-retry.yml
   workflow_dispatch:
     inputs:
       base_run_id:
