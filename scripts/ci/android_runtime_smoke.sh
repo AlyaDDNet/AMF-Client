@@ -24,17 +24,12 @@ if [ -z "$app_pid" ]; then adb shell ps -A | grep -F org.amfclient.nova || true;
 adb shell "test -d '$app_files/user'"
 # Keep the production APK non-debuggable and let Android scoped storage enforce
 # its normal permissions. Shell UID cannot write the app-owned CFG directory.
-# Dismiss clean-install prompts through SDL key events instead of seeding a
-# profile outside the app's security model.
-printf 'Clean-install startup; prompts dismissed through Android key events.\n' > artifacts/android-runtime/startup-navigation.txt
-adb shell input keyevent 4
-printf 'KEYCODE_BACK: language selection -> first-launch welcome\n' >> artifacts/android-runtime/startup-navigation.txt
-sleep 2
-adb shell input keyevent 4
-printf 'KEYCODE_BACK: skip tutorial -> existing-player check\n' >> artifacts/android-runtime/startup-navigation.txt
-sleep 2
-adb shell input keyevent 66
-printf 'KEYCODE_ENTER: accept or cancel the existing-player check\n' >> artifacts/android-runtime/startup-navigation.txt
+# The client opens its informational overlay on a clean install. Close it with
+# the displayed Backspace shortcut (SDL maps Android KEYCODE_DEL to Backspace),
+# without toggling its persistent "Do not show on startup" preference.
+printf 'Clean-install startup; close the informational overlay with Backspace.\n' > artifacts/android-runtime/startup-navigation.txt
+adb shell input keyevent 67
+printf 'KEYCODE_DEL: close AMF information overlay; startup preference unchanged.\n' >> artifacts/android-runtime/startup-navigation.txt
 sleep 3
 test -n "$(adb shell pidof org.amfclient.nova:client_process | tr -d '\r')"
 adb shell dumpsys activity activities > artifacts/android-runtime/activity-state.txt
