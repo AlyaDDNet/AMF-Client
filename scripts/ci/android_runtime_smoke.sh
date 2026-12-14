@@ -24,10 +24,19 @@ if [ -z "$app_pid" ]; then adb shell ps -A | grep -F org.amfclient.nova || true;
 adb shell "test -d '$app_files/user'"
 # Keep the production APK non-debuggable and let Android scoped storage enforce
 # its normal permissions. Shell UID cannot write the app-owned CFG directory.
-# The client opens its informational overlay on a clean install. Close it with
-# the displayed Backspace shortcut (SDL maps Android KEYCODE_DEL to Backspace),
-# without toggling its persistent "Do not show on startup" preference.
-printf 'Clean-install startup; close the informational overlay with Backspace.\n' > artifacts/android-runtime/startup-navigation.txt
+# Move through the clean-install language/welcome/player prompts first, then
+# close the AMF informational overlay with its displayed Backspace shortcut.
+# Leave the persistent "Do not show on startup" preference unchanged.
+printf 'Clean-install startup; use the displayed prompts, then close AMF information with Backspace.\n' > artifacts/android-runtime/startup-navigation.txt
+adb shell input keyevent 4
+printf 'KEYCODE_BACK: clean-install navigation step 1.\n' >> artifacts/android-runtime/startup-navigation.txt
+sleep 2
+adb shell input keyevent 4
+printf 'KEYCODE_BACK: clean-install navigation step 2.\n' >> artifacts/android-runtime/startup-navigation.txt
+sleep 2
+adb shell input keyevent 66
+printf 'KEYCODE_ENTER: clean-install navigation step 3.\n' >> artifacts/android-runtime/startup-navigation.txt
+sleep 2
 adb shell input keyevent 67
 printf 'KEYCODE_DEL: close AMF information overlay; startup preference unchanged.\n' >> artifacts/android-runtime/startup-navigation.txt
 sleep 3
