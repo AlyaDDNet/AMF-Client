@@ -46,8 +46,8 @@ jobs:
       - name: Install Android UI evidence tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y openssl tesseract-ocr
-          python3 -m pip install --user --break-system-packages pytesseract==0.3.13 cryptography==44.0.1 pillow==11.1.0
+          sudo apt-get install -y openssl
+          python3 -m pip install --user --break-system-packages cryptography==44.0.1
       - name: Start isolated TLS release fixture
         shell: bash
         run: |

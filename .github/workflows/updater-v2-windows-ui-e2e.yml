@@ -47,8 +47,7 @@ jobs:
       - name: Install UI automation tools
         shell: pwsh
         run: |
-          choco install tesseract --no-progress -y
-          python -m pip install --disable-pip-version-check pyautogui pytesseract psutil cryptography pillow
+          python -m pip install --disable-pip-version-check pyautogui psutil cryptography pillow
       - name: Run AMF update buttons against isolated HTTPS fixture
         shell: pwsh
         run: |
@@ -96,7 +95,7 @@ jobs:
             $env:LOCALAPPDATA = Join-Path $profile 'Local'
             $env:CURL_CA_BUNDLE = $cert
             $env:SSL_CERT_FILE = $cert
-            python scripts/ci/updater_v2_desktop_e2e.py --windows --client $client.FullName --install $client.DirectoryName --user-data $userdir --fixture-mode-file $modeFile --evidence $evidence
+          python scripts/ci/updater_v2_desktop_e2e.py --windows --client $client.FullName --install $client.DirectoryName --target-asset $target.Path --user-data $userdir --fixture-mode-file $modeFile --evidence $evidence
             if ($LASTEXITCODE -ne 0) { throw 'Windows updater UI E2E failed.' }
             Set-Content (Join-Path $evidence 'base-build-commit.txt') (Get-Content 'base/BUILD-COMMIT.txt' -Raw)
           } finally {
