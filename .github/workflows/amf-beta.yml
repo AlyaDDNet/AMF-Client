@@ -667,7 +667,7 @@ jobs:
           The table records source/build status; it does not imply that every feature was manually exercised.
           | Function group | Windows x64 | Linux x86_64 | Android |
           |---|---|---|---|
-          | Core client, networking, maps | Built; portable contents/dependencies checked; client runtime not tested on the headless Windows runner | Built; extracted-package startup and local server handshake from another working directory in Xvfb CI | Installed and launched through the declared Activity; process survival, screenshots and logcat checked in emulator CI |
+          | Core client, networking, maps | Built; portable contents/dependencies checked; client runtime not tested on the headless Windows runner | Built; extracted-package startup and local server handshake from another working directory in Xvfb CI | Installed and launched through the declared Activity; isolated first-run profile, process survival, screenshots and logcat checked in emulator CI |
           | CFG declarations, defaults, ranges | Compared by platform-conditional source audit | Compared by platform-conditional source audit | Compared by platform-conditional source audit |
           | CFG save/reload and cross-platform user-profile transfer | Not runtime-tested | Not runtime-tested | Not runtime-tested; no settings round-trip is claimed |
           | Input modes, Saiko+, Debounce, Snap Tap | Shared source compiled; gameplay runtime not tested | Shared source compiled; gameplay runtime not tested | Shared source compiled; gameplay runtime not feature-tested; real-device touch latency needs tester confirmation |
@@ -729,7 +729,7 @@ jobs:
 
           Android runtime evidence (app screenshot, display/activity state, and process logcat) is produced by the required emulator job and is also published as the amf-android-runtime-evidence Actions artifact.
 
-          Android CI verifies installation, explicit launcher Activity start, app-process survival, startup-dialog dismissal through Android Back key events, screenshots, and absence of app/system fatal or ANR markers. It does not exercise touch controls, navigate into Settings or HUD Editor, modify and reload a setting, connect to a server, or test background/restore lifecycle.
+          Android CI verifies installation, explicit launcher Activity start, a synthetic first-run profile that avoids public nickname lookup, app-process survival, language/welcome dialog dismissal through Android Back key events, screenshots, and absence of app/system fatal or ANR markers. A release preparer reviews the resulting screenshot to confirm the visible screen; the harness does not exercise touch controls, navigate into Settings or HUD Editor, modify and reload a setting, connect to a server, or test background/restore lifecycle.
 
           Linux Updater V2 is exercised against isolated synthetic packages for success, long PAX paths, bad digest, corrupt gzip, traversal and symlink rejection; it verifies executable mode and preservation of user CFG/assets. Linux updates against a published real asset are not tested.
 

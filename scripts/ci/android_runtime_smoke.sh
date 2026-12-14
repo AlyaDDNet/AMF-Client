@@ -4,6 +4,17 @@ mkdir -p artifacts/android-runtime/screenshots
 adb wait-for-device
 cp artifacts/upgrade-test/ANDROID-UPGRADE-TEST.txt artifacts/android-runtime/
 adb install artifacts/apk/AMFClient-2.1.0-Nova-Android.apk
+# Keep the emulator profile isolated from public DDNet name lookup. The clean
+# install's first-run dialog otherwise queries the public points service and
+# can leave an Existing Player modal over the start menu in CI.
+app_files='/sdcard/Android/data/org.amfclient.nova/files'
+test_cfg="$app_files/user/settings_ddnet.cfg"
+test_name="amfci${GITHUB_RUN_ID: -8}"
+adb shell mkdir -p "$app_files/user"
+printf 'br_indicate_finished 0\ncl_name %s\n' "$test_name" | adb shell "cat > '$test_cfg'"
+adb shell "cat '$test_cfg'" > artifacts/android-runtime/startup-test-profile.txt
+grep -Fx 'br_indicate_finished 0' artifacts/android-runtime/startup-test-profile.txt
+grep -Fx "cl_name $test_name" artifacts/android-runtime/startup-test-profile.txt
 # Avoid Android 15's immersive-mode confirmation dialog in the headless
 # emulator. Its confirmation window can ANR on software-rendered CI runners
 # while the game rotates into landscape, before the app receives input.
