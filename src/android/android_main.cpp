@@ -256,6 +256,45 @@ void RestartAndroidApp()
 	SDL_AndroidSendMessage(COMMAND_RESTART_APP, 0);
 }
 
+bool AndroidRequestVerifiedUpdateInstall(const char *pArchivePath)
+{
+	if(!pArchivePath || pArchivePath[0] == '\0')
+		return false;
+	JNIEnv *pEnv = static_cast<JNIEnv *>(SDL_AndroidGetJNIEnv());
+	jobject Activity = static_cast<jobject>(SDL_AndroidGetActivity());
+	if(!pEnv || !Activity)
+		return false;
+	jclass ActivityClass = pEnv->GetObjectClass(Activity);
+	if(!ActivityClass)
+	{
+		pEnv->DeleteLocalRef(Activity);
+		return false;
+	}
+	jmethodID MethodId = pEnv->GetMethodID(ActivityClass, "requestVerifiedUpdateInstall", "(Ljava/lang/String;)Z");
+	if(!MethodId || pEnv->ExceptionCheck())
+	{
+		pEnv->ExceptionClear();
+		pEnv->DeleteLocalRef(ActivityClass);
+		pEnv->DeleteLocalRef(Activity);
+		return false;
+	}
+	jstring Path = pEnv->NewStringUTF(pArchivePath);
+	const bool Result = Path && pEnv->CallBooleanMethod(Activity, MethodId, Path) == JNI_TRUE;
+	if(pEnv->ExceptionCheck())
+	{
+		pEnv->ExceptionClear();
+		pEnv->DeleteLocalRef(Path);
+		pEnv->DeleteLocalRef(ActivityClass);
+		pEnv->DeleteLocalRef(Activity);
+		return false;
+	}
+	if(Path)
+		pEnv->DeleteLocalRef(Path);
+	pEnv->DeleteLocalRef(ActivityClass);
+	pEnv->DeleteLocalRef(Activity);
+	return Result;
+}
+
 bool StartAndroidServer(const char **ppArguments, size_t NumArguments)
 {
 	// We need the notification-permission to show a notification for the foreground service.

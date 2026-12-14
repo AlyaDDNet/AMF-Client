@@ -990,6 +990,11 @@ namespace
 					dbus_message_unref(pReply);
 				return nullptr;
 			}
+			if(pReply != nullptr && dbus_message_get_type(pReply) == DBUS_MESSAGE_TYPE_ERROR)
+			{
+				dbus_message_unref(pReply);
+				return nullptr;
+			}
 			return pReply;
 		}
 
@@ -1013,9 +1018,10 @@ namespace
 					dbus_message_unref(pReply);
 				return false;
 			}
+			const bool Success = pReply != nullptr && dbus_message_get_type(pReply) != DBUS_MESSAGE_TYPE_ERROR;
 			if(pReply != nullptr)
 				dbus_message_unref(pReply);
-			return true;
+			return Success;
 		}
 
 		bool ReadCanControl(const std::string &Service, bool &Out)
@@ -1281,9 +1287,10 @@ namespace
 				return false;
 			}
 
+			const bool Success = pReply != nullptr && dbus_message_get_type(pReply) != DBUS_MESSAGE_TYPE_ERROR;
 			if(pReply != nullptr)
 				dbus_message_unref(pReply);
-			return true;
+			return Success;
 		}
 
 		void DisableShuffleForOrderedNavigation()
@@ -5058,6 +5065,8 @@ public:
 	std::string m_PlaybackTrackKey;
 	int64_t m_PlaybackAnchorPositionMs = 0;
 	int64_t m_PlaybackAnchorTick = 0;
+	int64_t m_LastProviderPositionMs = 0;
+	bool m_PlaybackPositionConfirmed = false;
 	bool m_SoundCloudPositionUnknown = false;
 	int64_t m_LastRawSnapshotPositionMs = -1;
 	int64_t m_LastTimelineUpdatedTicks = 0;
@@ -5212,6 +5221,8 @@ public:
 		m_PlaybackTrackKey.clear();
 		m_PlaybackAnchorPositionMs = 0;
 		m_PlaybackAnchorTick = 0;
+		m_LastProviderPositionMs = 0;
+		m_PlaybackPositionConfirmed = false;
 		m_SoundCloudPositionUnknown = false;
 		m_LastRawSnapshotPositionMs = -1;
 		m_LastTimelineUpdatedTicks = 0;
@@ -5752,7 +5763,7 @@ public:
 		return AmfMusicPlayerControls::InterpolatedPositionMs(
 			m_PlaybackAnchorPositionMs,
 			ElapsedMs,
-			m_PlaybackAnchorState == EMusicPlaybackState::PLAYING,
+			m_PlaybackAnchorState == EMusicPlaybackState::PLAYING && m_PlaybackPositionConfirmed,
 			m_Snapshot.m_DurationMs);
 	}
 
@@ -5929,8 +5940,17 @@ public:
 		const bool TrackIdentityChanged = NewTrack &&
 			(Snapshot.m_ServiceId != m_Snapshot.m_ServiceId ||
 				Snapshot.m_Title != m_Snapshot.m_Title ||
-				Snapshot.m_Artist != m_Snapshot.m_Artist);
+				Snapshot.m_Artist != m_Snapshot.m_Artist ||
+				(!Snapshot.m_MprisTrackId.empty() && Snapshot.m_MprisTrackId != m_Snapshot.m_MprisTrackId));
 		const bool StateChanged = Snapshot.m_PlaybackState != m_PlaybackAnchorState;
+		const bool NewOrResumedPlaying = Snapshot.m_PlaybackState == EMusicPlaybackState::PLAYING &&
+			(TrackIdentityChanged || m_PlaybackAnchorTick == 0 || StateChanged);
+		const bool IsMprisSnapshot = !SoundCloudFallback && !Snapshot.m_MprisTrackId.empty();
+		m_PlaybackPositionConfirmed = AmfMusicPlayerControls::ShouldConfirmMprisPlaybackPosition(
+			IsMprisSnapshot, NewOrResumedPlaying, m_PlaybackPositionConfirmed, SnapshotPosition,
+			m_LastProviderPositionMs, Snapshot.m_HasVisualizer && Snapshot.m_Visualizer.m_HasRealtimeSignal);
+		if(Snapshot.m_PlaybackState != EMusicPlaybackState::PLAYING)
+			m_PlaybackPositionConfirmed = false;
 		const int64_t PredictedPosition = DisplayPositionMs();
 		const bool PauseTransition = AmfMusicPlayerControls::ShouldPreserveLocalPositionOnPause(
 			m_PlaybackAnchorState == EMusicPlaybackState::PLAYING,
@@ -6054,6 +6074,7 @@ public:
 		}
 
 		m_PlaybackTrackKey = TrackKey;
+		m_LastProviderPositionMs = SnapshotPosition;
 		m_PlaybackAnchorState = Snapshot.m_PlaybackState;
 		if(Snapshot.m_PlaybackState != EMusicPlaybackState::PLAYING)
 			m_PausePrediction = {};

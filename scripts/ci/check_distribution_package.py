@@ -10,7 +10,7 @@ WINDOWS_REQUIRED = [
     "amfclient-priority-restore.exe", "data/maps/dm1.map",
     "amf_distribution_manifest.txt",
 ]
-LINUX_REQUIRED = ["DDNet", "DDNet-Server", "data/maps/dm1.map"]
+LINUX_REQUIRED = ["DDNet", "DDNet-Server", "amfclient-updater-v2", "data/maps/dm1.map", "amf_distribution_manifest.txt"]
 
 
 def norm(value, casefold):

@@ -45,6 +45,8 @@
 	<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 	<uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 	<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+	<!-- The system package installer still requires explicit user confirmation. -->
+	<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
 	<!-- usesCleartextTraffic because unencrypted UDP packets -->
 	<application
@@ -82,6 +84,15 @@
 				android:name="android.app.shortcuts"
 				android:resource="@xml/shortcuts" />
 		</activity>
+		<provider
+			android:name="androidx.core.content.FileProvider"
+			android:authorities="${applicationId}.updateprovider"
+			android:exported="false"
+			android:grantUriPermissions="true">
+			<meta-data
+				android:name="android.support.FILE_PROVIDER_PATHS"
+				android:resource="@xml/amf_update_paths" />
+		</provider>
 		<!-- Server service must run in a different process because it needs to be terminated to restart the server -->
 		<service
 			android:name="org.ddnet.client.ServerService"

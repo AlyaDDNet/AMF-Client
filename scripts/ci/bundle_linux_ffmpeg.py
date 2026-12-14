@@ -66,6 +66,22 @@ def copy_license(source: Path, destination: Path, soname: str) -> None:
 	raise RuntimeError(f"No distro copyright notice found for bundled library {soname} (owners: {', '.join(packages)})")
 
 
+def refresh_distribution_manifest(root: Path) -> None:
+	"""Keep the manifest in sync with runtime libraries added after packaging."""
+	manifest = root / "amf_distribution_manifest.txt"
+	if not manifest.is_file():
+		raise RuntimeError("Portable package has no distribution manifest")
+	files = sorted(
+		path.relative_to(root).as_posix()
+		for path in root.rglob("*")
+		if path.is_file() and path != manifest
+	)
+	manifest.write_text(
+		"# AMF Client distribution manifest v1\n" + "".join(f"{name}\n" for name in files),
+		encoding="utf-8",
+	)
+
+
 def main() -> None:
 	parser = argparse.ArgumentParser()
 	parser.add_argument("--root", type=Path, required=True, help="Extracted portable package root")
@@ -116,6 +132,8 @@ def main() -> None:
 		for soname, resolved_path in dependencies(executable):
 			if FFMPEG_LIBRARY.match(soname) and root not in resolved_path.resolve().parents:
 				raise RuntimeError(f"{executable.name} resolves {soname} outside the portable package: {resolved_path}")
+
+	refresh_distribution_manifest(root)
 
 
 if __name__ == "__main__":

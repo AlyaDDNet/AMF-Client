@@ -46,6 +46,13 @@ const char *InitAndroid();
 void RestartAndroidApp();
 
 /**
+ * Asks ClientActivity to validate and pass a downloaded update APK to the
+ * Android package installer. The system installer always requires user
+ * confirmation and verifies the package signature again.
+ */
+bool AndroidRequestVerifiedUpdateInstall(const char *pArchivePath);
+
+/**
  * Starts the local server as an Android service.
  *
  * @ingroup Android

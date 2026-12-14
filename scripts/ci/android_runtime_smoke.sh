@@ -22,8 +22,13 @@ adb shell screencap -p /sdcard/amf-after-touch.png
 adb pull /sdcard/amf-after-touch.png artifacts/android-runtime/screenshots/01-after-touch.png
 sleep 1
 test -n "$(adb shell pidof org.amfclient.nova:client_process | tr -d '\r')"
+user_files="/sdcard/Android/data/org.amfclient.nova/files/user"
+adb shell mkdir -p "$user_files"
+printf 'android update preservation sentinel\n' | adb shell "cat > '$user_files/amf-update-preservation-sentinel.txt'"
 printf 'Installing a higher-version APK signed with the same release certificate.\n' >> artifacts/android-runtime/activity-launch.txt
 adb install -r artifacts/upgrade-test/AMFClient-Android-Upgrade-Test.apk | tee artifacts/android-runtime/apk-update-install.txt
+test "$(adb shell "cat '$user_files/amf-update-preservation-sentinel.txt'" | tr -d '\r')" = "android update preservation sentinel"
+echo 'App-specific external user data survived same-certificate APK update.' > artifacts/android-runtime/apk-update-data-preservation.txt
 adb shell am force-stop org.amfclient.nova
 adb shell am start -W -n "$activity" >> artifacts/android-runtime/activity-launch.txt
 grep -F 'Status: ok' artifacts/android-runtime/activity-launch.txt | tail -n 1

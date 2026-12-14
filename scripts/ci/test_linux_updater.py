@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Exercise Linux Updater V2 against isolated synthetic portable installs."""
+import argparse
+import hashlib
+import io
+from pathlib import Path
+import shutil
+import subprocess
+import tarfile
+import tempfile
+
+
+PACKAGE_ROOT = "AMFClient-2.1.2-Nova-Linux-x86_64"
+ARCHIVE_RELATIVE = Path("update/amfclient-release.tar.gz")
+
+
+def make_archive(path: Path, files: dict[str, tuple[bytes, int]], *, unsafe: str | None = None, corrupt: bool = False, pax: bool = False) -> str:
+	if corrupt:
+		path.write_bytes(b"not a gzip stream")
+		return hashlib.sha256(path.read_bytes()).hexdigest()
+	entries = dict(files)
+	manifest = "# AMF Client distribution manifest v1\n" + "".join(f"{name}\n" for name in sorted(entries))
+	entries["amf_distribution_manifest.txt"] = (manifest.encode(), 0o644)
+	with tarfile.open(path, "w:gz", format=tarfile.PAX_FORMAT if pax else tarfile.USTAR_FORMAT) as archive:
+		root = tarfile.TarInfo(PACKAGE_ROOT + "/")
+		root.type = tarfile.DIRTYPE
+		root.mode = 0o755
+		archive.addfile(root)
+		for name, (payload, mode) in sorted(entries.items()):
+			info = tarfile.TarInfo(f"{PACKAGE_ROOT}/{name}")
+			info.size = len(payload)
+			info.mode = mode
+			archive.addfile(info, io.BytesIO(payload))
+		if unsafe == "traversal":
+			info = tarfile.TarInfo(f"{PACKAGE_ROOT}/../escape.txt")
+			info.size = 4
+			archive.addfile(info, io.BytesIO(b"oops"))
+		elif unsafe == "symlink":
+			info = tarfile.TarInfo(f"{PACKAGE_ROOT}/data/link")
+			info.type = tarfile.SYMTYPE
+			info.linkname = "../../outside"
+			archive.addfile(info)
+	return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def make_install(root: Path, updater: Path) -> Path:
+	root.mkdir()
+	client = root / "DDNet"
+	client.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+	client.chmod(0o755)
+	shutil.copy2(updater, root / "amfclient-updater-v2")
+	(root / "settings.cfg").write_text("user setting stays\n", encoding="utf-8")
+	asset = root / "data/assets/user-skin.png"
+	asset.parent.mkdir(parents=True)
+	asset.write_bytes(b"user texture stays")
+	(root / "data/assets/default.png").write_bytes(b"old package asset")
+	(root / "data/maps").mkdir(parents=True)
+	(root / "data/maps/dm1.map").write_bytes(b"old map")
+	return client
+
+
+def run_case(base: Path, helper_source: Path, case: str) -> None:
+	root = base / case
+	client = make_install(root, helper_source)
+	archive = root / ARCHIVE_RELATIVE
+	archive.parent.mkdir(parents=True)
+	files = {
+		"DDNet": (b"#!/bin/sh\nexit 0\n", 0o644 if case == "launch-failure" else 0o755),
+		"amfclient-updater-v2": (helper_source.read_bytes(), 0o755),
+		"data/assets/default.png": (b"new package asset", 0o644),
+		"storage.cfg": (b"package default\n", 0o644),
+		"data/maps/dm1.map": (b"new map", 0o644),
+	}
+	long_relative = "data/assets/" + ("pax-path-" * 14) + "asset.bin"
+	if case == "pax":
+		files[long_relative] = (b"long PAX resource path", 0o644)
+	unsafe = case if case in {"traversal", "symlink"} else None
+	digest = make_archive(archive, files, unsafe=unsafe, corrupt=case == "corrupt", pax=case == "pax")
+	expected = "0" * 64 if case == "bad-sha256" else digest
+	pid = 2_000_000_000
+	while Path(f"/proc/{pid}").exists():
+		pid -= 1
+	result = subprocess.run(
+		[str(root / "amfclient-updater-v2"), "--apply", str(pid), str(archive), str(root), str(client), expected],
+		stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30, check=False,
+	)
+	should_succeed = case in {"valid", "pax"}
+	if (result.returncode == 0) != should_succeed:
+		raise SystemExit(f"{case}: unexpected updater exit {result.returncode}: {result.stderr.strip()}")
+	if (root / "settings.cfg").read_text(encoding="utf-8") != "user setting stays\n":
+		raise SystemExit(f"{case}: updater overwrote user CFG")
+	if (root / "data/assets/user-skin.png").read_bytes() != b"user texture stays":
+		raise SystemExit(f"{case}: updater overwrote user asset")
+	expected_asset = b"new package asset" if should_succeed else b"old package asset"
+	if (root / "data/assets/default.png").read_bytes() != expected_asset:
+		raise SystemExit(f"{case}: package-owned resource was not updated transactionally")
+	expected_map = b"new map" if should_succeed else b"old map"
+	if (root / "data/maps/dm1.map").read_bytes() != expected_map:
+		raise SystemExit(f"{case}: installation state is not consistent")
+	if not (client.stat().st_mode & 0o111):
+		raise SystemExit(f"{case}: DDNet executable permission was not preserved or restored")
+	if case == "pax" and (root / long_relative).read_bytes() != b"long PAX resource path":
+		raise SystemExit("pax: long PAX pathname was not installed")
+	if (base / "escape.txt").exists():
+		raise SystemExit(f"{case}: archive traversal wrote outside the install")
+
+
+def main() -> None:
+	parser = argparse.ArgumentParser()
+	parser.add_argument("--updater", required=True, type=Path)
+	args = parser.parse_args()
+	updater = args.updater.resolve(strict=True)
+	with tempfile.TemporaryDirectory(prefix="amf-linux-updater-test-") as temporary:
+		base = Path(temporary)
+		for case in ("valid", "pax", "launch-failure", "bad-sha256", "corrupt", "traversal", "symlink"):
+			run_case(base, updater, case)
+	print("Linux Updater V2 isolated install, SHA-256, corrupt archive, traversal, symlink and user-data checks passed")
+
+
+if __name__ == "__main__":
+	main()

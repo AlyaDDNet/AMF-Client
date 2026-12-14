@@ -7,6 +7,46 @@
 
 namespace UpdaterArchivePolicy
 {
+enum class EReleasePlatform
+{
+	WINDOWS,
+	LINUX,
+	ANDROID,
+};
+
+inline int ScoreReleaseAsset(std::string_view AssetName, EReleasePlatform Platform)
+{
+	std::string Lower(AssetName);
+	for(char &Character : Lower)
+		if(Character >= 'A' && Character <= 'Z')
+			Character = static_cast<char>(Character - 'A' + 'a');
+	if(Lower.find("amfclient") == std::string::npos || Lower.find("debug") != std::string::npos ||
+		Lower.find("symbols") != std::string::npos || Lower.find("source") != std::string::npos)
+		return -1;
+
+	switch(Platform)
+	{
+	case EReleasePlatform::WINDOWS:
+		if(Lower.find("portable") == std::string::npos || Lower.size() < 4 || Lower.substr(Lower.size() - 4) != ".zip")
+			return -1;
+		return 100 + ((Lower.find("x64") != std::string::npos || Lower.find("amd64") != std::string::npos || Lower.find("win64") != std::string::npos) ? 20 : 0);
+	case EReleasePlatform::LINUX:
+		if(Lower.find("linux") == std::string::npos || Lower.find("x86_64") == std::string::npos ||
+			Lower.size() < 7 || Lower.substr(Lower.size() - 7) != ".tar.gz")
+			return -1;
+		return 120;
+	case EReleasePlatform::ANDROID:
+		if(Lower.find("android") == std::string::npos)
+			return -1;
+		if(Lower.size() >= 4 && Lower.substr(Lower.size() - 4) == ".apk")
+			return 120;
+		if(Lower.size() >= 4 && Lower.substr(Lower.size() - 4) == ".zip")
+			return 110;
+		return -1;
+	}
+	return -1;
+}
+
 inline bool IsLegacyUpdaterCompatibilityRelease(unsigned Major, unsigned Minor, unsigned Patch)
 {
 	// The 2.0.1 updater hard-codes these two filenames in its archive validator.

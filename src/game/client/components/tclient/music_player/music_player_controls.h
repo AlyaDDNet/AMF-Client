@@ -353,6 +353,19 @@ namespace AmfMusicPlayerControls
 		return UpdatedTicks == 0 || LastUpdatedTicks == 0 || UpdatedTicks != LastUpdatedTicks;
 	}
 
+	inline bool ShouldConfirmMprisPlaybackPosition(bool IsMprisSnapshot, bool NewOrResumedPlaying,
+		bool AlreadyConfirmed, int64_t PositionMs, int64_t PreviousPositionMs, bool HasRealtimeSignal,
+		int64_t MinimumAdvanceMs = 50)
+	{
+		if(!IsMprisSnapshot)
+			return true;
+		if(NewOrResumedPlaying)
+			return false;
+		if(AlreadyConfirmed)
+			return true;
+		return HasRealtimeSignal || (PositionMs >= PreviousPositionMs && PositionMs - PreviousPositionMs >= std::max<int64_t>(0, MinimumAdvanceMs));
+	}
+
 	inline int64_t SoundCloudTimelineCorrectionMs(int64_t DriftMs)
 	{
 		// Match Spotify's monotonic, bounded correction so coarse UIA labels can

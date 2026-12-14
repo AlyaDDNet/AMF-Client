@@ -467,6 +467,17 @@ TEST(MusicPlayerControls, SoundCloudFallbackRefreshIdentityDoesNotResyncEveryFra
 	EXPECT_TRUE(IsFreshTimelineSample(false, 100, 101, 102, 101));
 }
 
+TEST(MusicPlayerControls, MprisClockWaitsForPositionAdvanceAfterStartOrResume)
+{
+	EXPECT_FALSE(ShouldConfirmMprisPlaybackPosition(true, true, false, 42000, 0, false));
+	EXPECT_FALSE(ShouldConfirmMprisPlaybackPosition(true, false, false, 42000, 42000, false));
+	EXPECT_FALSE(ShouldConfirmMprisPlaybackPosition(true, false, false, 41400, 42000, false));
+	EXPECT_TRUE(ShouldConfirmMprisPlaybackPosition(true, false, false, 42050, 42000, false));
+	EXPECT_TRUE(ShouldConfirmMprisPlaybackPosition(true, false, false, 42000, 42000, true));
+	EXPECT_TRUE(ShouldConfirmMprisPlaybackPosition(true, false, true, 1000, 42000, false));
+	EXPECT_TRUE(ShouldConfirmMprisPlaybackPosition(false, true, false, 0, 0, false));
+}
+
 TEST(MusicPlayerControls, TimelineEventsAreCoalescedWithoutPeriodicResync)
 {
 	EXPECT_TRUE(AllowTimelineEventResync(10000, 0, 1000));

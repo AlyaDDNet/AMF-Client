@@ -2941,9 +2941,7 @@ void CHud::RenderAmfKeyIndicator()
 		const CNetObj_PlayerInput &TouchInput = GameClient()->m_Controls.m_aInputData[g_Config.m_ClDummy];
 		switch(Key)
 		{
-		case KEY_W: Active = Active || TouchInput.m_TargetY < 0; break;
 		case KEY_A: Active = Active || TouchInput.m_Direction < 0; break;
-		case KEY_S: Active = Active || TouchInput.m_TargetY > 0; break;
 		case KEY_D: Active = Active || TouchInput.m_Direction > 0; break;
 		case KEY_MOUSE_1: Active = Active || (TouchInput.m_Fire & 1) != 0; break;
 		case KEY_MOUSE_2: Active = Active || TouchInput.m_Hook != 0; break;

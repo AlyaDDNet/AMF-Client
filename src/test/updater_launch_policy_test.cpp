@@ -90,6 +90,18 @@ TEST(UpdaterArchivePolicy, RequiresTrustedHttpsReleaseUrlAndValidSha256Digest)
 	EXPECT_FALSE(UpdaterArchivePolicy::MatchesSha256Hex(aDigest, "short"));
 }
 
+TEST(UpdaterArchivePolicy, SelectsOnlyTheMatchingPlatformReleasePackage)
+{
+	using UpdaterArchivePolicy::EReleasePlatform;
+	EXPECT_GT(UpdaterArchivePolicy::ScoreReleaseAsset("AMFClient-2.1.1-Nova-Portable.zip", EReleasePlatform::WINDOWS), 0);
+	EXPECT_GT(UpdaterArchivePolicy::ScoreReleaseAsset("AMFClient-2.1.1-Nova-Linux-x86_64.tar.gz", EReleasePlatform::LINUX), 0);
+	EXPECT_GT(UpdaterArchivePolicy::ScoreReleaseAsset("AMFClient-2.1.1-Nova-Android.apk", EReleasePlatform::ANDROID), 0);
+	EXPECT_GT(UpdaterArchivePolicy::ScoreReleaseAsset("AMFClient-2.1.1-Nova-Android.zip", EReleasePlatform::ANDROID), 0);
+	EXPECT_LT(UpdaterArchivePolicy::ScoreReleaseAsset("AMFClient-2.1.1-Nova-Linux-aarch64.tar.gz", EReleasePlatform::LINUX), 0);
+	EXPECT_LT(UpdaterArchivePolicy::ScoreReleaseAsset("AMFClient-2.1.1-Nova-Portable.zip", EReleasePlatform::LINUX), 0);
+	EXPECT_LT(UpdaterArchivePolicy::ScoreReleaseAsset("AMFClient-2.1.1-Nova-Debug-Android.apk", EReleasePlatform::ANDROID), 0);
+}
+
 TEST(UpdaterArchivePolicy, MigrationDeletesSteamImportLibraryOnlyWhenNotInValidManifest)
 {
 	EXPECT_FALSE(UpdaterArchivePolicy::ShouldDeleteLegacySteamApiLibrary(true, true));
