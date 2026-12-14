@@ -59,9 +59,10 @@ jobs:
           sudo install -m 0644 "$cert" /usr/local/share/ca-certificates/amf-updater-e2e.crt
           sudo update-ca-certificates
           printf '127.0.0.1 api.github.com github.com amf-client-presence.amfclient.workers.dev # AMF updater E2E\n' | sudo tee -a /etc/hosts >/dev/null
+          sudo iptables -t nat -A OUTPUT -p tcp -d 127.0.0.1/32 --dport 443 -j REDIRECT --to-ports 8443
           target='artifacts/target/AMFClient-2.1.1-Nova-Linux-x86_64.tar.gz'
           test -s "$target"
-          sudo python3 scripts/ci/updater_v2_fixture_server.py --asset "$target" --name 'AMFClient-2.1.1-Nova-Linux-x86_64.tar.gz' --version 2.1.1 --cert "$cert" --key "$key" --mode-file artifacts/linux-e2e/fixture-mode.txt --log artifacts/linux-e2e/fixture-server.log --delay-ms 120 > artifacts/linux-e2e/fixture-process.log 2>&1 &
+          sudo python3 scripts/ci/updater_v2_fixture_server.py --asset "$target" --name 'AMFClient-2.1.1-Nova-Linux-x86_64.tar.gz' --version 2.1.1 --cert "$cert" --key "$key" --port 8443 --mode-file artifacts/linux-e2e/fixture-mode.txt --log artifacts/linux-e2e/fixture-server.log --delay-ms 120 > artifacts/linux-e2e/fixture-process.log 2>&1 &
           server_pid=$!
           cleanup() { sudo kill "$server_pid" 2>/dev/null || true; }
           trap cleanup EXIT
