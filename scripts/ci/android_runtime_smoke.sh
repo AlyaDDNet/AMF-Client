@@ -4,46 +4,38 @@ mkdir -p artifacts/android-runtime/screenshots
 adb wait-for-device
 cp artifacts/upgrade-test/ANDROID-UPGRADE-TEST.txt artifacts/android-runtime/
 adb install artifacts/apk/AMFClient-2.1.0-Nova-Android.apk
+# Avoid Android 15's immersive-mode confirmation dialog in the headless
+# emulator. Its confirmation window can ANR on software-rendered CI runners
+# while the game rotates into landscape, before the app receives input.
+adb shell settings put secure immersive_mode_confirmations confirmed
+adb logcat -c
 activity='org.amfclient.nova/org.amfclient.nova.ClientActivity'
 printf 'Resolved launcher activity: %s\n' "$activity" > artifacts/android-runtime/activity-launch.txt
 adb shell am start -W -n "$activity" >> artifacts/android-runtime/activity-launch.txt
 cat artifacts/android-runtime/activity-launch.txt
 grep -F 'Status: ok' artifacts/android-runtime/activity-launch.txt
-sleep 2
-adb shell screencap -p /sdcard/amf-fullscreen-consent.png
-adb pull /sdcard/amf-fullscreen-consent.png artifacts/android-runtime/screenshots/fullscreen-consent.png
-display_size=$(adb shell wm size | sed -n 's/.*: \([0-9][0-9]*\)x\([0-9][0-9]*\).*/\1 \2/p' | tail -n 1)
-read -r display_width display_height <<< "$display_size"
-if [ -z "${display_width:-}" ] || [ -z "${display_height:-}" ]; then
-	echo "Could not determine emulator display size: $display_size" >&2
-	exit 1
-fi
-# Android 15 shows an immersive-mode confirmation on first launch. Dismiss its
-# centered "Got it" button instead of tapping an unrelated point in the game.
-consent_x=$((display_width * 76 / 100))
-consent_y=$((display_height * 46 / 100))
-printf 'Dismissed Android fullscreen confirmation at %sx%s on %sx%s display.\n' "$consent_x" "$consent_y" "$display_width" "$display_height" >> artifacts/android-runtime/activity-launch.txt
-adb shell input tap "$consent_x" "$consent_y"
-sleep 2
-adb shell screencap -p /sdcard/amf-after-fullscreen-consent.png
-adb pull /sdcard/amf-after-fullscreen-consent.png artifacts/android-runtime/screenshots/after-fullscreen-consent.png
 # Give first-run asset initialization time to finish on software-rendered CI
-# emulators before treating a screenshot as the home screen.
-sleep 50
+# emulators before interacting with the onboarding dialogs.
+sleep 60
 app_pid=$(adb shell pidof org.amfclient.nova:client_process | tr -d '\r' || true)
 if [ -z "$app_pid" ]; then adb shell ps -A | grep -F org.amfclient.nova || true; adb logcat -d -v threadtime > artifacts/android-runtime/emulator-logcat.txt; exit 1; fi
+# The clean install opens the language picker followed by the first-launch
+# welcome dialog. Android Back advances through the same UI actions as Escape
+# on desktop; no guessed screen coordinates are used across rotation.
+for step in language-picker first-launch-welcome; do
+	adb shell input keyevent 4
+	sleep 2
+	adb shell screencap -p "/sdcard/amf-${step}-dismissed.png"
+	adb pull "/sdcard/amf-${step}-dismissed.png" "artifacts/android-runtime/screenshots/${step}-dismissed.png"
+done
 adb shell dumpsys activity activities > artifacts/android-runtime/activity-state.txt
+adb shell dumpsys window > artifacts/android-runtime/window-state.txt
 adb shell wm size > artifacts/android-runtime/display.txt
 adb shell wm density >> artifacts/android-runtime/display.txt
 adb logcat -d --pid="$app_pid" > artifacts/android-runtime/startup-logcat.txt
 adb shell screencap -p /sdcard/amf-home.png
 adb pull /sdcard/amf-home.png artifacts/android-runtime/screenshots/00-home.png
-touch_x=$((display_width * 97 / 100))
-touch_y=$((display_height * 96 / 100))
-printf 'Sent a synthetic touch tap at %sx%s after startup.\n' "$touch_x" "$touch_y" >> artifacts/android-runtime/activity-launch.txt
-adb shell input tap "$touch_x" "$touch_y"
-adb shell screencap -p /sdcard/amf-after-touch.png
-adb pull /sdcard/amf-after-touch.png artifacts/android-runtime/screenshots/01-after-touch.png
+grep -F 'org.amfclient.nova/org.amfclient.nova.ClientActivity' artifacts/android-runtime/window-state.txt
 sleep 1
 test -n "$(adb shell pidof org.amfclient.nova:client_process | tr -d '\r')"
 sentinel_path="/sdcard/Download/amf-update-preservation-sentinel.txt"
@@ -70,7 +62,7 @@ app_pid=$(adb shell pidof org.amfclient.nova:client_process | tr -d '\r' || true
 test -n "$app_pid"
 adb logcat -d --pid="$app_pid" > artifacts/android-runtime/android-logcat.txt
 adb logcat -d -v threadtime > artifacts/android-runtime/emulator-logcat.txt
-if grep -Eiq '(FATAL EXCEPTION|Fatal signal|SIGSEGV|ANR in org\.amfclient\.nova)' artifacts/android-runtime/startup-logcat.txt; then cat artifacts/android-runtime/startup-logcat.txt; exit 1; fi
-if grep -Eiq '(FATAL EXCEPTION|Fatal signal|SIGSEGV|ANR in org\.amfclient\.nova)' artifacts/android-runtime/android-logcat.txt; then cat artifacts/android-runtime/android-logcat.txt; exit 1; fi
-if grep -Eiq '(FATAL EXCEPTION|Fatal signal|SIGSEGV|ANR in org\.amfclient\.nova)' artifacts/android-runtime/emulator-logcat.txt; then cat artifacts/android-runtime/emulator-logcat.txt; exit 1; fi
+if grep -Eiq '(FATAL EXCEPTION|Fatal signal|SIGSEGV|ANR in (org\.amfclient\.nova|system))' artifacts/android-runtime/startup-logcat.txt; then cat artifacts/android-runtime/startup-logcat.txt; exit 1; fi
+if grep -Eiq '(FATAL EXCEPTION|Fatal signal|SIGSEGV|ANR in (org\.amfclient\.nova|system))' artifacts/android-runtime/android-logcat.txt; then cat artifacts/android-runtime/android-logcat.txt; exit 1; fi
+if grep -Eiq '(FATAL EXCEPTION|Fatal signal|SIGSEGV|ANR in (org\.amfclient\.nova|system))' artifacts/android-runtime/emulator-logcat.txt; then cat artifacts/android-runtime/emulator-logcat.txt; exit 1; fi
 grep -F 'org.amfclient.nova' artifacts/android-runtime/activity-state.txt
