@@ -84,7 +84,7 @@ jobs:
           $hosts = Join-Path $env:WINDIR 'System32/drivers/etc/hosts'
           $hostsBackup = Join-Path $env:RUNNER_TEMP 'hosts.before'
           Copy-Item $hosts $hostsBackup
-          Add-Content -LiteralPath $hosts "`r`n127.0.0.1 api.github.com github.com # AMF updater E2E"
+          Add-Content -LiteralPath $hosts "`r`n127.0.0.1 api.github.com github.com amf-client-presence.amfclient.workers.dev # AMF updater E2E"
           $target = Resolve-Path 'artifacts/target/AMFClient-2.1.1-Nova-Portable.zip'
           $server = Start-Process python -WindowStyle Hidden -PassThru -ArgumentList @('scripts/ci/updater_v2_fixture_server.py','--asset',$target.Path,'--name','AMFClient-2.1.1-Nova-Portable.zip','--version','2.1.1','--cert',$cert,'--key',$key,'--mode-file',(Join-Path $evidence 'fixture-mode.txt'),'--log',(Join-Path $evidence 'fixture-server.log'),'--delay-ms','120')
           try {
@@ -142,7 +142,7 @@ jobs:
       - name: Install Linux build and UI E2E dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y binutils cmake ninja-build pkg-config patchelf dpkg-dev libvulkan1 libdbus-1-dev libpulse-dev libsdl2-dev libglew-dev libfreetype6-dev libpng-dev libsqlite3-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libx264-dev libnotify-dev libogg-dev libopus-dev libopusfile-dev libwavpack-dev libcurl4-openssl-dev xvfb xauth xdotool scrot tesseract-ocr
+          sudo apt-get install -y binutils cmake ninja-build pkg-config patchelf dpkg-dev libvulkan1 libdbus-1-dev libpulse-dev libsdl2-dev libglew-dev libfreetype6-dev libpng-dev libsqlite3-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libx264-dev libnotify-dev libogg-dev libopus-dev libopusfile-dev libwavpack-dev libcurl4-openssl-dev xvfb xauth xdotool scrot tesseract-ocr python3-tk
           python3 -m pip install --user pyautogui pytesseract psutil cryptography pillow
       - name: Build disposable AMF 2.1.1 client package
         run: |
@@ -176,7 +176,7 @@ jobs:
           python3 scripts/ci/updater_v2_make_tls_fixture.py --cert "$cert" --key "$key"
           sudo install -m 0644 "$cert" /usr/local/share/ca-certificates/amf-updater-e2e.crt
           sudo update-ca-certificates
-          printf '127.0.0.1 api.github.com github.com # AMF updater E2E\n' | sudo tee -a /etc/hosts >/dev/null
+          printf '127.0.0.1 api.github.com github.com amf-client-presence.amfclient.workers.dev # AMF updater E2E\n' | sudo tee -a /etc/hosts >/dev/null
           target='artifacts/target/AMFClient-2.1.1-Nova-Linux-x86_64.tar.gz'
           umask 022
           sudo python3 scripts/ci/updater_v2_fixture_server.py --asset "$target" --name 'AMFClient-2.1.1-Nova-Linux-x86_64.tar.gz' --version 2.1.1 --cert "$cert" --key "$key" --mode-file artifacts/linux-e2e/fixture-mode.txt --log artifacts/linux-e2e/fixture-server.log --delay-ms 120 > artifacts/linux-e2e/fixture-process.log 2>&1 &
@@ -342,7 +342,7 @@ jobs:
             adb shell chmod 0644 "/system/etc/security/cacerts/${cert_hash}.0"
             adb shell restorecon "/system/etc/security/cacerts/${cert_hash}.0"
             adb pull /system/etc/hosts artifacts/android-e2e/runtime/hosts.before
-            adb shell "echo '10.0.2.2 api.github.com github.com' >> /system/etc/hosts"
+            adb shell "echo '10.0.2.2 api.github.com github.com amf-client-presence.amfclient.workers.dev' >> /system/etc/hosts"
             adb reboot
             adb wait-for-device
             sleep 10

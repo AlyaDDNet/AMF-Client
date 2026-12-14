@@ -43,8 +43,23 @@ def main() -> None:
 		def log_message(self, _format: str, *values: object) -> None:
 			pass
 
+		def block_production_presence(self) -> None:
+			body = b'{"error":"isolated_updater_e2e"}'
+			self.close_connection = True
+			self.send_response(503)
+			self.send_header("Content-Type", "application/json")
+			self.send_header("Cache-Control", "no-store")
+			self.send_header("Connection", "close")
+			self.send_header("Content-Length", str(len(body)))
+			self.end_headers()
+			self.wfile.write(body)
+			args.log.open("a", encoding="utf-8").write("blocked-local-presence-api\n")
+
 		def do_GET(self) -> None:
 			path = urlsplit(self.path).path
+			if path.startswith("/v1/"):
+				self.block_production_presence()
+				return
 			if path == "/repos/AlyaDDNet/AMF-Client/releases":
 				current_mode = mode()
 				served_digest = "0" * 64 if current_mode == "bad-digest" else digest
@@ -109,6 +124,12 @@ def main() -> None:
 				args.log.open("a", encoding="utf-8").write(f"asset-complete mode={current_mode} 200 bytes={sent}\n")
 			except (BrokenPipeError, ConnectionResetError):
 				args.log.open("a", encoding="utf-8").write(f"asset-interrupted bytes={sent}/{length}\n")
+
+		def do_POST(self) -> None:
+			if urlsplit(self.path).path.startswith("/v1/"):
+				self.block_production_presence()
+			else:
+				self.send_error(404)
 
 	server = ThreadingHTTPServer(("0.0.0.0", args.port), Handler)
 	context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

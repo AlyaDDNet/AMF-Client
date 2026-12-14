@@ -233,7 +233,7 @@ def main() -> None:
 		(args.evidence / "result.txt").write_text(
 			f"PASS: UI rejected a bad SHA-256 and an interrupted download while preserving the base client; then check/download/apply buttons; "
 			f"client SHA changed {client_hash_before} -> {updated_hash}; updater identity changed "
-			f"{updater_hash_before} -> {updater_hash_after}; 4 user profile markers and asset preserved; "
+			f"{updater_hash_before} -> {updater_hash_after}; 5 user profile markers and asset preserved; "
 			f"same release no longer offered.\n")
 	finally:
 		if process.poll() is None:

@@ -31,7 +31,11 @@ def main() -> None:
 			crl_sign=True, content_commitment=False, data_encipherment=False, key_agreement=False,
 			encipher_only=False, decipher_only=False), critical=True)
 		.add_extension(x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
-		.add_extension(x509.SubjectAlternativeName([x509.DNSName("api.github.com"), x509.DNSName("github.com")]), critical=False)
+		.add_extension(x509.SubjectAlternativeName([
+			x509.DNSName("api.github.com"),
+			x509.DNSName("github.com"),
+			x509.DNSName("amf-client-presence.amfclient.workers.dev"),
+		]), critical=False)
 		.sign(key, hashes.SHA256())
 	)
 	args.cert.parent.mkdir(parents=True, exist_ok=True)
