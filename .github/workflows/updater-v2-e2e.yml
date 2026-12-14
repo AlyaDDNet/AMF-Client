@@ -31,7 +31,7 @@ jobs:
         with:
           name: amf-windows-portable
           repository: AlyaDDNet/AMF-Client
-          run-id: ${{ inputs.base_run_id }}
+          run-id: ${{ inputs.base_run_id || 49212615310 }}
           github-token: ${{ github.token }}
           path: base
       - uses: dtolnay/rust-toolchain@stable
@@ -131,7 +131,7 @@ jobs:
         with:
           name: amf-linux-x86_64
           repository: AlyaDDNet/AMF-Client
-          run-id: ${{ inputs.base_run_id }}
+          run-id: ${{ inputs.base_run_id || 49212615310 }}
           github-token: ${{ github.token }}
           path: base
       - uses: dtolnay/rust-toolchain@stable
@@ -216,7 +216,7 @@ jobs:
         with:
           name: amf-android-apk
           repository: AlyaDDNet/AMF-Client
-          run-id: ${{ inputs.base_run_id }}
+          run-id: ${{ inputs.base_run_id || 49212615310 }}
           github-token: ${{ github.token }}
           path: base
       - uses: actions/setup-java@v4
@@ -298,7 +298,7 @@ jobs:
         with:
           name: amf-android-apk
           repository: AlyaDDNet/AMF-Client
-          run-id: ${{ inputs.base_run_id }}
+          run-id: ${{ inputs.base_run_id || 49212615310 }}
           github-token: ${{ github.token }}
           path: base
       - uses: actions/download-artifact@v6
