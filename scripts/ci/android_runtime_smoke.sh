@@ -4,17 +4,16 @@ mkdir -p artifacts/android-runtime/screenshots
 adb wait-for-device
 cp artifacts/upgrade-test/ANDROID-UPGRADE-TEST.txt artifacts/android-runtime/
 adb install artifacts/apk/AMFClient-2.1.0-Nova-Android.apk
-# Keep the emulator profile isolated from public DDNet name lookup. The clean
-# install's first-run dialog otherwise queries the public points service and
-# can leave an Existing Player modal over the start menu in CI.
+# Seed an isolated first-run profile so the smoke reaches the start menu
+# directly without invoking the welcome flow or its public points lookup.
 app_files='/sdcard/Android/data/org.amfclient.nova/files'
 test_cfg="$app_files/user/settings_ddnet.cfg"
 test_name="amfci${GITHUB_RUN_ID: -8}"
 adb shell mkdir -p "$app_files/user"
-printf 'br_indicate_finished 0\ncl_name %s\n' "$test_name" | adb shell "cat > '$test_cfg'"
+printf 'cl_show_welcome 0\nplayer_name %s\n' "$test_name" | adb shell "cat > '$test_cfg'"
 adb shell "cat '$test_cfg'" > artifacts/android-runtime/startup-test-profile.txt
-grep -Fx 'br_indicate_finished 0' artifacts/android-runtime/startup-test-profile.txt
-grep -Fx "cl_name $test_name" artifacts/android-runtime/startup-test-profile.txt
+grep -Fx 'cl_show_welcome 0' artifacts/android-runtime/startup-test-profile.txt
+grep -Fx "player_name $test_name" artifacts/android-runtime/startup-test-profile.txt
 # Avoid Android 15's immersive-mode confirmation dialog in the headless
 # emulator. Its confirmation window can ANR on software-rendered CI runners
 # while the game rotates into landscape, before the app receives input.
@@ -26,19 +25,10 @@ adb shell am start -W -n "$activity" >> artifacts/android-runtime/activity-launc
 cat artifacts/android-runtime/activity-launch.txt
 grep -F 'Status: ok' artifacts/android-runtime/activity-launch.txt
 # Give first-run asset initialization time to finish on software-rendered CI
-# emulators before interacting with the onboarding dialogs.
+# emulators before capturing the start menu.
 sleep 60
 app_pid=$(adb shell pidof org.amfclient.nova:client_process | tr -d '\r' || true)
 if [ -z "$app_pid" ]; then adb shell ps -A | grep -F org.amfclient.nova || true; adb logcat -d -v threadtime > artifacts/android-runtime/emulator-logcat.txt; exit 1; fi
-# The clean install opens the language picker followed by the first-launch
-# welcome dialog. Android Back advances through the same UI actions as Escape
-# on desktop; no guessed screen coordinates are used across rotation.
-for step in language-picker first-launch-welcome; do
-	adb shell input keyevent 4
-	sleep 2
-	adb shell screencap -p "/sdcard/amf-${step}-dismissed.png"
-	adb pull "/sdcard/amf-${step}-dismissed.png" "artifacts/android-runtime/screenshots/${step}-dismissed.png"
-done
 adb shell dumpsys activity activities > artifacts/android-runtime/activity-state.txt
 adb shell dumpsys window > artifacts/android-runtime/window-state.txt
 adb shell wm size > artifacts/android-runtime/display.txt
