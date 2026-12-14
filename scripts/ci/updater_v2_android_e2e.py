@@ -168,8 +168,8 @@ def main() -> None:
 	run("root")
 	run("wait-for-device")
 	markers = {
-		"settings.cfg": 'cl_show_welcome 0\namf_client_info_agreement_revision 2\namf_show_client_info_on_start 0\ncl_dummy 1\ncl_showhud 1\nbind x "+hook"\n# updater-v2-e2e marker\n',
-		"settings_amfclient.cfg": "amf_music_player 0\nui_scale 100\n# updater-v2-e2e marker\n",
+		"settings_ddnet.cfg": 'cl_show_welcome 0\ncl_dummy 1\ncl_showhud 1\nbind x "+hook"\n# updater-v2-e2e marker\n',
+		"settings_amfclient.cfg": "amf_client_info_agreement_revision 2\namf_show_client_info_on_start 0\namf_music_player 0\nui_scale 100\n# updater-v2-e2e marker\n",
 		"amf_hud_layout.cfg": "# updater-v2-e2e HUD marker\n",
 		"amf_impact/history.json": '{"schema_version":1,"runs":[]}\n',
 		"amf_impact/history.json.bak": '{"schema_version":1,"runs":[]}\n',

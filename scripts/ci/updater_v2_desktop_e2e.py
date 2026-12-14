@@ -92,8 +92,8 @@ def main() -> None:
 	fixture_log = args.fixture_mode_file.with_name("fixture-server.log")
 
 	markers = {
-		"settings.cfg": b"cl_show_welcome 0\namf_client_info_agreement_revision 2\namf_show_client_info_on_start 0\ncl_dummy 1\ncl_showhud 1\nbind x \"+hook\"\n# updater-e2e profile marker\n",
-		"settings_amfclient.cfg": b"amf_music_player 0\nui_scale 100\n# updater-e2e AMF marker\n",
+		"settings_ddnet.cfg": b"cl_show_welcome 0\ncl_dummy 1\ncl_showhud 1\nbind x \"+hook\"\n# updater-e2e profile marker\n",
+		"settings_amfclient.cfg": b"amf_client_info_agreement_revision 2\namf_show_client_info_on_start 0\namf_music_player 0\nui_scale 100\n# updater-e2e AMF marker\n",
 		"amf_hud_layout.cfg": b"# updater-e2e HUD layout marker\n",
 		"amf_impact/history.json": b'{"schema_version":1,"runs":[]}\n',
 		"amf_impact/history.json.bak": b'{"schema_version":1,"runs":[]}\n',
