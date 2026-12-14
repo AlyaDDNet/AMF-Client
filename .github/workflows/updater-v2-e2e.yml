@@ -1,6 +1,12 @@
 name: AMF Updater V2 isolated UI E2E
 
 on:
+  push:
+    branches:
+      - beta/amf-2.1.0-nova-20261210
+    paths:
+      - .github/workflows/updater-v2-e2e.yml
+      - scripts/ci/updater_v2_*.py
   workflow_dispatch:
     inputs:
       base_run_id:
