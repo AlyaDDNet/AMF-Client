@@ -796,7 +796,9 @@ int ApplyUpdate(int argc, char **argv)
 		(void)LaunchClient(Root, Client);
 		return 1;
 	}
-	const fs::path PackageRoot = Payload / TopLevel;
+	// ExtractTarGz validates the single top-level directory, then strips that
+	// directory from staged paths so manifest entries remain package-relative.
+	const fs::path PackageRoot = Payload;
 	std::vector<std::string> Manifest;
 	if(!ReadManifest(PackageRoot, Files, Manifest))
 	{
