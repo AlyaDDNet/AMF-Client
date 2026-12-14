@@ -117,7 +117,13 @@ def wait_for_update_screen(evidence: Path, timeout: int) -> None:
 				time.sleep(1)
 				break
 		else:
-			time.sleep(1)
+			markers = ("english", "deutsch", "español", "català", "dansk", "bosanski")
+			if sum(marker in last.casefold() for marker in markers) >= 3:
+				width, height = Image.open(evidence / f"start-screen-{iteration - 1:03d}.png").size
+				run("shell", "input", "tap", str(round(width * 0.5)), str(round(height * 0.68)))
+				time.sleep(1)
+			else:
+				time.sleep(1)
 	raise RuntimeError(f"Timed out waiting for the AMF update screen; last OCR: {last[:500]}")
 
 

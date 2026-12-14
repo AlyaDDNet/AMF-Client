@@ -54,6 +54,16 @@ def click_text(words: list, phrase: str) -> bool:
 	return False
 
 
+def click_first_run_language_ok(text: str) -> bool:
+	"""Confirm the centered OK button when OCR misses its short label."""
+	markers = ("english", "deutsch", "español", "català", "dansk", "bosanski")
+	if sum(marker in text.casefold() for marker in markers) < 3:
+		return False
+	width, height = pyautogui.size()
+	pyautogui.click(round(width * 0.5), round(height * 0.68))
+	return True
+
+
 def wait_for(directory: Path, phrase: str, timeout: int, stem: str) -> tuple[str, list]:
 	deadline = time.monotonic() + timeout
 	index = 0
@@ -156,7 +166,7 @@ def main() -> None:
 				break
 			# Fresh CI profiles can stop at DDNet's first-run language picker.
 			# Confirm its visible button before looking for the updater controls.
-			if click_text(words, "Ok") or click_text(words, "Continue") or click_text(words, "Close"):
+			if click_text(words, "Ok") or click_first_run_language_ok(text) or click_text(words, "Continue") or click_text(words, "Close"):
 				time.sleep(1)
 			else:
 				pyautogui.press("esc")
