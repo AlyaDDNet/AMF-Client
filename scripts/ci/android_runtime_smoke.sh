@@ -4,29 +4,38 @@ mkdir -p artifacts/android-runtime/screenshots
 adb wait-for-device
 cp artifacts/upgrade-test/ANDROID-UPGRADE-TEST.txt artifacts/android-runtime/
 adb install artifacts/apk/AMFClient-2.1.0-Nova-Android.apk
-# Seed an isolated first-run profile so the smoke reaches the start menu
-# directly without invoking the welcome flow or its public points lookup.
 app_files='/sdcard/Android/data/org.amfclient.nova/files'
 test_cfg="$app_files/user/settings_ddnet.cfg"
 test_name="amfci${GITHUB_RUN_ID: -8}"
-adb shell mkdir -p "$app_files/user"
-printf 'cl_show_welcome 0\nplayer_name %s\n' "$test_name" | adb shell "cat > '$test_cfg'"
-adb shell "cat '$test_cfg'" > artifacts/android-runtime/startup-test-profile.txt
-grep -Fx 'cl_show_welcome 0' artifacts/android-runtime/startup-test-profile.txt
-grep -Fx "player_name $test_name" artifacts/android-runtime/startup-test-profile.txt
 # Avoid Android 15's immersive-mode confirmation dialog in the headless
 # emulator. Its confirmation window can ANR on software-rendered CI runners
 # while the game rotates into landscape, before the app receives input.
 adb shell settings put secure immersive_mode_confirmations confirmed
 adb logcat -c
+# First launch lets the application create its own Android-scoped user folders
+# and unpack assets. Do not pre-create app-owned directories as the shell user.
 activity='org.amfclient.nova/org.amfclient.nova.ClientActivity'
 printf 'Resolved launcher activity: %s\n' "$activity" > artifacts/android-runtime/activity-launch.txt
 adb shell am start -W -n "$activity" >> artifacts/android-runtime/activity-launch.txt
 cat artifacts/android-runtime/activity-launch.txt
 grep -F 'Status: ok' artifacts/android-runtime/activity-launch.txt
-# Give first-run asset initialization time to finish on software-rendered CI
-# emulators before capturing the start menu.
+# Give first-run storage and asset initialization time to finish.
 sleep 60
+app_pid=$(adb shell pidof org.amfclient.nova:client_process | tr -d '\r' || true)
+if [ -z "$app_pid" ]; then adb shell ps -A | grep -F org.amfclient.nova || true; adb logcat -d -v threadtime > artifacts/android-runtime/emulator-logcat.txt; exit 1; fi
+adb shell "test -d '$app_files/user'"
+adb shell am force-stop org.amfclient.nova
+# The app owns the directory; seed only a readable test config file. This
+# bypasses onboarding without causing a points lookup or touching real user data.
+printf 'cl_show_welcome 0\nbr_indicate_finished 0\nplayer_name %s\n' "$test_name" | adb shell "cat > '$test_cfg'"
+adb shell chmod 644 "$test_cfg"
+adb shell "cat '$test_cfg'" > artifacts/android-runtime/startup-test-profile.txt
+grep -Fx 'cl_show_welcome 0' artifacts/android-runtime/startup-test-profile.txt
+grep -Fx 'br_indicate_finished 0' artifacts/android-runtime/startup-test-profile.txt
+grep -Fx "player_name $test_name" artifacts/android-runtime/startup-test-profile.txt
+adb shell am start -W -n "$activity" >> artifacts/android-runtime/activity-launch.txt
+grep -F 'Status: ok' artifacts/android-runtime/activity-launch.txt | tail -n 1
+sleep 15
 app_pid=$(adb shell pidof org.amfclient.nova:client_process | tr -d '\r' || true)
 if [ -z "$app_pid" ]; then adb shell ps -A | grep -F org.amfclient.nova || true; adb logcat -d -v threadtime > artifacts/android-runtime/emulator-logcat.txt; exit 1; fi
 adb shell dumpsys activity activities > artifacts/android-runtime/activity-state.txt
@@ -36,7 +45,7 @@ adb shell wm density >> artifacts/android-runtime/display.txt
 adb logcat -d --pid="$app_pid" > artifacts/android-runtime/startup-logcat.txt
 adb shell screencap -p /sdcard/amf-home.png
 adb pull /sdcard/amf-home.png artifacts/android-runtime/screenshots/00-home.png
-grep -F 'org.amfclient.nova/org.amfclient.nova.ClientActivity' artifacts/android-runtime/window-state.txt
+grep -F 'mFocusedWindow=Window{' artifacts/android-runtime/window-state.txt | grep -F 'org.amfclient.nova/org.amfclient.nova.ClientActivity'
 sleep 1
 test -n "$(adb shell pidof org.amfclient.nova:client_process | tr -d '\r')"
 sentinel_path="/sdcard/Download/amf-update-preservation-sentinel.txt"

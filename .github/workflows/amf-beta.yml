@@ -658,6 +658,7 @@ jobs:
           cp staging/android-runtime/startup-logcat.txt bundle/ANDROID-STARTUP-LOGCAT.txt
           cp staging/android-runtime/emulator-logcat.txt bundle/ANDROID-EMULATOR-LOGCAT.txt
           cp staging/android-runtime/ANDROID-UPGRADE-TEST.txt bundle/ANDROID-UPGRADE-TEST.txt
+          cp staging/android-runtime/startup-test-profile.txt bundle/ANDROID-STARTUP-TEST-PROFILE.txt
           cp staging/android-runtime/apk-update-data-preservation.txt bundle/
           mkdir -p bundle/ANDROID-RUNTIME-SCREENSHOTS
           cp staging/android-runtime/screenshots/*.png bundle/ANDROID-RUNTIME-SCREENSHOTS/
@@ -729,7 +730,7 @@ jobs:
 
           Android runtime evidence (app screenshot, display/activity state, and process logcat) is produced by the required emulator job and is also published as the amf-android-runtime-evidence Actions artifact.
 
-          Android CI verifies installation, explicit launcher Activity start, an isolated first-run profile using the supported cl_show_welcome and player_name settings, app-process survival, a start-menu screenshot, and absence of app/system fatal or ANR markers. It does not exercise touch controls, navigate into Settings or HUD Editor, modify and reload a setting, connect to a server, or test background/restore lifecycle.
+          Android CI verifies installation, first-run storage initialization, a test configuration written only after the app creates its scoped data directory, explicit launcher Activity restart, a start-menu screenshot, app-process survival and absence of app/system fatal or ANR markers. It does not exercise touch controls, navigate into Settings or HUD Editor, modify and reload a setting, connect to a server, or test background/restore lifecycle.
 
           Linux Updater V2 is exercised against isolated synthetic packages for success, long PAX paths, bad digest, corrupt gzip, traversal and symlink rejection; it verifies executable mode and preservation of user CFG/assets. Linux updates against a published real asset are not tested.
 
