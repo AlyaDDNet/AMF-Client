@@ -34,7 +34,9 @@ grep -Fx 'br_indicate_finished 0' artifacts/android-runtime/startup-test-profile
 grep -Fx "player_name $test_name" artifacts/android-runtime/startup-test-profile.txt
 adb shell am start -W -n "$activity" >> artifacts/android-runtime/activity-launch.txt
 grep -F 'Status: ok' artifacts/android-runtime/activity-launch.txt | tail -n 1
-sleep 15
+# The first post-profile launch rebuilds skin caches on a cold emulator; wait
+# for that asynchronous loading screen to finish before capturing the menu.
+sleep 60
 app_pid=$(adb shell pidof org.amfclient.nova:client_process | tr -d '\r' || true)
 if [ -z "$app_pid" ]; then adb shell ps -A | grep -F org.amfclient.nova || true; adb logcat -d -v threadtime > artifacts/android-runtime/emulator-logcat.txt; exit 1; fi
 adb shell dumpsys activity activities > artifacts/android-runtime/activity-state.txt
