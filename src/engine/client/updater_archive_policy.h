@@ -10,7 +10,7 @@ namespace UpdaterArchivePolicy
 enum class EReleasePlatform
 {
 	WINDOWS,
-	LINUX,
+	LINUX_X86_64,
 	ANDROID,
 };
 
@@ -30,7 +30,7 @@ inline int ScoreReleaseAsset(std::string_view AssetName, EReleasePlatform Platfo
 		if(Lower.find("portable") == std::string::npos || Lower.size() < 4 || Lower.substr(Lower.size() - 4) != ".zip")
 			return -1;
 		return 100 + ((Lower.find("x64") != std::string::npos || Lower.find("amd64") != std::string::npos || Lower.find("win64") != std::string::npos) ? 20 : 0);
-	case EReleasePlatform::LINUX:
+	case EReleasePlatform::LINUX_X86_64:
 		if(Lower.find("linux") == std::string::npos || Lower.find("x86_64") == std::string::npos ||
 			Lower.size() < 7 || Lower.substr(Lower.size() - 7) != ".tar.gz")
 			return -1;

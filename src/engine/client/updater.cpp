@@ -77,7 +77,7 @@ int ScoreArchiveAsset(const char *pAssetName)
 #elif defined(CONF_PLATFORM_ANDROID)
 	return pAssetName ? UpdaterArchivePolicy::ScoreReleaseAsset(pAssetName, UpdaterArchivePolicy::EReleasePlatform::ANDROID) : -1;
 #elif defined(CONF_PLATFORM_LINUX)
-	return pAssetName ? UpdaterArchivePolicy::ScoreReleaseAsset(pAssetName, UpdaterArchivePolicy::EReleasePlatform::LINUX) : -1;
+	return pAssetName ? UpdaterArchivePolicy::ScoreReleaseAsset(pAssetName, UpdaterArchivePolicy::EReleasePlatform::LINUX_X86_64) : -1;
 #else
 	(void)pAssetName;
 	return -1;
