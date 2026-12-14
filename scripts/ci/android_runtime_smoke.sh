@@ -28,7 +28,6 @@ adb shell am force-stop org.amfclient.nova
 # The app owns the directory; seed only a readable test config file. This
 # bypasses onboarding without causing a points lookup or touching real user data.
 printf 'cl_show_welcome 0\nbr_indicate_finished 0\nplayer_name %s\n' "$test_name" | adb shell "cat > '$test_cfg'"
-adb shell chmod 644 "$test_cfg"
 adb shell "cat '$test_cfg'" > artifacts/android-runtime/startup-test-profile.txt
 grep -Fx 'cl_show_welcome 0' artifacts/android-runtime/startup-test-profile.txt
 grep -Fx 'br_indicate_finished 0' artifacts/android-runtime/startup-test-profile.txt
