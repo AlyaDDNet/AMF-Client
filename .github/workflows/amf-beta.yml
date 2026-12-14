@@ -759,7 +759,7 @@ jobs:
           test -s bundle/WINDOWS-CLIENT-RUNTIME-LIMIT.txt
           test -s bundle/ANDROID-NATIVE-LOAD-ALIGNMENT.txt
           test -s bundle/ANDROID-RUNTIME-SCREENSHOTS/00-home.png
-          test -s bundle/ANDROID-RUNTIME-SCREENSHOTS/01-after-touch.png
+          test -s bundle/ANDROID-RUNTIME-SCREENSHOTS/first-launch-welcome-dismissed.png
           unzip -Z1 bundle/AMFClient-2.1.0-Nova-Android.zip | grep -qx 'AMFClient-2.1.0-Nova-Android.apk'
           tar -tzf bundle/AMFClient-2.1.0-Nova-Linux-x86_64.tar.gz >/dev/null
           zip -9 -r AMFClient-2.1.0-Nova-Beta-Full.zip bundle
