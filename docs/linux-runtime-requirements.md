@@ -1,6 +1,6 @@
 # AMF Client Nova Linux portable requirements
 
-This portable archive targets x86_64 Linux and is built on Ubuntu 22.04. The build baseline currently requires glibc 2.34 or newer; the final CI report records the highest GLIBC, GLIBCXX, and CXXABI versions required by every ELF shipped in the archive. Do not infer broader compatibility from the build alone.
+This portable archive targets x86_64 Linux and is built on Ubuntu 22.04. The shipped FFmpeg runtime closure currently requires glibc 2.35 or newer (the highest GLIBC symbol version found across the packaged ELF files in the release artifact); the final CI report records the maximum GLIBC, GLIBCXX, and CXXABI versions required by every ELF. Do not infer broader compatibility from the build alone. Hosts with older glibc, including Ubuntu 20.04 and Debian 11, are not supported by this artifact.
 
 The release packaging step copies the linked FFmpeg runtime closure and its license notices. It also bundles any dynamically linked VAAPI and VDPAU dispatcher libraries (`libva*` and `libvdpau`) with `$ORIGIN` RUNPATH. It does not bundle glibc, Mesa/OpenGL/Vulkan implementations, GPU kernel drivers, or hardware-specific VAAPI/VDPAU drivers. Hardware acceleration therefore depends on a driver supported by the host distribution; the client must still launch if no hardware video driver is available.
 
