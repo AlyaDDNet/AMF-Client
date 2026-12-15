@@ -26,7 +26,7 @@ void CMenus::RenderSettingsDDNet(CUIRect MainView)
 {
 	CUIRect Button, Left, Right, LeftLeft, Label;
 
-#if defined(CONF_AUTOUPDATE)
+#if defined(CONF_AUTOUPDATE) && !defined(CONF_PLATFORM_ANDROID)
 	CUIRect UpdaterRect;
 	MainView.HSplitBottom(20.0f, &MainView, &UpdaterRect);
 	MainView.HSplitBottom(5.0f, &MainView, nullptr);
@@ -300,7 +300,7 @@ void CMenus::RenderSettingsDDNet(CUIRect MainView)
 #endif
 
 	// Updater
-#if defined(CONF_AUTOUPDATE)
+#if defined(CONF_AUTOUPDATE) && !defined(CONF_PLATFORM_ANDROID)
 	{
 		bool NeedUpdate = str_comp(Client()->LatestVersion(), "0");
 		IUpdater::EUpdaterState State = Updater()->GetCurrentState();

@@ -63,6 +63,16 @@ def main():
         if dependencies.returncode != 0 and not static_elf:
             issues.append(f"{relative}: ldd failed:\n{dependencies.stdout.strip()}")
 
+        versions = run(["readelf", "--version-info", str(path)])
+        if versions.returncode == 0:
+            needs_section = versions.stdout.split("Version needs section", 1)
+            needed = needs_section[1].split("Version definition section", 1)[0] if len(needs_section) == 2 else ""
+            required_versions = set(re.findall(r"Name:\s+((?:GLIBC|GLIBCXX|CXXABI)_[0-9.]+)", needed))
+            for namespace in ("GLIBC", "GLIBCXX", "CXXABI"):
+                candidates = [value for value in required_versions if value.startswith(namespace + "_")]
+                if candidates:
+                    report.append(f"{relative}: highest required {namespace}: {max(candidates, key=lambda value: tuple(int(part) for part in value.split('_', 1)[1].split('.')))}")
+
     if not elfs:
         issues.append("No ELF files found in Linux distribution")
     report.insert(0, f"ELF files audited: {len(elfs)}")

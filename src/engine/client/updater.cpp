@@ -524,6 +524,11 @@ bool CUpdater::LaunchUpdaterAndQuit()
 
 void CUpdater::CheckForUpdate()
 {
+#if defined(CONF_PLATFORM_ANDROID)
+	// Android updates are installed manually from a signed APK. Do not fetch or
+	// offer an update through the desktop release flow on this platform.
+	return;
+#else
 	const EUpdaterState State = GetCurrentState();
 	if(!m_pHttp || State == IUpdater::GETTING_MANIFEST || State == IUpdater::DOWNLOADING || m_bApplyLaunched)
 		return;
@@ -536,10 +541,14 @@ void CUpdater::CheckForUpdate()
 	m_aArchiveName[0] = '\0';
 	m_aArchiveUrl[0] = '\0';
 	StartReleaseFetch();
+#endif
 }
 
 void CUpdater::InitiateUpdate()
 {
+#if defined(CONF_PLATFORM_ANDROID)
+	return;
+#else
 	const EUpdaterState State = GetCurrentState();
 	if(State == IUpdater::GETTING_MANIFEST || State == IUpdater::DOWNLOADING || m_bApplyLaunched)
 		return;
@@ -549,10 +558,14 @@ void CUpdater::InitiateUpdate()
 		return;
 	}
 	CheckForUpdate();
+#endif
 }
 
 void CUpdater::ApplyUpdateAndRestart()
 {
+#if defined(CONF_PLATFORM_ANDROID)
+	return;
+#else
 	if(!UpdaterLaunchPolicy::ShouldLaunchUpdateTransaction(GetCurrentState() == IUpdater::NEED_RESTART, m_bApplyLaunched))
 		return;
 	m_bApplyLaunched = true;
@@ -561,11 +574,6 @@ void CUpdater::ApplyUpdateAndRestart()
 		m_bApplyLaunched = false;
 		SetCurrentState(IUpdater::FAIL);
 	}
-#if defined(CONF_PLATFORM_ANDROID)
-	else
-		// The Android package installer is asynchronous and may be cancelled by
-		// the user. Keep the verified APK available and allow another attempt.
-		m_bApplyLaunched = false;
 #endif
 }
 

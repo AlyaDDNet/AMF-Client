@@ -12,12 +12,13 @@ from pathlib import Path
 
 
 FFMPEG_LIBRARY = re.compile(r"^lib(?:avcodec|avformat|avutil|swresample|swscale|x264)\.so(?:\.|$)")
+ACCELERATION_DISPATCHER_LIBRARY = re.compile(r"^lib(?:va(?:-(?:drm|glx|wayland|x11))?|vdpau)\.so(?:\.|$)")
 SYSTEM_LIBRARY = re.compile(
 	r"^(?:linux-vdso|ld-linux|libc\.so|libm\.so|libdl\.so|libpthread\.so|librt\.so|"
 	r"libresolv\.so|libgcc_s\.so|libstdc\+\+\.so|libnss_|libutil\.so|libz\.so)"
 )
 HOST_RUNTIME_LIBRARY = re.compile(
-	r"^(?:lib(?:X|xcb|drm|va|vdpau|vulkan|GL|EGL|gbm|wayland|pulse|asound|pipewire|dbus|udev|input|systemd))"
+	r"^(?:lib(?:X|xcb|drm|vulkan|GL|EGL|gbm|wayland|pulse|asound|pipewire|dbus|udev|input|systemd))"
 )
 DEPENDENCY = re.compile(r"^\s*(\S+)\s+=>\s+(\S+)")
 
@@ -94,7 +95,7 @@ def main() -> None:
 
 	queue: deque[tuple[str, Path]] = deque()
 	for executable in clients:
-		queue.extend((name, source) for name, source in dependencies(executable) if FFMPEG_LIBRARY.match(name))
+		queue.extend((name, source) for name, source in dependencies(executable) if FFMPEG_LIBRARY.match(name) or ACCELERATION_DISPATCHER_LIBRARY.match(name))
 	if not queue:
 		raise SystemExit("FFmpeg shared libraries are not linked by the packaged client")
 
@@ -102,7 +103,7 @@ def main() -> None:
 	bundled = 0
 	while queue:
 		soname, source = queue.popleft()
-		if soname in visited or SYSTEM_LIBRARY.match(soname) or HOST_RUNTIME_LIBRARY.match(soname):
+		if soname in visited or SYSTEM_LIBRARY.match(soname) or (HOST_RUNTIME_LIBRARY.match(soname) and not ACCELERATION_DISPATCHER_LIBRARY.match(soname)):
 			continue
 		visited.add(soname)
 		if not source.is_file():
@@ -118,7 +119,7 @@ def main() -> None:
 			bundled += 1
 
 		for child_name, child_path in dependencies(destination):
-			if child_name not in visited and not SYSTEM_LIBRARY.match(child_name) and not HOST_RUNTIME_LIBRARY.match(child_name):
+			if child_name not in visited and not SYSTEM_LIBRARY.match(child_name) and (not HOST_RUNTIME_LIBRARY.match(child_name) or ACCELERATION_DISPATCHER_LIBRARY.match(child_name)):
 				queue.append((child_name, child_path))
 
 	if bundled == 0:
@@ -128,10 +129,19 @@ def main() -> None:
 	else:
 		print(f"Bundled {bundled} FFmpeg runtime libraries and their non-base dependencies")
 
+	acceleration_dispatchers: set[str] = set()
 	for executable in clients:
 		for soname, resolved_path in dependencies(executable):
 			if FFMPEG_LIBRARY.match(soname) and root not in resolved_path.resolve().parents:
 				raise RuntimeError(f"{executable.name} resolves {soname} outside the portable package: {resolved_path}")
+			if ACCELERATION_DISPATCHER_LIBRARY.match(soname):
+				acceleration_dispatchers.add(soname)
+				if root not in resolved_path.resolve().parents:
+					raise RuntimeError(f"{executable.name} resolves optional video-acceleration dispatcher {soname} outside the portable package: {resolved_path}")
+	if acceleration_dispatchers:
+		print("Bundled video-acceleration dispatchers: " + ", ".join(sorted(acceleration_dispatchers)))
+	else:
+		print("No dynamically linked VAAPI/VDPAU dispatchers are required by this build")
 
 	refresh_distribution_manifest(root)
 

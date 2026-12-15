@@ -599,7 +599,7 @@ void CMenus::RenderMenubar(CUIRect Box, IClient::EClientState ClientState)
 
 		bool GotNewsOrUpdate = false;
 
-#if defined(CONF_AUTOUPDATE)
+#if defined(CONF_AUTOUPDATE) && !defined(CONF_PLATFORM_ANDROID)
 		int State = Updater()->GetCurrentState();
 		bool NeedUpdate = str_comp(Client()->LatestVersion(), "0");
 		if(State == IUpdater::CLEAN && NeedUpdate)

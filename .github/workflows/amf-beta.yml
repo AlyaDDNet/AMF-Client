@@ -30,6 +30,7 @@ jobs:
     if: ${{ !inputs.android_recovery }}
     name: Windows x64 Release, tests, portable smoke
     runs-on: windows-2022
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
         with:
@@ -130,6 +131,7 @@ jobs:
     if: ${{ !inputs.android_recovery }}
     name: Windows x64 Debug tests
     runs-on: windows-2022
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
         with:
@@ -171,6 +173,7 @@ jobs:
     if: ${{ !inputs.android_recovery }}
     name: Linux x86_64 Release, tests and smoke
     runs-on: ubuntu-22.04
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
         with:
@@ -183,7 +186,7 @@ jobs:
       - name: Install Linux build and smoke dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y binutils cmake ninja-build pkg-config patchelf dpkg-dev libvulkan1 libdbus-1-dev libpulse-dev libsdl2-dev libglew-dev libfreetype6-dev libpng-dev libsqlite3-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libx264-dev libnotify-dev libogg-dev libopus-dev libopusfile-dev libwavpack-dev libcurl4-openssl-dev xvfb xauth
+          sudo apt-get install -y binutils cmake ninja-build pkg-config patchelf dpkg-dev libvulkan1 libdbus-1-dev libpulse-dev libsdl2-dev libglew-dev libfreetype6-dev libpng-dev libsqlite3-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libx264-dev libva-dev libvdpau-dev libnotify-dev libogg-dev libopus-dev libopusfile-dev libwavpack-dev libcurl4-openssl-dev xvfb xauth
       - name: Test platform condition handling in CFG parity checker
         run: python3 scripts/ci/test_cfg_parity.py
       - name: Compare platform configuration declarations
@@ -286,12 +289,70 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+  linux-distro-compatibility:
+    if: ${{ always() && ((!inputs.android_recovery && needs.linux-release.result == 'success') || (inputs.android_recovery && inputs.source_sha == '41d529dfe0cd1ad7db0dd7608ff5c1594120aa1a' && inputs.source_run_id == '49165133700')) }}
+    name: Linux portable runtime (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    needs: [linux-release]
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Arch Linux rolling
+            id: arch
+            image: archlinux:latest
+          - name: Ubuntu 24.04
+            id: ubuntu
+            image: ubuntu:24.04
+          - name: Debian stable
+            id: debian
+            image: debian:stable-slim
+          - name: Fedora current
+            id: fedora
+            image: fedora:latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v6
+        if: ${{ !inputs.android_recovery }}
+        with:
+          name: amf-linux-x86_64
+          path: staging/linux
+      - uses: actions/download-artifact@v6
+        if: ${{ inputs.android_recovery }}
+        with:
+          name: amf-linux-x86_64
+          path: staging/linux
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.source_run_id }}
+      - name: Check extracted portable in clean distro container
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p stage "artifacts/linux-runtime-${{ matrix.id }}"
+          tar -xzf staging/linux/AMFClient-2.1.0-Nova-Linux-x86_64.tar.gz -C stage
+          root=$(find "$PWD/stage" -type f -name DDNet -perm -u+x -print -quit | xargs -r dirname)
+          test -n "$root"
+          bash scripts/ci/test_linux_distro_runtime.sh '${{ matrix.id }}' '${{ matrix.image }}' "$root" "$PWD/artifacts/linux-runtime-${{ matrix.id }}"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: amf-linux-runtime-${{ matrix.id }}
+          path: artifacts/linux-runtime-${{ matrix.id }}
+          if-no-files-found: warn
+          retention-days: 90
+
   android-apk:
     if: ${{ !inputs.android_recovery || (inputs.source_sha == '41d529dfe0cd1ad7db0dd7608ff5c1594120aa1a' && inputs.source_run_id == '49165133700') }}
     env:
       AMF_SOURCE_SHA: ${{ inputs.android_recovery && inputs.source_sha || github.sha }}
     name: Android universal APK build and validation
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
         with:
@@ -506,6 +567,7 @@ jobs:
   android-runtime:
     name: Android emulator install and launch smoke
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     needs: android-apk
     steps:
       - uses: actions/checkout@v5
@@ -558,6 +620,7 @@ jobs:
     if: ${{ !inputs.android_recovery }}
     name: Complete pinned source archive and secret scan
     runs-on: ubuntu-22.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
         with:
@@ -575,7 +638,7 @@ jobs:
           retention-days: 90
 
   final-beta-bundle:
-    if: ${{ always() && needs.android-apk.result == 'success' && needs.android-runtime.result == 'success' && ((inputs.android_recovery && inputs.source_sha == '41d529dfe0cd1ad7db0dd7608ff5c1594120aa1a' && inputs.source_run_id == '49165133700') || (!inputs.android_recovery && needs.windows-release.result == 'success' && needs.windows-debug.result == 'success' && needs.linux-release.result == 'success' && needs.source-archive.result == 'success')) }}
+    if: ${{ always() && needs.android-apk.result == 'success' && needs.android-runtime.result == 'success' && needs.linux-distro-compatibility.result == 'success' && ((inputs.android_recovery && inputs.source_sha == '41d529dfe0cd1ad7db0dd7608ff5c1594120aa1a' && inputs.source_run_id == '49165133700') || (!inputs.android_recovery && needs.windows-release.result == 'success' && needs.windows-debug.result == 'success' && needs.linux-release.result == 'success' && needs.source-archive.result == 'success')) }}
     permissions:
       actions: read
       contents: read
@@ -583,7 +646,8 @@ jobs:
       AMF_SOURCE_SHA: ${{ inputs.android_recovery && inputs.source_sha || github.sha }}
     name: Verify and assemble four beta packages
     runs-on: ubuntu-22.04
-    needs: [windows-release, windows-debug, linux-release, android-apk, android-runtime, source-archive]
+    timeout-minutes: 30
+    needs: [windows-release, windows-debug, linux-release, linux-distro-compatibility, android-apk, android-runtime, source-archive]
     steps:
       - uses: actions/download-artifact@v6
         if: ${{ !inputs.android_recovery }}
@@ -631,6 +695,10 @@ jobs:
           path: staging/source
       - uses: actions/download-artifact@v6
         with:
+          pattern: amf-linux-runtime-*
+          path: staging/linux-runtime
+      - uses: actions/download-artifact@v6
+        with:
           name: amf-android-runtime-evidence
           path: staging/android-runtime
       - name: Verify common source SHA and assemble full bundle
@@ -645,7 +713,10 @@ jobs:
           cp staging/source/AMFClient-2.1.0-Nova-Source.zip bundle/
           cp staging/linux/linux-dependencies.txt bundle/ 2>/dev/null || true
           cp staging/linux/linux-elf-audit.txt bundle/
+          cp docs/linux-runtime-requirements.md bundle/LINUX-RUNTIME-REQUIREMENTS.md
           cp staging/linux/linux-updater-smoke.txt bundle/
+          mkdir -p bundle/LINUX-DISTRO-RUNTIME
+          cp -R staging/linux-runtime/* bundle/LINUX-DISTRO-RUNTIME/
           cp staging/linux/linux-music-player-linkage.txt bundle/
           cp staging/linux/ddnet-server-smoke.txt bundle/LINUX-SERVER-SMOKE.txt
           cp staging/linux/ddnet-client-smoke.txt bundle/LINUX-CLIENT-SMOKE.txt
@@ -668,7 +739,7 @@ jobs:
           The table records source/build status; it does not imply that every feature was manually exercised.
           | Function group | Windows x64 | Linux x86_64 | Android |
           |---|---|---|---|
-          | Core client, networking, maps | Built; portable contents/dependencies checked; client runtime not tested on the headless Windows runner | Built; extracted-package startup and local server handshake from another working directory in Xvfb CI | Installed and launched through the declared Activity; clean-install prompts dismissed using platform key events, process survival, screenshots and logcat checked in emulator CI |
+          | Core client, networking, maps | Built; portable contents/dependencies checked; client runtime not tested on the headless Windows runner | Built; extracted-package startup and local server handshake from another working directory in Xvfb CI; clean-container client/server startup checked on Arch, Ubuntu, Debian and Fedora | Installed and launched through the declared Activity; clean-install prompts dismissed using platform key events, process survival, screenshots and logcat checked in emulator CI |
           | CFG declarations, defaults, ranges | Compared by platform-conditional source audit | Compared by platform-conditional source audit | Compared by platform-conditional source audit |
           | CFG save/reload and cross-platform user-profile transfer | Not runtime-tested | Not runtime-tested | Not runtime-tested; no settings round-trip is claimed |
           | Input modes, Saiko+, Debounce, Snap Tap | Shared source compiled; gameplay runtime not tested | Shared source compiled; gameplay runtime not tested | Shared source compiled; gameplay runtime not feature-tested; real-device touch latency needs tester confirmation |
@@ -681,7 +752,7 @@ jobs:
           | KoG Parser | Compiled; live service query not tested | Compiled; live service query not tested | Compiled; live service query not tested |
           | Music Player Classic/Advanced, Lyrics, seek, volume | Source volume targets a matched per-app WASAPI session and is enabled only when supported; browser-tab-specific volume may not be exposed; live session not re-tested | MPRIS/D-Bus and PulseAudio linkage checked; command errors no longer report false success and transient bus/property failures retain the snapshot; live external session/button sequence not tested | Same null provider as BestClient 3.1.1; no Spotify/MediaSession bridge or local-file player |
           | Local DDNet Server | Included; exact dm1 SHA map-load marker, UDP listener, and process exit checked in CI; Windows client runtime not tested because hosted runner has no usable graphics backend | Included; exact dm1 SHA map-load marker, client connection handshake, and package-independent startup checked from outside its directory in CI | Server code/service is built into the client; no separate server executable; service runtime not tested |
-          | Updater V2 / 2.0.1 migration | Existing V2 retained; package alias/manifest and CI tests apply; full public 2.0.1 migration remains untested | Linux tar.gz selection, SHA-256, safe extraction, manifest install, mode preservation and rollback implemented; isolated synthetic success/failure/PAX tests run in CI; real release update remains untested | APK/ZIP selection, SHA-256, safe single-APK extraction, package/version/certificate checks and system installer handoff implemented; same-cert higher-version install and shared Download sentinel tested in emulator; private CFG and real downloader-to-installer flow are unverified |
+          | Updater V2 / 2.0.1 migration | Existing V2 retained; package alias/manifest and CI tests apply; full public 2.0.1 migration remains untested | Linux tar.gz selection, SHA-256, safe extraction, manifest install, mode preservation and rollback implemented; isolated synthetic success/failure/PAX tests run in CI; real release update remains untested | In-game auto-update UI/fetch/install disabled; install signed APK manually from the official source over the existing package; same-cert higher-version OS update was previously tested, private CFG and current build upgrade remain unverified |
           | RU/UA/EN localization and bundled resources | Package manifest checked; interactive localization not fully exercised | Resource package checked; interactive localization not fully exercised | APK resources packaged; UI localization not fully exercised |
 
           ## Carry-over checklist
@@ -689,12 +760,12 @@ jobs:
           |---|---|---|
           | Windows Music Player volume for Spotify, SoundCloud and browser sessions | Requires manual verification | Volume uses the uniquely matched per-application WASAPI session, never Windows master volume; slider is enabled only when that session exposes volume control. Ambiguous browser/process sessions remain disabled. CI unit coverage checks exact identity and ambiguity, but no real media sessions were exercised. |
           | Linux MPRIS controls and playback clock | Requires manual verification | DBus error replies are treated as failures; temporary bus/property failures retain the last valid snapshot; the playback clock waits for advancing MPRIS Position after start/resume and includes track ID in identity. Requires a real MPRIS player for button/clock confirmation. |
-          | Linux portable FFmpeg dependencies | Implemented; CI verification required | Release packager bundles FFmpeg runtime closure and licenses, refreshes the manifest, and audits all packaged ELF RUNPATH/dependencies before smoke tests. Distribution runtime coverage is Ubuntu 22.04 CI; Arch, Debian, Fedora and Ubuntu desktop installs need tester checks. |
+          | Linux portable FFmpeg dependencies | Implemented; CI verification required | Release packager bundles FFmpeg and linked VAAPI/VDPAU dispatcher libraries with licenses, refreshes the manifest, and audits all packaged ELF RUNPATH/dependencies. Clean-container runtime checks run on Arch, Ubuntu, Debian and Fedora; see LINUX-DISTRO-RUNTIME. Hardware VAAPI/VDPAU drivers remain supplied by the host OS. |
           | Android touch-control indicators | Implemented; device verification required | Existing HUD indicators read active touch movement/jump/fire/hook and aim state; these values are presentation-only. Emulator startup smoke does not exercise touch controls; confirm each action on a physical device. |
           | Android computer-only process priorities | Implemented | AMF Client, Discord, and Spotify/SoundCloud process-priority controls are noninteractive on Android; all process-priority operations compile to Windows-only paths and existing CFG values are not reset. |
           | Android Music Player vs BestClient 3.1.1 | Implemented as donor behavior | Both use the null playback provider on Android; neither integrates Spotify MediaSession nor scans a local music folder. |
           | Music Player default | Implemented | `amf_music_player` defaults to 0 in the shared config declaration; saved user values remain authoritative. |
-          | Updater V2 on Windows/Linux/Android | Partially verified | Windows V2 remains unchanged and policy/launch tests run; Linux verified by isolated transactional helper tests; Android verifies same-certificate APK update/data preservation in emulator. Full release download-to-install tests are unavailable without publishing a release asset; Android's system confirmation UI is not automated here. |
+          | Updater V2 on Windows/Linux/Android | Partially verified | Windows V2 remains unchanged and policy/launch tests run; latest UI E2E did not reach the update action. Linux helper tests cover transactional install, SHA, invalid archives, executable mode and user-data preservation; latest UI E2E did not issue a fixture request. Android auto-update is disabled and manual signed APK installation remains. No platform has a completed current-build release-download-to-restart E2E. |
           | Legacy PRs #1, #3, #4 | Reviewed selectively | #1's constexpr change is already present. Applicable #3 Linux MPRIS/Pulse support was already integrated; only MPRIS stale-position/track-identity correction is adapted. Its lyrics.ovh network fallback and unrelated UI changes are excluded. #4 is documentation/screenshots only; no required code change. |
           | Android “too fast” report | Requires physical-device comparison | Source comparison found no Android-specific tick, physics, prediction, or interpolation change that accelerates gameplay; no artificial delay was added. Compare matched settings/builds against BestClient on device before considering any gameplay edit. |
           EOF
@@ -704,8 +775,9 @@ jobs:
           CI workflow revision: $GITHUB_SHA
           All package BUILD-COMMIT markers refer to the same application source commit. This final run builds all platform packages and source from one commit; no artifacts are reused from earlier runs.
           The Android APK uses the persistent AMF release signing certificate and application ID org.amfclient.nova; it is separate from official DDNet.
+          Android automatic in-game updates are disabled in this beta; download and install the signed APK manually from the official source. A same-package, same-certificate update can be installed over the previous APK without uninstalling.
           Windows target: x64 Windows 10/11; CI ran on Windows Server 2022, not retail Windows 10/11.
-          Linux was built on Ubuntu 22.04; consult linux-dependencies.txt for its ABI/RPATH report. Other distributions and hardware GPU/audio backends are not claimed as runtime-tested.
+          Linux was built on Ubuntu 22.04; extracted portable launch and all-ELF dependency checks are run in clean Arch Linux, Ubuntu 24.04, Debian stable, and Fedora current containers. See LINUX-DISTRO-RUNTIME for exact container OS versions, runtime packages, and logs. Hardware GPU drivers and audio services remain host-provided; this CI does not test real GPUs or sound devices.
           Android requires API 24 or newer and includes the ABI set listed in ANDROID-MANIFEST.txt; no physical phone was tested.
           Android same-certificate higher-version installation and preservation of a shared Download sentinel are tested through the OS package manager in CI. Android scoped storage prevents the shell from inspecting private app data for the production-signed APK, so private CFG preservation is not claimed. The app's own release downloader and install-intent flow are not invoked against a public release asset.
           Signing migration: earlier beta APKs used temporary CI certificates. Android will reject an update across signing certificates; testers on those builds must remove that older beta before installing the first permanent-signed APK. Removing an app also removes its private app data; export any needed files first.
@@ -713,7 +785,7 @@ jobs:
           The Android signing key and passwords are not included in any package or Actions artifact.
           This is not an official release. No public updater endpoint, main branch, GitHub Release, or website was changed.
           See FUNCTIONAL-PARITY.md for known feature-level limits.
-          Linux FFmpeg runtime libraries are bundled with the package and included in its manifest. Remaining host graphics, audio, and base system dependencies are listed in linux-elf-audit.txt.
+          Linux FFmpeg runtime libraries and linked VAAPI/VDPAU dispatcher libraries are bundled with the package and included in its manifest. Remaining host graphics drivers, audio services, and base system dependencies are listed in linux-elf-audit.txt and the distro runtime evidence.
           EOF
           cat > bundle/FINAL-REPORT.md <<EOF
           # AMF Client 2.1 Nova beta: final CI report
@@ -724,7 +796,7 @@ jobs:
 
           This run assembles Windows Release/Debug, Linux, Android APK/runtime, and source artifacts from the same source commit; the bundle job verifies matching commit markers before packaging.
 
-          Linux package validation includes a scan of every ELF for empty, absolute, or non-relocatable RPATH/RUNPATH components and unresolved dynamic dependencies. The client and DDNet-Server are launched with the extracted package from outside its directory; a local client connection confirms that the server accepted traffic after the exact maps/dm1.map SHA-256 load marker and UDP bind.
+          Linux package validation includes a scan of every ELF for empty, absolute, or non-relocatable RPATH/RUNPATH components and unresolved dynamic dependencies. The same extracted portable archive is then tested in clean Arch Linux, Ubuntu 24.04, Debian stable, and Fedora current containers; each runs the client under Xvfb and confirms DDNet-Server loads the packaged dm1 map. The Ubuntu build job also confirms a local client/server handshake from outside the package directory.
 
           Windows server smoke requires the exact maps/dm1.map SHA-256 load marker, a bound UDP listener, and process termination. The hosted Windows runner has no usable graphics backend, so Windows client runtime is not claimed; the Linux Xvfb smoke performs the actual local client/server handshake. The portable scan report records whether Microsoft Defender was available and its result.
 
@@ -741,6 +813,8 @@ jobs:
           Android speed report: source comparison found no Android-only game tick, physics, prediction, or interpolation path that changes gameplay speed; no artificial delay or gameplay change was added. Confirmation against BestClient on physical Android hardware remains a tester check.
 
           Windows Defender results are recorded in WINDOWS-SECURITY-SCAN.txt; that report explicitly states whether the runner provided its scanner.
+
+          Updater E2E limitations: the recent Windows isolated UI workflow was cancelled before its client/update stage; the Linux UI fixture timed out without receiving a request from the client; Android emulator startup failed in ADB before its test script ran. Thus this bundle does not claim a complete in-game download/install/restart E2E on any platform. Windows retains the existing V2 and compatibility alias, and Linux has isolated transactional helper tests; neither has a completed current-build update from the UI to relaunch. The public 2.0.1 client remains untested against an isolated release source. Android automatic update controls and fetching are disabled in this build; install the permanently signed APK manually from the official source over the same package.
 
           The functional parity document distinguishes shared-source/build coverage from runtime-confirmed behavior. No physical Android device, retail Windows 10/11 installation, or external MPRIS media session is claimed as tested.
           EOF

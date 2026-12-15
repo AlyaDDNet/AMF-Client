@@ -275,7 +275,7 @@ void CMenusStart::RenderStartMenu(CUIRect MainView)
 	str_format(aTBuf, sizeof(aTBuf), CLIENT_NAME " %s", CLIENT_RELEASE_VERSION_DISPLAY);
 	Ui()->DoLabel(&TClientVersion, aTBuf, 14.0f, TEXTALIGN_MR);
 
-#if defined(CONF_AUTOUPDATE)
+#if defined(CONF_AUTOUPDATE) && !defined(CONF_PLATFORM_ANDROID)
 	// Keep the update status directly below the AMF Client version. Only the
 	// action button is compact; the status keeps enough room for its full text.
 	CUIRect UpdatePanel;
@@ -301,7 +301,7 @@ void CMenusStart::RenderStartMenu(CUIRect MainView)
 	TextRender()->SetRenderFlags(0);
 	TextRender()->SetFontPreset(EFontPreset::DEFAULT_FONT);
 
-#if defined(CONF_AUTOUPDATE)
+#if defined(CONF_AUTOUPDATE) && !defined(CONF_PLATFORM_ANDROID)
 	char aUpdateLabel[192] = "";
 	const IUpdater::EUpdaterState State = Updater()->GetCurrentState();
 	static CButtonContainer s_CheckUpdatesButton;
