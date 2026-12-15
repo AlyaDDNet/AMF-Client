@@ -143,6 +143,17 @@ def main() -> None:
 	else:
 		print("No dynamically linked VAAPI/VDPAU dispatchers are required by this build")
 
+	# RUNPATH is not inherited by indirect dependencies. The host may load a
+	# newer system libgio while FFmpeg's bundled closure has already loaded an
+	# older bundled libglib, producing an ABI mismatch. Keep the bundled
+	# non-system closure coherent for the client/server dependency tree while
+	# still resolving only relative to the executable directory, never cwd.
+	for executable in clients:
+		run(["patchelf", "--force-rpath", "--set-rpath", "$ORIGIN", str(executable)])
+		dynamic = run(["readelf", "-dW", str(executable)])
+		if "(RPATH)" not in dynamic or "(RUNPATH)" in dynamic or "[$ORIGIN]" not in dynamic:
+			raise RuntimeError(f"Could not set a single inheritable $ORIGIN RPATH for {executable.name}")
+
 	refresh_distribution_manifest(root)
 
 

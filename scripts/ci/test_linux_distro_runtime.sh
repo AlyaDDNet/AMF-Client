@@ -27,7 +27,7 @@ case "$AMF_TEST_DISTRO" in
 		DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends binutils python3 xvfb xauth libasound2t64 libapparmor1 libcurl4t64 libdbus-1-3 libnotify4 libsdl2-2.0-0 libvulkan1 libgl1 libglx0 libegl1 libgl1-mesa-dri libpulse0 libx11-6 libx11-xcb1 libxau6 libxcb1 libxcb-render0 libxdmcp6 libxcursor1 libxext6 libxfixes3 libxi6 libxinerama1 libxrandr2 libxrender1 libxss1 libxxf86vm1 libxkbcommon0 libwayland-client0 libwayland-cursor0 libwayland-egl1 libwayland-server0 libdrm2 libgbm1 libdecor-0-0
 		;;
 	fedora)
-		dnf install -y binutils python3 xorg-x11-server-Xvfb xorg-x11-xauth alsa-lib libcurl dbus-libs libnotify SDL2 vulkan-loader libglvnd mesa-libEGL mesa-libGL mesa-dri-drivers pulseaudio-libs libX11 libX11-xcb libXau libxcb libXcursor libXext libXfixes libXi libXinerama libXrandr libXrender libXScrnSaver libXxf86vm libxkbcommon wayland-libs-client libdrm mesa-libgbm libdecor libjpeg-turbo
+		dnf install -y binutils python3 xorg-x11-server-Xvfb xorg-x11-xauth alsa-lib libcurl dbus-libs libnotify SDL2 vulkan-loader libglvnd mesa-libEGL mesa-libGL mesa-dri-drivers pulseaudio-libs libX11 libX11-xcb libXau libxcb libXcursor libXext libXfixes libXi libXinerama libXrandr libXrender libXScrnSaver libXxf86vm libxkbcommon libwayland-client libdrm mesa-libgbm libdecor libjpeg-turbo
 		;;
 	*) echo "Unknown distro id: $AMF_TEST_DISTRO" >&2; exit 2 ;;
 esac
