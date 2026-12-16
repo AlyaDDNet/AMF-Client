@@ -191,8 +191,10 @@ def main() -> None:
 	args.output.mkdir(parents=True, exist_ok=True)
 	with tempfile.TemporaryDirectory(prefix="amf-linux-updater-manual-") as temporary:
 		work = Path(temporary)
-		base = work / base_source.name
-		target = work / target_source.name
+		# CMake may give the disposable 2.1.1 test package the same directory
+		# name as the 2.1.0 package. Keep their staging roots distinct.
+		base = work / f"base-{base_source.name}"
+		target = work / f"target-{target_source.name}"
 		shutil.copytree(base_source, base)
 		shutil.copytree(target_source, target)
 		(base / REPLACED).write_text("original 2.1.0 distribution file\n", encoding="utf-8")
