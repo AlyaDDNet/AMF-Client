@@ -743,3 +743,10 @@ TEST(MusicPlayerLayout, FullSizeHeightGrowthKeepsTheLegacyTopAndExtendsDownward)
 		}
 	}
 }
+
+TEST(MusicPlayerControls, MprisFullDurationSeek)
+{
+	const SSeekRange Range{0, 100000, 0, 100000, true};
+	for(int Percent : {25, 50, 90})
+		EXPECT_EQ(ClampSeekOffset(Range, 1000 * Percent), 1000 * Percent);
+}

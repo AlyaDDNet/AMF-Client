@@ -1200,6 +1200,8 @@ namespace
 			Out.m_CanPlayPause = Out.m_PlaybackState == EMusicPlaybackState::PLAYING ? MprisCanPause : MprisCanPlay;
 			Out.m_TimelineStartMs = 0;
 			Out.m_TimelineEndMs = Out.m_DurationMs;
+			Out.m_MinSeekMs = 0;
+			Out.m_MaxSeekMs = Out.m_DurationMs;
 			Out.m_PositionMs = std::clamp(Out.m_PositionMs, int64_t{0}, Out.m_DurationMs);
 			Out.m_IsPlaybackPositionEnabled = HasPosition && Out.m_DurationMs > 0;
 			Out.m_CanSeek = MprisCanSeek && !Out.m_MprisTrackId.empty() && Out.m_IsPlaybackPositionEnabled;

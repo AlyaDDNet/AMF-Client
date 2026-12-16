@@ -16,6 +16,8 @@ on:
       - src/engine/client/updater.cpp
       - src/game/client/components/tclient/music_player/music_player.cpp
       - scripts/ci/test_music_player_mpris_contract.py
+      - src/test/music_player_controls_test.cpp
+      - scripts/ci/linux_fixture_ca.c
 
 permissions:
   contents: read
@@ -89,7 +91,8 @@ jobs:
           python3 scripts/ci/check_distribution_package.py --platform linux --root "$target_root"
           python3 scripts/ci/check_linux_elf.py --root "$target_root" --report artifacts/linux-elf-2.1.1.txt
           python3 scripts/ci/test_linux_updater.py --updater "$target_root/amfclient-updater-v2" | tee artifacts/linux-updater-2.1.1-tests.txt
-          python3 scripts/ci/create_linux_updater_manual_kit.py --base-root "$GITHUB_WORKSPACE/$base_root" --target-root "$GITHUB_WORKSPACE/$target_root" --fixture-server scripts/ci/updater_v2_fixture_server.py --output artifacts/manual-kit
+          gcc -shared -fPIC -o linux_fixture_ca.so scripts/ci/linux_fixture_ca.c -ldl -lcurl
+          python3 scripts/ci/create_linux_updater_manual_kit.py --fixture-ca-shim linux_fixture_ca.so --base-root "$GITHUB_WORKSPACE/$base_root" --target-root "$GITHUB_WORKSPACE/$target_root" --fixture-server scripts/ci/updater_v2_fixture_server.py --output artifacts/manual-kit
           python3 - <<'PY'
           import ast
           from pathlib import Path

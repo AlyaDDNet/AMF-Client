@@ -119,6 +119,7 @@ echo "Isolated HTTPS fixture is active. AMF will not contact public GitHub or Pr
 echo "Starting the 2.1.0 test install. Use the in-client Check, Download, and Restart/Update buttons."
 env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy \
   HOME="$TEST/profile" XDG_DATA_HOME="$TEST/profile/.local/share" \
+  AMF_TEST_FIXTURE_CA="$CERT" LD_PRELOAD="$KIT/fixture/linux_fixture_ca.so" \
   CURL_CA_BUNDLE="$CERT" SSL_CERT_FILE="$CERT" \
   "$TEST/install/DDNet"
 echo "The original client closed. Check that the updater reopened 2.1.1, verify it, then close the relaunched client."
@@ -258,6 +259,7 @@ def main() -> None:
 	parser.add_argument("--target-root", required=True, type=Path)
 	parser.add_argument("--fixture-server", required=True, type=Path)
 	parser.add_argument("--output", required=True, type=Path)
+	parser.add_argument("--fixture-ca-shim", required=True, type=Path)
 	args = parser.parse_args()
 	base_source, target_source = args.base_root.resolve(strict=True), args.target_root.resolve(strict=True)
 	for root in (base_source, target_source):
@@ -288,6 +290,7 @@ def main() -> None:
 			output.write(base_archive, "base/" + base_archive.name)
 			output.write(target_archive, "target/" + target_archive.name)
 			output.write(args.fixture_server.resolve(strict=True), "fixture/updater_v2_fixture_server.py")
+			output.write(args.fixture_ca_shim.resolve(strict=True), "fixture/linux_fixture_ca.so")
 			output.writestr("README.txt", """AMF Linux Updater V2 manual test (isolated, not a public release)\n\nThe kit uses a disposable local HTTPS fixture and never uploads or publishes an update. The test profile and installation are created under ~/AMF-Updater-Manual-Test, separate from your normal AMF data. Before launch, the script copies the existing DDNet settings, AMF settings, HUD layout and Impact history into that isolated profile. If a settings file is absent, it creates a small test-only config; it does not invent Impact history. The original profile is never modified.\n\n1. Extract this ZIP in Ubuntu.\n2. Open a Terminal in the extracted folder and run: bash run-manual-e2e.sh\n3. Enter your Ubuntu password only when sudo requests it. The script temporarily maps the three update hostnames to this VM and redirects their local HTTPS traffic to a loopback-only fixture. It generates a short-lived local certificate and scopes its trust to the AMF process, so TLS validation remains enabled and the system CA store is not changed. Presence endpoints are blocked locally.\n4. In the launched 2.1.0 client, use Check for updates, Download, then Restart/Update. Confirm the update in the client UI. Do not close the terminal while updating.\n5. Confirm the client reopens as 2.1.1, inspect settings/HUD/Impact and the file markers, then close the relaunched client and press Enter in the terminal. The script verifies installed SHA-256s and semantic preservation of config values, binds, HUD entries and any pre-existing Impact history, then removes the temporary host mapping and firewall rule.\n\nIf interrupted, run `sudo iptables -t nat -D OUTPUT -d 127.0.0.1/32 -p tcp --dport 443 -j REDIRECT --to-ports 8443` if that exact rule exists, and remove only the line ending `# AMF-UPDATER-E2E` from /etc/hosts.\n\nThe local fixture certificate and private key are generated for this test only, are not included in the ZIP, and are removed during cleanup. Never trust or reuse them for production.\n""")
 			write_manual_runner(work / "run-manual-e2e.sh")
 			write_verifier(work / "verify-linux-updater.py")
