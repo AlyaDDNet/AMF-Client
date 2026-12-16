@@ -172,8 +172,10 @@ option(SECURITY_COMPILER_FLAGS "Whether to set security-relevant compiler flags 
 option(MACOS_CODESIGN "Whether to sign code when building the DMG on macOS" OFF)
 set(EXTERNAL_STEAM_API_DYLIB "" CACHE FILEPATH "Path to an external libsteam_api.dylib to package instead of the built stub")
 
-if(TARGET_OS STREQUAL "windows")
+if(TARGET_OS STREQUAL "windows" OR TARGET_OS STREQUAL "linux")
   set(AUTOUPDATE ON CACHE BOOL "Enable the AMF Client autoupdater" FORCE)
+elseif(TARGET_OS STREQUAL "android")
+  set(AUTOUPDATE OFF CACHE BOOL "Disable the desktop autoupdater on Android" FORCE)
 endif()
 
 if(EXTERNAL_STEAM_API_DYLIB AND NOT EXISTS "${EXTERNAL_STEAM_API_DYLIB}")

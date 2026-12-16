@@ -21,6 +21,7 @@ def main() -> None:
 	parser.add_argument("--log", required=True, type=Path)
 	parser.add_argument("--mode-file", required=True, type=Path, help="Runner-local control file; not mounted into the app")
 	parser.add_argument("--port", type=int, default=443)
+	parser.add_argument("--bind", default="0.0.0.0", help="Bind address; use 127.0.0.1 for a local manual fixture")
 	parser.add_argument("--delay-ms", type=int, default=80)
 	args = parser.parse_args()
 	asset = args.asset.resolve(strict=True)
@@ -131,7 +132,7 @@ def main() -> None:
 			else:
 				self.send_error(404)
 
-	server = ThreadingHTTPServer(("0.0.0.0", args.port), Handler)
+	server = ThreadingHTTPServer((args.bind, args.port), Handler)
 	context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 	context.minimum_version = ssl.TLSVersion.TLSv1_2
 	context.load_cert_chain(str(args.cert), str(args.key))

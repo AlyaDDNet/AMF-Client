@@ -43,7 +43,7 @@ def make_archive(path: Path, files: dict[str, tuple[bytes, int]], *, unsafe: str
 	return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def make_install(root: Path, updater: Path) -> Path:
+def make_install(root: Path, updater: Path, case: str) -> Path:
 	root.mkdir()
 	client = root / "DDNet"
 	client.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
@@ -56,12 +56,22 @@ def make_install(root: Path, updater: Path) -> Path:
 	(root / "data/assets/default.png").write_bytes(b"old package asset")
 	(root / "data/maps").mkdir(parents=True)
 	(root / "data/maps/dm1.map").write_bytes(b"old map")
+	(root / "data/maps/obsolete.map").write_bytes(b"obsolete distro map")
+	(root / "obsolete-package-file.txt").write_bytes(b"obsolete distro file")
+	(root / "replacement.txt").write_bytes(b"old packaged value")
+	old_manifest = [
+		"DDNet", "amfclient-updater-v2", "data/assets/default.png", "data/maps/dm1.map",
+		"data/maps/obsolete.map", "obsolete-package-file.txt", "replacement.txt", "settings.cfg",
+	]
+	if case != "legacy-no-manifest":
+		(root / "amf_distribution_manifest.txt").write_text(
+			"# AMF Client distribution manifest v1\n" + "".join(f"{name}\n" for name in old_manifest), encoding="utf-8")
 	return client
 
 
 def run_case(base: Path, helper_source: Path, case: str) -> None:
 	root = base / case
-	client = make_install(root, helper_source)
+	client = make_install(root, helper_source, case)
 	archive = root / ARCHIVE_RELATIVE
 	archive.parent.mkdir(parents=True)
 	files = {
@@ -70,6 +80,8 @@ def run_case(base: Path, helper_source: Path, case: str) -> None:
 		"data/assets/default.png": (b"new package asset", 0o644),
 		"storage.cfg": (b"package default\n", 0o644),
 		"data/maps/dm1.map": (b"new map", 0o644),
+		"new-package-file.txt": (b"new distro marker", 0o644),
+		"replacement.txt": (b"new packaged value", 0o644),
 	}
 	long_relative = "data/assets/" + ("pax-path-" * 14) + "asset.bin"
 	if case == "pax":
@@ -84,7 +96,8 @@ def run_case(base: Path, helper_source: Path, case: str) -> None:
 		[str(root / "amfclient-updater-v2"), "--apply", str(pid), str(archive), str(root), str(client), expected],
 		stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30, check=False,
 	)
-	should_succeed = case in {"valid", "pax"}
+	should_succeed = case in {"valid", "pax", "legacy-no-manifest"}
+	should_remove_obsolete = should_succeed and case != "legacy-no-manifest"
 	if (result.returncode == 0) != should_succeed:
 		raise SystemExit(f"{case}: unexpected updater exit {result.returncode}: {result.stderr.strip()}")
 	if (root / "settings.cfg").read_text(encoding="utf-8") != "user setting stays\n":
@@ -97,6 +110,26 @@ def run_case(base: Path, helper_source: Path, case: str) -> None:
 	expected_map = b"new map" if should_succeed else b"old map"
 	if (root / "data/maps/dm1.map").read_bytes() != expected_map:
 		raise SystemExit(f"{case}: installation state is not consistent")
+	for relative, old_value in (("obsolete-package-file.txt", b"obsolete distro file"), ("data/maps/obsolete.map", b"obsolete distro map")):
+		path = root / relative
+		if path.exists() == should_remove_obsolete:
+			raise SystemExit(f"{case}: obsolete package-owned file removal/rollback is incorrect: {relative}")
+		if not should_remove_obsolete and path.read_bytes() != old_value:
+			raise SystemExit(f"{case}: rollback did not restore obsolete file: {relative}")
+	new_marker = root / "new-package-file.txt"
+	if should_succeed:
+		if new_marker.read_bytes() != b"new distro marker" or (root / "replacement.txt").read_bytes() != b"new packaged value":
+			raise SystemExit(f"{case}: new/replaced package marker was not installed")
+	elif new_marker.exists() or (root / "replacement.txt").read_bytes() != b"old packaged value":
+		raise SystemExit(f"{case}: failed update left a new marker or replacement behind")
+	manifest_path = root / "amf_distribution_manifest.txt"
+	if should_succeed:
+		manifest = manifest_path.read_text(encoding="utf-8")
+		if "obsolete-package-file.txt\n" in manifest or "data/maps/obsolete.map\n" in manifest or "new-package-file.txt\n" not in manifest:
+			raise SystemExit(f"{case}: installed distribution manifest was not updated")
+	else:
+		if "obsolete-package-file.txt\n" not in manifest_path.read_text(encoding="utf-8"):
+			raise SystemExit(f"{case}: rollback did not restore the previous distribution manifest")
 	if not (client.stat().st_mode & 0o111):
 		raise SystemExit(f"{case}: DDNet executable permission was not preserved or restored")
 	if case == "pax" and (root / long_relative).read_bytes() != b"long PAX resource path":
@@ -112,9 +145,9 @@ def main() -> None:
 	updater = args.updater.resolve(strict=True)
 	with tempfile.TemporaryDirectory(prefix="amf-linux-updater-test-") as temporary:
 		base = Path(temporary)
-		for case in ("valid", "pax", "launch-failure", "bad-sha256", "corrupt", "traversal", "symlink"):
+		for case in ("valid", "pax", "legacy-no-manifest", "launch-failure", "bad-sha256", "corrupt", "traversal", "symlink"):
 			run_case(base, updater, case)
-	print("Linux Updater V2 isolated install, SHA-256, corrupt archive, traversal, symlink and user-data checks passed")
+	print("Linux Updater V2 install/rollback, manifest cleanup, file markers, SHA-256, traversal, symlink and user-data checks passed")
 
 
 if __name__ == "__main__":

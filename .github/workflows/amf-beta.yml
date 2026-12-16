@@ -194,8 +194,22 @@ jobs:
           python3 scripts/ci/check_cfg_parity.py --allowlist scripts/ci/cfg-platform-differences.txt --output cfg-parity.json
       - name: Configure, build and test
         run: |
-          cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DDOWNLOAD_GTEST=ON -DPREFER_BUNDLED_LIBS=ON -DVULKAN=ON -DAMF_BUILD_RELOCATABLE_PORTABLE=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DDOWNLOAD_GTEST=ON -DAUTOUPDATE=ON -DPREFER_BUNDLED_LIBS=ON -DVULKAN=ON -DAMF_BUILD_RELOCATABLE_PORTABLE=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
           cmake --build build/linux --target everything --parallel 2
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          entries = json.loads(Path('build/linux/compile_commands.json').read_text())
+          for source in ('src/engine/client/client.cpp', 'src/game/client/components/menus_start.cpp'):
+              matches = [entry for entry in entries if Path(entry['file']).as_posix().endswith(source)]
+              if not matches:
+                  raise SystemExit(f'No compile command found for {source}')
+              for entry in matches:
+                  command = entry.get('command', ' '.join(entry.get('arguments', [])))
+                  if 'CONF_AUTOUPDATE' not in command:
+                      raise SystemExit(f'Linux autoupdate is not compiled into {source}')
+          print('Linux startup update check and menu interface are compiled with CONF_AUTOUPDATE')
+          PY
           cmake --build build/linux --target run_tests_verbose --parallel 2
           cmake --build build/linux --target package_default --parallel 2
       - name: Validate package and run client/server smoke

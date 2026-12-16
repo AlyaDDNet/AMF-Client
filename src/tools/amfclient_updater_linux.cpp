@@ -515,6 +515,24 @@ bool EnsureSafeParentDirectories(const fs::path &Root, const fs::path &RelativeP
 	return true;
 }
 
+bool HaveSafeExistingParentDirectories(const fs::path &Root, const fs::path &RelativeParent)
+{
+	fs::path Current = Root;
+	for(const fs::path &Component : RelativeParent)
+	{
+		if(Component.empty() || Component == ".")
+			continue;
+		Current /= Component;
+		std::error_code Error;
+		const fs::file_status Status = fs::symlink_status(Current, Error);
+		if(Error == std::errc::no_such_file_or_directory || (!Error && Status.type() == fs::file_type::not_found))
+			return true;
+		if(Error || !fs::is_directory(Status) || fs::is_symlink(Status))
+			return false;
+	}
+	return true;
+}
+
 bool ReadManifest(const fs::path &PackageRoot, const std::unordered_map<std::string, SStagedFile> &Files, std::vector<std::string> &Out)
 {
 	const fs::path ManifestPath = PackageRoot / "amf_distribution_manifest.txt";
@@ -536,6 +554,36 @@ bool ReadManifest(const fs::path &PackageRoot, const std::unordered_map<std::str
 		Out.push_back(Line);
 	}
 	return !Out.empty() && Manifest.eof();
+}
+
+bool ReadInstalledManifest(const fs::path &Root, std::vector<std::string> &Out)
+{
+	const fs::path ManifestPath = Root / "amf_distribution_manifest.txt";
+	std::error_code Error;
+	const fs::file_status Status = fs::symlink_status(ManifestPath, Error);
+	if(Error == std::errc::no_such_file_or_directory || (!Error && Status.type() == fs::file_type::not_found))
+		return true; // Older or user-managed installs may not have an ownership manifest.
+	if(Error || !fs::is_regular_file(Status) || fs::is_symlink(Status))
+		return Fail("installed distribution manifest is not a regular file");
+	const uintmax_t Size = fs::file_size(ManifestPath, Error);
+	if(Error || Size > MAX_ENTRIES * 513ull)
+		return Fail("installed distribution manifest is too large");
+	std::ifstream Manifest(ManifestPath);
+	if(!Manifest)
+		return Fail("could not read the installed distribution manifest");
+	std::string Line;
+	std::unordered_map<std::string, bool> Seen;
+	while(std::getline(Manifest, Line))
+	{
+		if(!Line.empty() && Line.back() == '\r')
+			Line.pop_back();
+		if(Line.empty() || Line[0] == '#')
+			continue;
+		if(!IsSafeRelativePath(Line) || !Seen.emplace(Line, true).second || Out.size() >= MAX_ENTRIES)
+			return Fail("installed distribution manifest contains an unsafe or duplicate path");
+		Out.push_back(Line);
+	}
+	return !Manifest.bad();
 }
 
 bool CopyFileWithMode(const fs::path &Source, const fs::path &Destination, mode_t Mode)
@@ -637,43 +685,86 @@ bool Rollback(const std::vector<SChangedFile> &Changes)
 
 bool ApplyFiles(const fs::path &Root, const fs::path &PackageRoot, const fs::path &BackupRoot,
 	const std::unordered_map<std::string, SStagedFile> &Files, const std::vector<std::string> &Manifest,
+	const std::vector<std::string> &InstalledManifest,
 	std::vector<SChangedFile> &Changes)
 {
-	for(const std::string &Relative : Manifest)
-	{
+	const auto ReplaceFile = [&](const std::string &Relative, const fs::path &Source, mode_t Mode) -> bool {
 		const fs::path RelativePath(Relative);
 		const fs::path Destination = Root / RelativePath;
-		const fs::path Source = PackageRoot / RelativePath;
 		if(!IsRegularFileNoSymlink(Source) || !EnsureSafeParentDirectories(Root, RelativePath.parent_path()) ||
 			!EnsureSafeParentDirectories(BackupRoot, RelativePath.parent_path()))
 			return Fail("package file or destination path failed safety checks");
 
 		std::error_code Error;
 		const fs::file_status Existing = fs::symlink_status(Destination, Error);
-		bool Existed = !Error;
-		if(Error == std::errc::no_such_file_or_directory)
+		const bool Missing = Error == std::errc::no_such_file_or_directory || (!Error && Existing.type() == fs::file_type::not_found);
+		const bool Existed = !Missing;
+		if(Missing)
 			Error.clear();
-		else if(Error || (Existed && !fs::is_regular_file(Existing)))
+		else if(Error || (Existed && (!fs::is_regular_file(Existing) || fs::is_symlink(Existing))))
 			return Fail("refusing to replace a symlink or non-file in the installation");
 		if(Existed && IsUserDataConfigFile(Relative))
-			continue;
+			return true;
 
 		const fs::path Backup = BackupRoot / RelativePath;
 		struct stat ExistingStat{};
-		if(Existed && (stat(Destination.c_str(), &ExistingStat) != 0 || !S_ISREG(ExistingStat.st_mode) ||
+		if(Existed && (lstat(Destination.c_str(), &ExistingStat) != 0 || !S_ISREG(ExistingStat.st_mode) ||
 			!CopyFileWithMode(Destination, Backup, ExistingStat.st_mode & 0777)))
 			return Fail("could not back up an existing installation file");
 		Changes.push_back({Destination, Backup, Existed});
 
 		const fs::path Temporary = Destination.string() + ".amf-update-new-" + std::to_string(getpid());
-		if(!CopyFileWithMode(Source, Temporary, Files.at(Relative).m_Mode))
+		if(!CopyFileWithMode(Source, Temporary, Mode))
 			return Fail("could not stage a replacement installation file");
 		if(std::rename(Temporary.c_str(), Destination.c_str()) != 0)
 		{
 			fs::remove(Temporary, Error);
 			return Fail("atomic replacement of an installation file failed");
 		}
+		return true;
+	};
+	std::unordered_map<std::string, bool> TargetFiles;
+	for(const std::string &Relative : Manifest)
+		TargetFiles.emplace(Relative, true);
+
+	for(const std::string &Relative : Manifest)
+	{
+		const fs::path RelativePath(Relative);
+		const fs::path Source = PackageRoot / RelativePath;
+		if(!ReplaceFile(Relative, Source, Files.at(Relative).m_Mode))
+			return false;
 	}
+
+	for(const std::string &Relative : InstalledManifest)
+	{
+		if(TargetFiles.find(Relative) != TargetFiles.end() || IsUserDataConfigFile(Relative) || Relative == "amf_distribution_manifest.txt")
+			continue;
+		const fs::path RelativePath(Relative);
+		const fs::path Destination = Root / RelativePath;
+		if(!HaveSafeExistingParentDirectories(Root, RelativePath.parent_path()))
+			return Fail("obsolete file has an unsafe parent directory");
+		std::error_code Error;
+		const fs::file_status Existing = fs::symlink_status(Destination, Error);
+		if(Error == std::errc::no_such_file_or_directory || (!Error && Existing.type() == fs::file_type::not_found))
+			continue;
+		if(Error || !fs::is_regular_file(Existing) || fs::is_symlink(Existing))
+			return Fail("refusing to remove an obsolete symlink or non-file");
+		const fs::path Backup = BackupRoot / RelativePath;
+		if(!EnsureSafeParentDirectories(BackupRoot, RelativePath.parent_path()))
+			return Fail("could not prepare rollback storage for an obsolete file");
+		struct stat ExistingStat{};
+		if(lstat(Destination.c_str(), &ExistingStat) != 0 || !S_ISREG(ExistingStat.st_mode) ||
+			!CopyFileWithMode(Destination, Backup, ExistingStat.st_mode & 0777))
+			return Fail("could not back up an obsolete distribution file");
+		Changes.push_back({Destination, Backup, true});
+		if(!fs::remove(Destination, Error) || Error)
+			return Fail("could not remove an obsolete distribution file");
+	}
+
+	const std::string ManifestName = "amf_distribution_manifest.txt";
+	const auto ManifestFile = Files.find(ManifestName);
+	if(ManifestFile == Files.end() || !ReplaceFile(ManifestName, PackageRoot / ManifestName, ManifestFile->second.m_Mode))
+		return Fail("could not update the installed distribution manifest");
 	return true;
 }
 
@@ -800,7 +891,8 @@ int ApplyUpdate(int argc, char **argv)
 	// directory from staged paths so manifest entries remain package-relative.
 	const fs::path PackageRoot = Payload;
 	std::vector<std::string> Manifest;
-	if(!ReadManifest(PackageRoot, Files, Manifest))
+	std::vector<std::string> InstalledManifest;
+	if(!ReadManifest(PackageRoot, Files, Manifest) || !ReadInstalledManifest(Root, InstalledManifest))
 	{
 		fs::remove_all(Transaction, Error);
 		(void)LaunchClient(Root, Client);
@@ -808,7 +900,7 @@ int ApplyUpdate(int argc, char **argv)
 	}
 
 	std::vector<SChangedFile> Changes;
-	if(!ApplyFiles(Root, PackageRoot, Backup, Files, Manifest, Changes))
+	if(!ApplyFiles(Root, PackageRoot, Backup, Files, Manifest, InstalledManifest, Changes))
 	{
 		const bool RolledBack = Rollback(Changes);
 		if(RolledBack)

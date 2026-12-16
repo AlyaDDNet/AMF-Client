@@ -1,0 +1,114 @@
+name: AMF Linux updater validation and manual fixture
+
+on:
+  push:
+    branches:
+      - linux-updater-validation
+    paths:
+      - .github/workflows/linux-updater-validation.yml
+      - CMakeLists.txt
+      - src/tools/amfclient_updater_linux.cpp
+      - scripts/ci/test_linux_updater.py
+      - scripts/ci/updater_v2_fixture_server.py
+      - scripts/ci/create_linux_updater_manual_kit.py
+      - scripts/ci/updater_v2_prepare_test_version.py
+
+permissions:
+  contents: read
+
+jobs:
+  linux-updater:
+    name: Linux Release, updater regression, 2.1.1 fixture
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: humbletim/install-vulkan-sdk@v1.2
+        with:
+          version: 1.3.296.0
+          cache: true
+      - name: Install Linux build and package audit dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils cmake ninja-build pkg-config patchelf dpkg-dev openssl libvulkan1 libdbus-1-dev libpulse-dev libsdl2-dev libglew-dev libfreetype6-dev libpng-dev libsqlite3-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libx264-dev libva-dev libvdpau-dev libnotify-dev libogg-dev libopus-dev libopusfile-dev libwavpack-dev libcurl4-openssl-dev xvfb xauth curl
+      - name: Configure and build fixed Linux 2.1.0
+        run: |
+          cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DDOWNLOAD_GTEST=ON -DAUTOUPDATE=ON -DPREFER_BUNDLED_LIBS=ON -DVULKAN=ON -DAMF_BUILD_RELOCATABLE_PORTABLE=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          cmake --build build/linux --target everything --parallel 2
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          entries = json.loads(Path('build/linux/compile_commands.json').read_text())
+          for source in ('src/engine/client/client.cpp', 'src/game/client/components/menus_start.cpp'):
+              matches = [entry for entry in entries if Path(entry['file']).as_posix().endswith(source)]
+              if not matches:
+                  raise SystemExit(f'No compile command found for {source}')
+              if any('CONF_AUTOUPDATE' not in entry.get('command', ' '.join(entry.get('arguments', []))) for entry in matches):
+                  raise SystemExit(f'CONF_AUTOUPDATE missing from {source}')
+          print('Startup update check and update UI compile with CONF_AUTOUPDATE')
+          PY
+          cmake --build build/linux --target run_tests_verbose --parallel 2
+          cmake --build build/linux --target package_default --parallel 2
+      - name: Audit and save clean 2.1.0 Linux portable package
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/release-2.1.0 stage/base
+          package=$(find build/linux -maxdepth 1 -type f -name '*linux_x86_64.tar.xz' -print -quit)
+          test -n "$package"
+          tar -xf "$package" -C stage/base
+          root=$(find stage/base -type f -name DDNet -perm -u+x -print -quit | xargs -r dirname)
+          test -n "$root"
+          if find "$root" -type l -print -quit | grep -q .; then echo 'Portable update package contains links rejected by the secure Linux updater.'; exit 1; fi
+          python3 scripts/ci/bundle_linux_ffmpeg.py --root "$root"
+          python3 scripts/ci/check_distribution_package.py --platform linux --root "$root"
+          python3 scripts/ci/check_linux_elf.py --root "$root" --report artifacts/linux-elf-2.1.0.txt
+          python3 scripts/ci/test_linux_updater.py --updater "$root/amfclient-updater-v2" | tee artifacts/linux-updater-transaction-tests.txt
+          tar -czf artifacts/release-2.1.0/AMFClient-2.1.0-Nova-Linux-x86_64.tar.gz -C "$(dirname "$root")" "$(basename "$root")"
+          printf '%s\n' "$GITHUB_SHA" > artifacts/release-2.1.0/BUILD-COMMIT.txt
+          printf '%s\n' '2.1.0 clean Linux release candidate; no public release was created.' > artifacts/release-2.1.0/BUILD-NOTE.txt
+      - name: Build disposable 2.1.1 target from the same source state
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/updater_v2_prepare_test_version.py
+          cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DDOWNLOAD_GTEST=ON -DAUTOUPDATE=ON -DPREFER_BUNDLED_LIBS=ON -DVULKAN=ON -DAMF_BUILD_RELOCATABLE_PORTABLE=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          cmake --build build/linux --target everything package_default --parallel 2
+          mkdir -p stage/target artifacts
+          package=$(find build/linux -maxdepth 1 -type f -name '*linux_x86_64.tar.xz' -print -quit)
+          test -n "$package"
+          tar -xf "$package" -C stage/target
+          target_root=$(find stage/target -type f -name DDNet -perm -u+x -print -quit | xargs -r dirname)
+          base_root=$(find stage/base -type f -name DDNet -perm -u+x -print -quit | xargs -r dirname)
+          test -n "$target_root" && test -n "$base_root"
+          if find "$target_root" -type l -print -quit | grep -q .; then echo 'Portable target package contains links rejected by the secure Linux updater.'; exit 1; fi
+          python3 scripts/ci/bundle_linux_ffmpeg.py --root "$target_root"
+          python3 scripts/ci/check_distribution_package.py --platform linux --root "$target_root"
+          python3 scripts/ci/check_linux_elf.py --root "$target_root" --report artifacts/linux-elf-2.1.1.txt
+          python3 scripts/ci/test_linux_updater.py --updater "$target_root/amfclient-updater-v2" | tee artifacts/linux-updater-2.1.1-tests.txt
+          python3 scripts/ci/create_linux_updater_manual_kit.py --base-root "$GITHUB_WORKSPACE/$base_root" --target-root "$GITHUB_WORKSPACE/$target_root" --fixture-server scripts/ci/updater_v2_fixture_server.py --output artifacts/manual-kit
+          python3 - <<'PY'
+          import ast
+          from pathlib import Path
+          import subprocess
+          import tempfile
+          import zipfile
+          kit = Path('artifacts/manual-kit/AMFClient-Linux-Updater-Manual-Test-Kit.zip')
+          with zipfile.ZipFile(kit) as archive:
+              ast.parse(archive.read('verify-linux-updater.py').decode('utf-8'))
+              with tempfile.NamedTemporaryFile(suffix='.sh') as script:
+                  script.write(archive.read('run-manual-e2e.sh'))
+                  script.flush()
+                  subprocess.run(['bash', '-n', script.name], check=True)
+          print('Generated manual-test verifier and Ubuntu shell script pass syntax checks')
+          PY
+          printf '%s\n' "$GITHUB_SHA" > artifacts/TEST-BUILD-COMMIT.txt
+          printf '%s\n' '2.1.1 exists only inside the manual test kit; it was never published to GitHub Releases.' > artifacts/TEST-BUILD-NOTE.txt
+          find artifacts -type f ! -name SHA256SUMS.txt -print0 | sort -z | xargs -0 sha256sum > artifacts/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v6
+        with:
+          name: amf-linux-updater-validation
+          path: artifacts
+          if-no-files-found: error
+          retention-days: 14
