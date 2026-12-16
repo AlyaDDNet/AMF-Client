@@ -73,14 +73,27 @@ trap 'exit 143' TERM
 mkdir -p "$TEST/install" "$TEST/target"
 tar -xzf "$KIT/base/AMFClient-2.1.0-Nova-Updater-Manual-Base.tar.gz" --strip-components=1 -C "$TEST/install"
 tar -xzf "$KIT/target/AMFClient-2.1.1-Nova-Linux-x86_64.tar.gz" --strip-components=1 -C "$TEST/target"
-mkdir -p "$TEST/profile/.local/share/ddnet" "$TEST/install/data/assets"
-printf 'cl_show_welcome 0\ncl_dummy 1\ncl_showhud 1\nbind x "+hook"\n# manual updater profile\n' > "$TEST/profile/.local/share/ddnet/settings_ddnet.cfg"
-printf 'amf_client_info_agreement_revision 2\namf_show_client_info_on_start 0\namf_music_player 0\nui_scale 100\n# manual updater profile\n' > "$TEST/profile/.local/share/ddnet/settings_amfclient.cfg"
-printf '# manual updater HUD profile\n' > "$TEST/profile/.local/share/ddnet/amf_hud_layout.cfg"
-mkdir -p "$TEST/profile/.local/share/ddnet/amf_impact"
-printf '{"schema_version":1,"runs":[]}\n' > "$TEST/profile/.local/share/ddnet/amf_impact/history.json"
+PROFILE="$TEST/profile/.local/share/ddnet"
+mkdir -p "$PROFILE" "$TEST/install/data/assets"
+SOURCE_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+SOURCE_PROFILE="$SOURCE_DATA_HOME/ddnet"
+if [[ -d "$SOURCE_PROFILE" && "$(realpath -m "$SOURCE_PROFILE")" != "$(realpath -m "$PROFILE")" ]]; then
+  for name in settings_ddnet.cfg settings_amfclient.cfg amf_hud_layout.cfg; do
+    [[ ! -f "$SOURCE_PROFILE/$name" ]] || cp -p -- "$SOURCE_PROFILE/$name" "$PROFILE/$name"
+  done
+  if [[ -d "$SOURCE_PROFILE/amf_impact" ]]; then cp -a -- "$SOURCE_PROFILE/amf_impact" "$PROFILE/"; fi
+fi
+if [[ ! -f "$PROFILE/settings_ddnet.cfg" ]]; then
+  printf 'cl_show_welcome 0\ncl_dummy 1\ncl_showhud 1\nbind x "+hook"\n# isolated updater test profile\n' > "$PROFILE/settings_ddnet.cfg"
+fi
+if [[ ! -f "$PROFILE/settings_amfclient.cfg" ]]; then
+  printf 'amf_client_info_agreement_revision 2\namf_show_client_info_on_start 0\namf_music_player 0\nui_scale 100\n# isolated updater test profile\n' > "$PROFILE/settings_amfclient.cfg"
+fi
+if [[ ! -f "$PROFILE/amf_hud_layout.cfg" ]]; then
+  printf 'hud_layout_set 17 420.000 71.000 100 0 0 1711276032 1 0\n' > "$PROFILE/amf_hud_layout.cfg"
+fi
+python3 "$KIT/verify-linux-updater.py" snapshot-profile --profile "$PROFILE" --output "$TEST/profile-before.json"
 printf 'user-created resource must survive\n' > "$TEST/install/data/assets/amf-updater-e2e-user.marker"
-(cd "$TEST/profile/.local/share/ddnet" && sha256sum settings_ddnet.cfg settings_amfclient.cfg amf_hud_layout.cfg amf_impact/history.json > "$TEST/profile-before.sha256")
 openssl req -x509 -newkey rsa:2048 -nodes -batch -keyout "$KEY" -out "$CERT" -days 14 \
   -subj '/CN=AMF updater isolated local test' \
   -addext 'basicConstraints=critical,CA:TRUE' \
@@ -110,7 +123,7 @@ env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u al
   "$TEST/install/DDNet"
 echo "The original client closed. Check that the updater reopened 2.1.1, verify it, then close the relaunched client."
 read -r -p "Press Enter only after closing the relaunched client to verify files and clean up: " _
-python3 "$KIT/fixture/verify-linux-updater.py" --test-root "$TEST"
+python3 "$KIT/verify-linux-updater.py" verify-update --test-root "$TEST" --before "$TEST/profile-before.json"
 echo "Manual update fixture finished. Temporary host and firewall routing are now being removed."
 ''', encoding="utf-8")
 	path.chmod(0o755)
@@ -119,20 +132,75 @@ echo "Manual update fixture finished. Temporary host and firewall routing are no
 def write_verifier(path: Path) -> None:
 	path.write_text(r'''#!/usr/bin/env python3
 import argparse
+from collections import Counter
 import hashlib
+import json
 from pathlib import Path
+import re
+import shlex
 
 USER_DATA_CONFIGS = {"settings.cfg", "settings_ddnet.cfg", "settings_tclient.cfg", "settings_amfclient.cfg", "amf_hud_layout.cfg", "amf_asset_layout.cfg", "tclient_profiles.cfg", "tclient_chatbinds.cfg", "tclient_warlist.cfg", "autoexec.cfg", "autoexec_client.cfg", "storage.cfg"}
+PROFILE_CONFIGS = ("settings_ddnet.cfg", "settings_amfclient.cfg", "amf_hud_layout.cfg")
+NUMBER = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
 
-def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def normalize_config_token(value):
+    if NUMBER.fullmatch(value):
+        from decimal import Decimal
+        number = Decimal(value)
+        return "0" if number == 0 else format(number.normalize(), "f")
+    return value
+
+def cfg_semantics(path):
+    commands = Counter()
+    for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        try:
+            parts = shlex.split(line, comments=True, posix=True)
+        except ValueError as error:
+            raise SystemExit(f"Cannot parse config semantics in {path.name}:{number}: {error}")
+        if parts:
+            commands[tuple(normalize_config_token(part) for part in parts)] += 1
+    return commands
+
+def json_contains(original, current):
+    if isinstance(original, dict):
+        return isinstance(current, dict) and all(key in current and json_contains(value, current[key]) for key, value in original.items())
+    if isinstance(original, list):
+        return isinstance(current, list) and all(any(json_contains(item, candidate) for candidate in current) for item in original)
+    return original == current
+
+def profile_snapshot(profile):
+    configs = {}
+    for name in PROFILE_CONFIGS:
+        path = profile / name
+        if path.is_file():
+            configs[name] = [list(command) for command, count in cfg_semantics(path).items() for _ in range(count)]
+    impact_path = profile / "amf_impact/history.json"
+    impact = None
+    if impact_path.is_file():
+        try:
+            impact = json.loads(impact_path.read_text(encoding="utf-8"))
+        except (ValueError, OSError) as error:
+            raise SystemExit(f"Cannot read existing Impact history as JSON: {error}")
+    return {"configs": configs, "impact_history": impact}
 
 def entries(root):
     return [line.strip() for line in (root / "amf_distribution_manifest.txt").read_text(encoding="utf-8").splitlines() if line.strip() and not line.startswith("#")]
 
 parser = argparse.ArgumentParser()
-parser.add_argument("--test-root", required=True, type=Path)
+subparsers = parser.add_subparsers(dest="command", required=True)
+snapshot = subparsers.add_parser("snapshot-profile")
+snapshot.add_argument("--profile", required=True, type=Path)
+snapshot.add_argument("--output", required=True, type=Path)
+verify = subparsers.add_parser("verify-update")
+verify.add_argument("--test-root", required=True, type=Path)
+verify.add_argument("--before", required=True, type=Path)
 args = parser.parse_args()
+
+if args.command == "snapshot-profile":
+    args.output.write_text(json.dumps(profile_snapshot(args.profile), ensure_ascii=False, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    print("Captured semantic settings, binds, HUD layout and any pre-existing Impact history in the isolated test profile.")
+    raise SystemExit(0)
+
 install = args.test_root / "install"
 target = args.test_root / "target"
 profile = args.test_root / "profile/.local/share/ddnet"
@@ -142,7 +210,7 @@ for relative in manifest:
     if Path(relative).name in USER_DATA_CONFIGS and (install / relative).exists():
         continue
     installed, expected = install / relative, target / relative
-    if not installed.is_file() or not expected.is_file() or digest(installed) != digest(expected):
+    if not installed.is_file() or not expected.is_file() or hashlib.sha256(installed.read_bytes()).digest() != hashlib.sha256(expected.read_bytes()).digest():
         raise SystemExit(f"Target distribution SHA-256 mismatch or missing file: {relative}")
     checked += 1
 if (install / "amf_distribution_manifest.txt").read_bytes() != (target / "amf_distribution_manifest.txt").read_bytes():
@@ -162,14 +230,22 @@ if list(install.glob(".amf-update-transaction-*")) or list(install.rglob("*.amf-
     raise SystemExit("An incomplete update transaction or staged replacement remains")
 if (install / "update/amfclient-release.tar.gz").exists():
     raise SystemExit("The completed update archive remains in the installation")
-for name in ("settings_ddnet.cfg", "settings_amfclient.cfg", "amf_hud_layout.cfg", "amf_impact/history.json"):
-    if not (profile / name).is_file():
-        raise SystemExit(f"Test user-data file is missing: {name}")
-for line in (args.test_root / "profile-before.sha256").read_text(encoding="utf-8").splitlines():
-    expected, relative = line.split(maxsplit=1)
-    if digest(profile / relative) != expected:
-        raise SystemExit(f"User settings/HUD/Impact data changed during update: {relative}")
-result = f"PASS: {checked} installed package files match the target by SHA-256; version string 2.1.1; new/replaced/obsolete markers correct; untracked resource and seeded CFG/HUD/Impact profile preserved; manifest updated; no partial transaction remains.\n"
+
+before = json.loads(args.before.read_text(encoding="utf-8"))
+after = profile_snapshot(profile)
+for name, expected_commands in before["configs"].items():
+    path = profile / name
+    if not path.is_file():
+        raise SystemExit(f"User config file was removed: {name}")
+    missing = Counter(tuple(command) for command in expected_commands) - cfg_semantics(path)
+    if missing:
+        raise SystemExit(f"User config values, binds or HUD layout changed in {name}: {list(missing)[:5]}")
+if before["impact_history"] is not None:
+    current_impact = after["impact_history"]
+    if current_impact is None or not json_contains(before["impact_history"], current_impact):
+        raise SystemExit("Pre-existing Impact history records or values changed during update")
+impact_status = "pre-existing Impact history preserved semantically" if before["impact_history"] is not None else "no pre-existing Impact history was present to compare"
+result = f"PASS: {checked} installed package files match target SHA-256; version string 2.1.1; add/replace/delete markers correct; untracked user resource preserved; config values, binds and HUD commands preserved semantically; {impact_status}; ownership manifest updated; no partial transaction remains.\n"
 (args.test_root / "manual-verification.txt").write_text(result, encoding="utf-8")
 print(result, end="")
 ''', encoding="utf-8")
@@ -212,7 +288,7 @@ def main() -> None:
 			output.write(base_archive, "base/" + base_archive.name)
 			output.write(target_archive, "target/" + target_archive.name)
 			output.write(args.fixture_server.resolve(strict=True), "fixture/updater_v2_fixture_server.py")
-			output.writestr("README.txt", """AMF Linux Updater V2 manual test (isolated, not a public release)\n\nThe kit uses a disposable local HTTPS fixture and never uploads or publishes an update. The test profile and installation are created under ~/AMF-Updater-Manual-Test, separate from your normal AMF data.\n\n1. Extract this ZIP in Ubuntu.\n2. Open a Terminal in the extracted folder and run: bash run-manual-e2e.sh\n3. Enter your Ubuntu password only when sudo requests it. The script temporarily maps the three update hostnames to this VM and redirects their local HTTPS traffic to a loopback-only fixture. It generates a short-lived local certificate and scopes its trust to the AMF process, so TLS validation remains enabled and the system CA store is not changed. Presence endpoints are blocked locally.\n4. In the launched 2.1.0 client, use Check for updates, Download, then Restart/Update. Confirm the update in the client UI. Do not close the terminal while updating.\n5. Confirm the client reopens as 2.1.1, inspect settings/HUD/Impact and the file markers, then close the relaunched client and press Enter in the terminal. The script verifies SHA-256s and removes the temporary host mapping and firewall rule.\n\nIf interrupted, run `sudo iptables -t nat -D OUTPUT -d 127.0.0.1/32 -p tcp --dport 443 -j REDIRECT --to-ports 8443` if that exact rule exists, and remove only the line ending `# AMF-UPDATER-E2E` from /etc/hosts.\n\nThe local fixture certificate and private key are generated for this test only, are not included in the ZIP, and are removed during cleanup. Never trust or reuse them for production.\n""")
+			output.writestr("README.txt", """AMF Linux Updater V2 manual test (isolated, not a public release)\n\nThe kit uses a disposable local HTTPS fixture and never uploads or publishes an update. The test profile and installation are created under ~/AMF-Updater-Manual-Test, separate from your normal AMF data. Before launch, the script copies the existing DDNet settings, AMF settings, HUD layout and Impact history into that isolated profile. If a settings file is absent, it creates a small test-only config; it does not invent Impact history. The original profile is never modified.\n\n1. Extract this ZIP in Ubuntu.\n2. Open a Terminal in the extracted folder and run: bash run-manual-e2e.sh\n3. Enter your Ubuntu password only when sudo requests it. The script temporarily maps the three update hostnames to this VM and redirects their local HTTPS traffic to a loopback-only fixture. It generates a short-lived local certificate and scopes its trust to the AMF process, so TLS validation remains enabled and the system CA store is not changed. Presence endpoints are blocked locally.\n4. In the launched 2.1.0 client, use Check for updates, Download, then Restart/Update. Confirm the update in the client UI. Do not close the terminal while updating.\n5. Confirm the client reopens as 2.1.1, inspect settings/HUD/Impact and the file markers, then close the relaunched client and press Enter in the terminal. The script verifies installed SHA-256s and semantic preservation of config values, binds, HUD entries and any pre-existing Impact history, then removes the temporary host mapping and firewall rule.\n\nIf interrupted, run `sudo iptables -t nat -D OUTPUT -d 127.0.0.1/32 -p tcp --dport 443 -j REDIRECT --to-ports 8443` if that exact rule exists, and remove only the line ending `# AMF-UPDATER-E2E` from /etc/hosts.\n\nThe local fixture certificate and private key are generated for this test only, are not included in the ZIP, and are removed during cleanup. Never trust or reuse them for production.\n""")
 			write_manual_runner(work / "run-manual-e2e.sh")
 			write_verifier(work / "verify-linux-updater.py")
 			for name in ("run-manual-e2e.sh", "verify-linux-updater.py"):

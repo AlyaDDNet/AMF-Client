@@ -13,6 +13,7 @@ on:
       - scripts/ci/updater_v2_fixture_server.py
       - scripts/ci/create_linux_updater_manual_kit.py
       - scripts/ci/updater_v2_prepare_test_version.py
+      - src/engine/client/updater.cpp
 
 permissions:
   contents: read
@@ -39,13 +40,13 @@ jobs:
           import json
           from pathlib import Path
           entries = json.loads(Path('build/linux/compile_commands.json').read_text())
-          for source in ('src/engine/client/client.cpp', 'src/game/client/components/menus_start.cpp'):
+          for source in ('src/engine/client/client.cpp', 'src/engine/client/updater.cpp', 'src/game/client/components/menus_start.cpp'):
               matches = [entry for entry in entries if Path(entry['file']).as_posix().endswith(source)]
               if not matches:
                   raise SystemExit(f'No compile command found for {source}')
               if any('CONF_AUTOUPDATE' not in entry.get('command', ' '.join(entry.get('arguments', []))) for entry in matches):
                   raise SystemExit(f'CONF_AUTOUPDATE missing from {source}')
-          print('Startup update check and update UI compile with CONF_AUTOUPDATE')
+          print('Startup update check, updater implementation and update UI compile with CONF_AUTOUPDATE')
           PY
           cmake --build build/linux --target run_tests_verbose --parallel 2
           cmake --build build/linux --target package_default --parallel 2
@@ -93,9 +94,15 @@ jobs:
           import zipfile
           kit = Path('artifacts/manual-kit/AMFClient-Linux-Updater-Manual-Test-Kit.zip')
           with zipfile.ZipFile(kit) as archive:
+              names = set(archive.namelist())
+              if 'verify-linux-updater.py' not in names or 'fixture/verify-linux-updater.py' in names:
+                  raise SystemExit('Manual verifier must be stored at the ZIP root')
               ast.parse(archive.read('verify-linux-updater.py').decode('utf-8'))
+              runner = archive.read('run-manual-e2e.sh').decode('utf-8')
+              if 'python3 "$KIT/verify-linux-updater.py" verify-update' not in runner:
+                  raise SystemExit('Manual runner does not invoke the verifier at its archived location')
               with tempfile.NamedTemporaryFile(suffix='.sh') as script:
-                  script.write(archive.read('run-manual-e2e.sh'))
+                  script.write(runner.encode('utf-8'))
                   script.flush()
                   subprocess.run(['bash', '-n', script.name], check=True)
           print('Generated manual-test verifier and Ubuntu shell script pass syntax checks')

@@ -225,10 +225,12 @@ void CUpdater::Init()
 	m_pClient = Kernel()->RequestInterface<IClient>();
 	m_pStorage = Kernel()->RequestInterface<IStorage>();
 	m_pHttp = Kernel()->RequestInterface<IHttp>();
-#if !defined(CONF_HEADLESS_CLIENT) && defined(CONF_FAMILY_WINDOWS)
+#if !defined(CONF_HEADLESS_CLIENT) && !defined(CONF_PLATFORM_ANDROID)
+#if defined(CONF_FAMILY_WINDOWS)
 	CleanupLegacyUpdater();
 	if(LaunchPortableInstallMigration())
 		return;
+#endif
 	m_bAutoCheckPending = true;
 #endif
 }
