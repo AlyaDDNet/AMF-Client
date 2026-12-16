@@ -14,6 +14,8 @@ on:
       - scripts/ci/create_linux_updater_manual_kit.py
       - scripts/ci/updater_v2_prepare_test_version.py
       - src/engine/client/updater.cpp
+      - src/game/client/components/tclient/music_player/music_player.cpp
+      - scripts/ci/test_music_player_mpris_contract.py
 
 permissions:
   contents: read
@@ -27,6 +29,8 @@ jobs:
       - uses: actions/checkout@v5
         with:
           submodules: recursive
+      - name: Guard Linux MPRIS Player capability contract
+        run: python3 scripts/ci/test_music_player_mpris_contract.py
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Linux build and package audit dependencies
         run: |

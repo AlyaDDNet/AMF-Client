@@ -275,6 +275,8 @@ namespace
 		bool m_CanPlayPause = false;
 		bool m_CanNext = false;
 		bool m_CanSeek = false;
+		bool m_CanControl = false;
+		bool m_CanControlKnown = false;
 		bool m_SoundCloudFallbackTimeline = false;
 		// UI Automation data is accepted only as a SoundCloud fallback when the
 		// Windows media session has no usable timeline.
@@ -752,12 +754,10 @@ namespace
 	{
 		DBusConnection *m_pConnection = nullptr;
 		std::string m_CurrentService;
-		std::string m_CapabilityService;
 		std::string m_TrackIdentity;
 		uint64_t m_TrackGeneration = 0;
 		bool m_CanControl = false;
 		bool m_CanControlKnown = false;
-		std::chrono::steady_clock::time_point m_NextCanControlCheck;
 		float m_LastNonMutedVolume = 0.0f;
 		SNowPlayingSnapshot m_LastSnapshot;
 		bool m_ShuffleForcedForCurrentService = false;
@@ -1024,37 +1024,6 @@ namespace
 			return Success;
 		}
 
-		bool ReadCanControl(const std::string &Service, bool &Out)
-		{
-			Out = false;
-			DBusMessage *pReply = CallMethod(Service.c_str(), "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "GetAll", "org.mpris.MediaPlayer2");
-			if(pReply == nullptr)
-				return false;
-
-			bool Found = false;
-			DBusMessageIter RootIter;
-			if(dbus_message_iter_init(pReply, &RootIter) && dbus_message_iter_get_arg_type(&RootIter) == DBUS_TYPE_ARRAY)
-			{
-				DBusMessageIter ArrayIter;
-				dbus_message_iter_recurse(&RootIter, &ArrayIter);
-				while(dbus_message_iter_get_arg_type(&ArrayIter) == DBUS_TYPE_DICT_ENTRY)
-				{
-					DBusMessageIter EntryIter;
-					DBusMessageIter ValueVariantIter;
-					const char *pKey = nullptr;
-					if(NextDictEntry(ArrayIter, EntryIter, pKey, ValueVariantIter) && str_comp(pKey, "CanControl") == 0)
-					{
-						Found = VariantToBool(ValueVariantIter, Out);
-						break;
-					}
-					if(!dbus_message_iter_next(&ArrayIter))
-						break;
-				}
-			}
-			dbus_message_unref(pReply);
-			return Found;
-		}
-
 		bool SetPlayerVolume(float Volume)
 		{
 			if(m_CurrentService.empty() || !EnsureConnection())
@@ -1166,6 +1135,7 @@ namespace
 			bool MprisCanSeek = false;
 			bool MprisCanPlay = false;
 			bool MprisCanPause = false;
+			bool HasCanControl = false;
 			bool HasPosition = false;
 			while(dbus_message_iter_get_arg_type(&ArrayIter) == DBUS_TYPE_DICT_ENTRY)
 			{
@@ -1204,6 +1174,8 @@ namespace
 						VariantToBool(ValueVariantIter, MprisCanPlay);
 					else if(str_comp(pKey, "CanPause") == 0)
 						VariantToBool(ValueVariantIter, MprisCanPause);
+					else if(str_comp(pKey, "CanControl") == 0)
+						HasCanControl = VariantToBool(ValueVariantIter, Out.m_CanControl);
 					else if(str_comp(pKey, "CanSeek") == 0)
 						VariantToBool(ValueVariantIter, MprisCanSeek);
 					else if(str_comp(pKey, "Volume") == 0)
@@ -1231,6 +1203,7 @@ namespace
 			Out.m_PositionMs = std::clamp(Out.m_PositionMs, int64_t{0}, Out.m_DurationMs);
 			Out.m_IsPlaybackPositionEnabled = HasPosition && Out.m_DurationMs > 0;
 			Out.m_CanSeek = MprisCanSeek && !Out.m_MprisTrackId.empty() && Out.m_IsPlaybackPositionEnabled;
+			Out.m_CanControlKnown = HasCanControl;
 			Out.m_Valid = Out.m_PlaybackState != EMusicPlaybackState::STOPPED && (!Out.m_Title.empty() || !Out.m_Artist.empty() || !Out.m_Album.empty());
 			if(Out.m_Art.m_Key.empty() && Out.m_Art.m_Type == SMusicArt::EType::NONE)
 				Out.m_Art.m_Key = Out.m_ServiceId + "|" + Out.m_MprisTrackId + "|" + Out.m_Title + "|" + Out.m_Artist;
@@ -1379,7 +1352,6 @@ namespace
 					return true;
 				}
 				m_CurrentService.clear();
-				m_CapabilityService.clear();
 				m_TrackIdentity.clear();
 				m_CanControl = false;
 				m_CanControlKnown = false;
@@ -1391,25 +1363,10 @@ namespace
 
 			if(m_CurrentService != Out.m_ServiceId)
 				m_ShuffleForcedForCurrentService = false;
-			if(m_CapabilityService != Out.m_ServiceId)
-			{
-				m_CapabilityService = Out.m_ServiceId;
-				m_CanControl = false;
-				m_CanControlKnown = false;
-				m_NextCanControlCheck = std::chrono::steady_clock::time_point();
+			if(m_CurrentService != Out.m_ServiceId)
 				m_LastNonMutedVolume = 0.0f;
-			}
-			if(!m_CanControlKnown && std::chrono::steady_clock::now() >= m_NextCanControlCheck)
-			{
-				bool CanControl = false;
-				if(ReadCanControl(Out.m_ServiceId, CanControl))
-				{
-					m_CanControl = CanControl;
-					m_CanControlKnown = true;
-				}
-				else
-					m_NextCanControlCheck = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-			}
+			m_CanControl = Out.m_CanControl;
+			m_CanControlKnown = Out.m_CanControlKnown;
 			Out.m_CanPrev = Out.m_CanPrev && m_CanControlKnown && m_CanControl;
 			Out.m_CanPlayPause = Out.m_CanPlayPause && m_CanControlKnown && m_CanControl;
 			Out.m_CanNext = Out.m_CanNext && m_CanControlKnown && m_CanControl;
