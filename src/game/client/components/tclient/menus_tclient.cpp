@@ -3388,14 +3388,12 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			GameClient()->ApplyAmfProcessPriority();
 		}
 		#endif
-		Ui()->DoToolTip(
-			&s_AmfHighPriorityButton,
-			&Button,
-	#if defined(CONF_PLATFORM_LINUX) || defined(CONF_PLATFORM_ANDROID)
-			TCLocalize("Process priority controls are unavailable on this operating system.", "AMF Client")
+#if defined(CONF_PLATFORM_LINUX) || defined(CONF_PLATFORM_ANDROID)
+		const char *pAmfHighPriorityTooltip = TCLocalize("Process priority controls are unavailable on this operating system.", "AMF Client");
 #else
-			TCLocalize("Sets only the AMF Client process to Windows High priority while enabled.", "AMF Client")
-#endif);
+		const char *pAmfHighPriorityTooltip = TCLocalize("Sets only the AMF Client process to Windows High priority while enabled.", "AMF Client");
+#endif
+		Ui()->DoToolTip(&s_AmfHighPriorityButton, &Button, pAmfHighPriorityTooltip);
 
 		PriorityContent.HSplitTop(MarginExtraSmall, nullptr, &PriorityContent);
 		PriorityContent.HSplitTop(LineSize, &Button, &PriorityContent);
@@ -3415,14 +3413,12 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			GameClient()->ApplyAmfProcessPrioritySettings();
 		}
 		#endif
-		Ui()->DoToolTip(
-			&s_AmfDiscordLowPriorityButton,
-			&Button,
-	#if defined(CONF_PLATFORM_LINUX) || defined(CONF_PLATFORM_ANDROID)
-			TCLocalize("Process priority controls are unavailable on this operating system.", "AMF Client")
+#if defined(CONF_PLATFORM_LINUX) || defined(CONF_PLATFORM_ANDROID)
+		const char *pAmfDiscordLowPriorityTooltip = TCLocalize("Process priority controls are unavailable on this operating system.", "AMF Client");
 #else
-			TCLocalize("Sets only Discord.exe processes to Windows Low priority while enabled.", "AMF Client")
-#endif);
+		const char *pAmfDiscordLowPriorityTooltip = TCLocalize("Sets only Discord.exe processes to Windows Low priority while enabled.", "AMF Client");
+#endif
+		Ui()->DoToolTip(&s_AmfDiscordLowPriorityButton, &Button, pAmfDiscordLowPriorityTooltip);
 
 		PriorityContent.HSplitTop(MarginExtraSmall, nullptr, &PriorityContent);
 		PriorityContent.HSplitTop(LineSize, &Button, &PriorityContent);
@@ -3442,14 +3438,12 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			GameClient()->ApplyAmfProcessPrioritySettings();
 		}
 		#endif
-		Ui()->DoToolTip(
-			&s_AmfSpotifySoundCloudLowPriorityButton,
-			&Button,
-	#if defined(CONF_PLATFORM_LINUX) || defined(CONF_PLATFORM_ANDROID)
-			TCLocalize("Process priority controls are unavailable on this operating system.", "AMF Client")
+#if defined(CONF_PLATFORM_LINUX) || defined(CONF_PLATFORM_ANDROID)
+		const char *pAmfSpotifySoundCloudLowPriorityTooltip = TCLocalize("Process priority controls are unavailable on this operating system.", "AMF Client");
 #else
-			TCLocalize("Sets Spotify.exe and the SoundCloud desktop app to Windows Low priority while enabled.", "AMF Client")
-#endif);
+		const char *pAmfSpotifySoundCloudLowPriorityTooltip = TCLocalize("Sets Spotify.exe and the SoundCloud desktop app to Windows Low priority while enabled.", "AMF Client");
+#endif
+		Ui()->DoToolTip(&s_AmfSpotifySoundCloudLowPriorityButton, &Button, pAmfSpotifySoundCloudLowPriorityTooltip);
 
 		const bool FocusModeEnabled = g_Config.m_AmfFocusMode != 0;
 		const float FocusModeDetailsHeight = 9.0f * (MarginExtraSmall + LineSize);
