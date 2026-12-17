@@ -340,6 +340,13 @@ void CMenusStart::RenderStartMenu(CUIRect MainView)
 			Updater()->CheckForUpdate();
 		TextRender()->TextColor(1.0f, 0.4f, 0.4f, 1.0f);
 	}
+	else if(State == IUpdater::NO_COMPATIBLE_RELEASE)
+	{
+		TextRender()->TextColor(TextRender()->DefaultTextColor());
+		str_copy(aUpdateLabel, TCLocalize("No compatible update is published for this platform", "AMF Client"));
+		if(GameClient()->m_Menus.DoButton_Menu(&s_CheckUpdatesButton, TCLocalize("Check for updates", "AMF Client"), 0, &UpdateButton, BUTTONFLAG_LEFT, nullptr, IGraphics::CORNER_ALL, 5.0f, 0.0f, ColorRGBA(0.0f, 0.0f, 0.0f, 0.25f)))
+			Updater()->CheckForUpdate();
+	}
 	else
 	{
 		if(Updater()->HasCheckedForUpdate())

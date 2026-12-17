@@ -18,6 +18,7 @@ public:
 		MOVE_FILES,
 		NEED_RESTART,
 		FAIL,
+		NO_COMPATIBLE_RELEASE,
 	};
 
 	virtual void Update() = 0;

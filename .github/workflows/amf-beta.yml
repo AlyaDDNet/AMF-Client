@@ -663,6 +663,7 @@ jobs:
     timeout-minutes: 30
     needs: [windows-release, windows-debug, linux-release, linux-distro-compatibility, android-apk, android-runtime, source-archive]
     steps:
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v6
         if: ${{ !inputs.android_recovery }}
         with:
@@ -723,6 +724,7 @@ jobs:
           mkdir -p bundle
           cp staging/windows/AMFClient-2.1.0-Nova-Portable.zip bundle/
           cp staging/linux/AMFClient-2.1.0-Nova-Linux-x86_64.tar.gz bundle/
+          cp staging/android/AMFClient-2.1.0-Nova-Android.apk bundle/
           cp staging/android/AMFClient-2.1.0-Nova-Android.zip bundle/
           cp staging/source/AMFClient-2.1.0-Nova-Source.zip bundle/
           cp staging/linux/linux-dependencies.txt bundle/ 2>/dev/null || true
@@ -777,7 +779,7 @@ jobs:
           | Linux MPRIS controls and playback clock | Requires manual verification | DBus error replies are treated as failures; temporary bus/property failures retain the last valid snapshot; the playback clock waits for advancing MPRIS Position after start/resume and includes track ID in identity. Requires a real MPRIS player for button/clock confirmation. |
           | Linux portable FFmpeg dependencies | Implemented; CI verification required | Release packager bundles FFmpeg and linked VAAPI/VDPAU dispatcher libraries with licenses, refreshes the manifest, and audits all packaged ELF RUNPATH/dependencies. Clean-container runtime checks run on Arch, Ubuntu, Debian and Fedora; see LINUX-DISTRO-RUNTIME. Hardware VAAPI/VDPAU drivers remain supplied by the host OS. |
           | Android touch-control indicators | Implemented; device verification required | Existing HUD indicators read active touch movement/jump/fire/hook and aim state; these values are presentation-only. Emulator startup smoke does not exercise touch controls; confirm each action on a physical device. |
-          | Linux/Android computer-only process priorities | Implemented | The three controls are gray/noninteractive and localized on Linux and Android; runtime console changes are rejected after configuration initialization; startup CFG values are retained and no process-priority API runs on these platforms. Windows callbacks and controls are unchanged. |
+          | Linux/Android computer-only process priorities | Implemented | The three controls are muted and noninteractive on Linux and Android; runtime console changes are rejected after configuration initialization; startup CFG values are retained and no process-priority API runs on these platforms. Windows callbacks and controls are unchanged. |
           | Android Music Player vs BestClient 3.1.1 | Implemented as donor behavior | Both use the null playback provider on Android; neither integrates Spotify MediaSession nor scans a local music folder. |
           | Music Player default | Implemented | `amf_music_player` defaults to 0 in the shared config declaration; saved user values remain authoritative. |
           | Updater V2 on Windows/Linux/Android | Partially verified | Windows V2 unchanged; policy/launch CI checks passed but no completed Windows in-client update. Linux manual update was user-confirmed on 5ea4d0c from 2.1.0 to 2.1.1 with 1331 package files matching target SHA-256, CFG/HUD/binds and user-resource preservation; no pre-existing Impact history was present in that manual profile. The final commit retains the tested Linux updater code and adds an isolated synthetic Impact-history preservation test. Android in-client updating is removed; signed APK install/update is manual. |
@@ -785,6 +787,11 @@ jobs:
           | Windows native IME UI setting on Linux | Platform-specific | `inp_ime_native_ui` exists only on Windows; Linux and Android use their own platform input paths. This is an intentional platform-specific configuration option, not a shared setting. |
           | Legacy PRs #1, #3, #4 | Reviewed selectively | #1's constexpr change is already present. Applicable #3 Linux MPRIS/Pulse support was already integrated; only MPRIS stale-position/track-identity correction is adapted. Its lyrics.ovh network fallback and unrelated UI changes are excluded. #4 is documentation/screenshots only; no required code change. |
           | Android “too fast” report | Requires physical-device comparison | Source comparison found no Android-specific tick, physics, prediction, or interpolation change that accelerates gameplay; no artificial delay was added. Compare matched settings/builds against BestClient on device before considering any gameplay edit. |
+          | KoG player statistics on Linux | Deferred for KoG API access | The prior endpoint returns a Cloudflare challenge. KoG's official November 2026 notice describes the new public API as using keys created by each user; no supported anonymous endpoint was confirmed. No challenge bypass, key prompt, or embedded secret was added. Windows implementation is unchanged. See https://community.kog.tw/ru/changelog/2026-11/ |
+          | Android non-stretched HUD/chat/touch UI | Source fix and policy test included; visual device check remains | Game aspect override now stays disabled from HUD through chat, touch controls, menus and HUD Editor, matching live HUD bounds with editor coordinates. Emulator screenshot checks do not cover multiple aspect ratios. |
+          | Linux HUD Editor Prediction time | Source fix and policy test included; manual UI check remains | HUD Editor and the live DDNet value were using different screen aspects because the override was restored before the editor. One MODULE_PING remains backed by m_ClShowpred/GetPredictionTime; no prediction/network algorithm changed. |
+          | Updater no-compatible-package state | Source fix and unit coverage included; live client check remains | A structurally valid GitHub release response without a trusted Linux asset now reports that no compatible update is published. Malformed responses and transport/download/hash/install failures remain failures; TLS and SHA-256 checks are unchanged. |
+          | Disabled priority-control backgrounds | Source change included | Removed the three disabled-control background fills on Linux and Android and retained muted labels, inactive controls, and the unavailable notice. Windows code path is unchanged. |
           EOF
           cat > bundle/BETA-README.txt <<EOF
           AMF Client 2.1 Nova — closed beta packages
@@ -833,12 +840,16 @@ jobs:
 
           Updater E2E status: Windows in-client update remains uncompleted. Linux in-client 2.1.0→2.1.1 E2E was manually confirmed by the tester on commit 5ea4d0c. The final commit leaves Linux transaction implementation unchanged and runs the new isolated Impact-history preservation case, but no second manual update was performed on the final commit. The public 2.0.1 client remains untested against an isolated release source. Android has no built-in updater; install the permanently signed APK manually over the existing package.
 
+          This revision also keeps the game-no-HUD aspect override disabled for HUD/UI rendering, aligns the Linux HUD Editor with the live Prediction time coordinates, gives valid GitHub responses without a platform package a neutral updater state, removes disabled-control backgrounds on Linux/Android, and checks out the repository in the final packaging job before copying documentation. KoG Linux statistics are deferred because the official API now uses user-created keys and no supported anonymous endpoint was confirmed.
+
           The functional parity document distinguishes shared-source/build coverage from runtime-confirmed behavior. No physical Android device, retail Windows 10/11 installation, or external MPRIS media session is claimed as tested.
           EOF
-          (cd bundle && sha256sum AMFClient-2.1.0-Nova-Source.zip AMFClient-2.1.0-Nova-Portable.zip AMFClient-2.1.0-Nova-Linux-x86_64.tar.gz AMFClient-2.1.0-Nova-Android.zip > SHA256SUMS.txt)
+          (cd bundle && sha256sum AMFClient-2.1.0-Nova-Source.zip AMFClient-2.1.0-Nova-Portable.zip AMFClient-2.1.0-Nova-Linux-x86_64.tar.gz AMFClient-2.1.0-Nova-Android.apk AMFClient-2.1.0-Nova-Android.zip > SHA256SUMS.txt)
+          (cd bundle && sha256sum -c SHA256SUMS.txt)
           unzip -t bundle/AMFClient-2.1.0-Nova-Source.zip >/dev/null
           unzip -t bundle/AMFClient-2.1.0-Nova-Portable.zip >/dev/null
           unzip -t bundle/AMFClient-2.1.0-Nova-Android.zip >/dev/null
+          test -s bundle/AMFClient-2.1.0-Nova-Android.apk
           test -s bundle/FINAL-REPORT.md
           test -s bundle/ANDROID-RUNTIME-LOGCAT.txt
           test -s bundle/ANDROID-EMULATOR-LOGCAT.txt

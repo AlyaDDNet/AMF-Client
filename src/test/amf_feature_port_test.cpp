@@ -650,14 +650,14 @@ TEST(AmfFeaturePort, AspectRatioCursorPolicyPreservesLegacyDefaultsAndUsesCustom
 	EXPECT_EQ(AmfAspectRatioPolicy::ScaleCursorDelta(vec2(4.0f, 5.0f), 0.0f, 1.0f, 1.0f, 1.0f), vec2(4.0f, 5.0f));
 }
 
-TEST(AmfFeaturePort, GameNoHudAspectTemporarilyUsesWindowAspectForMusicPlayer)
+TEST(AmfFeaturePort, GameNoHudAspectUsesWindowAspectForAllHudAndUi)
 {
-	EXPECT_TRUE(AmfAspectRatioPolicy::ShouldDisableGameAspectForMusicPlayer(true, true));
-	EXPECT_FALSE(AmfAspectRatioPolicy::ShouldDisableGameAspectForMusicPlayer(false, true));
-	EXPECT_FALSE(AmfAspectRatioPolicy::ShouldDisableGameAspectForMusicPlayer(true, false));
-	EXPECT_TRUE(AmfAspectRatioPolicy::ShouldRestoreGameAspectAfterMusicPlayer(true, true, false));
-	EXPECT_FALSE(AmfAspectRatioPolicy::ShouldRestoreGameAspectAfterMusicPlayer(true, true, true));
-	EXPECT_FALSE(AmfAspectRatioPolicy::ShouldRestoreGameAspectAfterMusicPlayer(false, true, false));
+	EXPECT_TRUE(AmfAspectRatioPolicy::ShouldDisableGameAspectForHudAndUi(true, true));
+	EXPECT_FALSE(AmfAspectRatioPolicy::ShouldDisableGameAspectForHudAndUi(false, true));
+	EXPECT_FALSE(AmfAspectRatioPolicy::ShouldDisableGameAspectForHudAndUi(true, false));
+	EXPECT_TRUE(AmfAspectRatioPolicy::ShouldRestoreGameAspectAfterHudAndUi(true, true));
+	EXPECT_FALSE(AmfAspectRatioPolicy::ShouldRestoreGameAspectAfterHudAndUi(true, false));
+	EXPECT_FALSE(AmfAspectRatioPolicy::ShouldRestoreGameAspectAfterHudAndUi(false, true));
 }
 
 TEST(AmfFeaturePort, TranslateEndpointAddsHttpSchemeWithoutChangingSecureEndpoints)

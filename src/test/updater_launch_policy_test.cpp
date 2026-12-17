@@ -1,5 +1,6 @@
 #include <engine/client/updater_archive_policy.h>
 #include <engine/client/updater_launch_policy.h>
+#include <engine/client/updater_release_policy.h>
 #include <engine/client/updater_version_policy.h>
 
 #if defined(_WIN32)
@@ -50,6 +51,15 @@ TEST(UpdaterVersionPolicy, ReleaseTwoOneIsNewerThanTwoZeroOne)
 	EXPECT_GT(UpdaterVersionPolicy::CompareVersionStrings("2.1.0", "2.0.1"), 0);
 	EXPECT_LT(UpdaterVersionPolicy::CompareVersionStrings("2.0.1", "2.1.0"), 0);
 	EXPECT_EQ(UpdaterVersionPolicy::CompareVersionStrings("v2.1.0", "2.1.0"), 0);
+}
+
+TEST(UpdaterReleasePolicy, SeparatesCurrentVersionMissingPackageAndInvalidManifest)
+{
+	EXPECT_EQ(UpdaterReleasePolicy::StateForUnavailableManifest(false, false, false, false), IUpdater::FAIL);
+	EXPECT_EQ(UpdaterReleasePolicy::StateForUnavailableManifest(true, true, false, false), IUpdater::CLEAN);
+	EXPECT_EQ(UpdaterReleasePolicy::StateForUnavailableManifest(true, true, true, false), IUpdater::NO_COMPATIBLE_RELEASE);
+	EXPECT_EQ(UpdaterReleasePolicy::StateForUnavailableManifest(true, false, false, false), IUpdater::NO_COMPATIBLE_RELEASE);
+	EXPECT_EQ(UpdaterReleasePolicy::StateForUnavailableManifest(true, true, true, true), IUpdater::FAIL);
 }
 
 TEST(UpdaterArchivePolicy, RejectsWin32NormalizedPathTraversalAndDeviceNames)

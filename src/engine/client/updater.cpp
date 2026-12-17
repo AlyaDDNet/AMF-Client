@@ -1,6 +1,7 @@
 #include "updater.h"
 #include "updater_archive_policy.h"
 #include "updater_launch_policy.h"
+#include "updater_release_policy.h"
 #include "updater_version_policy.h"
 
 #include <base/hash.h>
@@ -76,8 +77,9 @@ int ScoreArchiveAsset(const char *pAssetName)
 #endif
 }
 
-bool ParseReleaseObject(const json_value *pJson, char *pVersion, int VersionSize, char *pArchiveName, int ArchiveNameSize, char *pArchiveUrl, int ArchiveUrlSize, char *pArchiveDigest, int ArchiveDigestSize)
+bool ParseReleaseObject(const json_value *pJson, char *pVersion, int VersionSize, char *pArchiveName, int ArchiveNameSize, char *pArchiveUrl, int ArchiveUrlSize, char *pArchiveDigest, int ArchiveDigestSize, bool *pHasPlatformAsset)
 {
+	*pHasPlatformAsset = false;
 	if(!pJson || pJson->type != json_object || json_boolean_get(json_object_get(pJson, "draft")))
 		return false;
 	const char *pReleaseVersion = json_string_get(json_object_get(pJson, "tag_name"));
@@ -100,6 +102,8 @@ bool ParseReleaseObject(const json_value *pJson, char *pVersion, int VersionSize
 		const char *pUrl = json_string_get(json_object_get(pAsset, "browser_download_url"));
 		const char *pDigest = json_string_get(json_object_get(pAsset, "digest"));
 		const int Score = ScoreArchiveAsset(pName);
+		if(Score >= 0)
+			*pHasPlatformAsset = true;
 		char aDigest[65];
 		if(!pName || !pUrl || Score < BestScore ||
 			!UpdaterArchivePolicy::IsTrustedReleaseAssetUrl(pUrl) ||
@@ -121,12 +125,50 @@ bool ParseReleaseObject(const json_value *pJson, char *pVersion, int VersionSize
 	return true;
 }
 
-bool ParseLatestRelease(json_value *pJson, char *pVersion, int VersionSize, char *pArchiveName, int ArchiveNameSize, char *pArchiveUrl, int ArchiveUrlSize, char *pArchiveDigest, int ArchiveDigestSize)
+bool ParseReleaseVersion(const json_value *pJson, char *pVersion, int VersionSize)
 {
+	if(!pJson || pJson->type != json_object || json_boolean_get(json_object_get(pJson, "draft")))
+		return false;
+	const char *pReleaseVersion = json_string_get(json_object_get(pJson, "tag_name"));
+	if(!pReleaseVersion)
+		pReleaseVersion = json_string_get(json_object_get(pJson, "name"));
+	if(!pReleaseVersion)
+		return false;
+	UpdaterVersionPolicy::NormalizeVersionString(pReleaseVersion, pVersion, VersionSize);
+	return pVersion[0] != '\0';
+}
+
+bool ParseLatestRelease(json_value *pJson, char *pVersion, int VersionSize, char *pArchiveName, int ArchiveNameSize, char *pArchiveUrl, int ArchiveUrlSize, char *pArchiveDigest, int ArchiveDigestSize, bool *pValidResponse, bool *pHasPlatformAsset)
+{
+	auto IsReleaseObject = [](const json_value *pRelease) {
+		const char *pVersion = pRelease && pRelease->type == json_object ? json_string_get(json_object_get(pRelease, "tag_name")) : nullptr;
+		if(!pVersion && pRelease && pRelease->type == json_object)
+			pVersion = json_string_get(json_object_get(pRelease, "name"));
+		const json_value *pAssets = pRelease && pRelease->type == json_object ? json_object_get(pRelease, "assets") : nullptr;
+		return pVersion && pAssets && pAssets->type == json_array;
+	};
+	*pValidResponse = false;
+	*pHasPlatformAsset = false;
+	if(pJson && pJson->type == json_object)
+		*pValidResponse = IsReleaseObject(pJson);
+	else if(pJson && pJson->type == json_array)
+	{
+		*pValidResponse = true;
+		for(int i = 0; i < json_array_length(pJson); ++i)
+			if(!IsReleaseObject(json_array_get(pJson, i)))
+			{
+				*pValidResponse = false;
+				break;
+			}
+	}
 	if(!pJson)
 		return false;
 	if(pJson->type == json_object)
-		return ParseReleaseObject(pJson, pVersion, VersionSize, pArchiveName, ArchiveNameSize, pArchiveUrl, ArchiveUrlSize, pArchiveDigest, ArchiveDigestSize);
+	{
+		if(!ParseReleaseVersion(pJson, pVersion, VersionSize))
+			return false;
+		return ParseReleaseObject(pJson, pVersion, VersionSize, pArchiveName, ArchiveNameSize, pArchiveUrl, ArchiveUrlSize, pArchiveDigest, ArchiveDigestSize, pHasPlatformAsset);
+	}
 	if(pJson->type != json_array)
 		return false;
 
@@ -135,18 +177,22 @@ bool ParseLatestRelease(json_value *pJson, char *pVersion, int VersionSize, char
 	char aBestArchiveName[128] = "";
 	char aBestArchiveUrl[2048] = "";
 	char aBestArchiveDigest[65] = "";
+	bool BestHasCompatibleAsset = false;
+	bool BestHasPlatformAsset = false;
 	for(int i = 0; i < json_array_length(pJson); ++i)
 	{
 		char aCandidateVersion[64] = "";
 		char aCandidateArchiveName[128] = "";
 		char aCandidateArchiveUrl[2048] = "";
 		char aCandidateArchiveDigest[65] = "";
-		if(!ParseReleaseObject(json_array_get(pJson, i), aCandidateVersion, sizeof(aCandidateVersion), aCandidateArchiveName, sizeof(aCandidateArchiveName), aCandidateArchiveUrl, sizeof(aCandidateArchiveUrl), aCandidateArchiveDigest, sizeof(aCandidateArchiveDigest)))
+		const json_value *pRelease = json_array_get(pJson, i);
+		if(!ParseReleaseVersion(pRelease, aCandidateVersion, sizeof(aCandidateVersion)))
 			continue;
 		if(!Found || UpdaterVersionPolicy::CompareVersionStrings(aCandidateVersion, aBestVersion) > 0)
 		{
 			Found = true;
 			str_copy(aBestVersion, aCandidateVersion, sizeof(aBestVersion));
+			BestHasCompatibleAsset = ParseReleaseObject(pRelease, aCandidateVersion, sizeof(aCandidateVersion), aCandidateArchiveName, sizeof(aCandidateArchiveName), aCandidateArchiveUrl, sizeof(aCandidateArchiveUrl), aCandidateArchiveDigest, sizeof(aCandidateArchiveDigest), &BestHasPlatformAsset);
 			str_copy(aBestArchiveName, aCandidateArchiveName, sizeof(aBestArchiveName));
 			str_copy(aBestArchiveUrl, aCandidateArchiveUrl, sizeof(aBestArchiveUrl));
 			str_copy(aBestArchiveDigest, aCandidateArchiveDigest, sizeof(aBestArchiveDigest));
@@ -155,6 +201,9 @@ bool ParseLatestRelease(json_value *pJson, char *pVersion, int VersionSize, char
 	if(!Found)
 		return false;
 	str_copy(pVersion, aBestVersion, VersionSize);
+	*pHasPlatformAsset = BestHasPlatformAsset;
+	if(!BestHasCompatibleAsset)
+		return false;
 	str_copy(pArchiveName, aBestArchiveName, ArchiveNameSize);
 	str_copy(pArchiveUrl, aBestArchiveUrl, ArchiveUrlSize);
 	str_copy(pArchiveDigest, aBestArchiveDigest, ArchiveDigestSize);
@@ -374,15 +423,30 @@ void CUpdater::ParseReleaseTask()
 	char aArchiveName[128] = "";
 	char aArchiveUrl[2048] = "";
 	char aArchiveDigest[65] = "";
-	const bool Parsed = pJson && ParseLatestRelease(pJson, aVersion, sizeof(aVersion), aArchiveName, sizeof(aArchiveName), aArchiveUrl, sizeof(aArchiveUrl), aArchiveDigest, sizeof(aArchiveDigest));
+	bool ValidResponse = false;
+	bool HasPlatformAsset = false;
+	const bool Parsed = ParseLatestRelease(pJson, aVersion, sizeof(aVersion), aArchiveName, sizeof(aArchiveName), aArchiveUrl, sizeof(aArchiveUrl), aArchiveDigest, sizeof(aArchiveDigest), &ValidResponse, &HasPlatformAsset);
 	if(pJson)
 		json_value_free(pJson);
 
 	m_bHasCheckedForUpdate = true;
 	if(!Parsed)
 	{
-		SetStatus("No compatible AMF Client release was found");
-		SetCurrentState(IUpdater::FAIL);
+		const bool HasReleaseVersion = aVersion[0] != '\0';
+		const bool ReleaseIsNewer = HasReleaseVersion && UpdaterVersionPolicy::CompareVersionStrings(aVersion, CLIENT_RELEASE_VERSION) > 0;
+		const IUpdater::EUpdaterState State = UpdaterReleasePolicy::StateForUnavailableManifest(ValidResponse, HasReleaseVersion, ReleaseIsNewer, HasPlatformAsset);
+		if(State == IUpdater::CLEAN)
+		{
+			m_aLatestVersion[0] = '\0';
+			m_aArchiveName[0] = '\0';
+			m_aArchiveUrl[0] = '\0';
+			m_aArchiveDigest[0] = '\0';
+			SetStatus("AMF Client is up to date");
+			SetCurrentState(State);
+			return;
+		}
+		SetStatus(State == IUpdater::NO_COMPATIBLE_RELEASE ? "No compatible update is published for this platform" : State == IUpdater::FAIL ? "Update check failed" : "AMF Client is up to date");
+		SetCurrentState(State);
 		return;
 	}
 	if(UpdaterVersionPolicy::CompareVersionStrings(aVersion, CLIENT_RELEASE_VERSION) <= 0)

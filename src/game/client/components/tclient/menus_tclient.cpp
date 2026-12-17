@@ -3373,8 +3373,9 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		static CButtonContainer s_AmfHighPriorityButton;
 		AmfSettingsSearch::DrawItemHighlight(&g_Config.m_AmfHighPriority, &Button);
 #if defined(CONF_PLATFORM_ANDROID) || defined(CONF_PLATFORM_LINUX)
+		TextRender()->TextColor(ColorRGBA(0.62f, 0.64f, 0.68f, 1.0f));
 		DoButton_CheckBox_Common(&s_AmfHighPriorityButton, TCLocalize("High Priority DDNet", "AMF Client"), g_Config.m_AmfHighPriority ? "X" : "", &Button, 0);
-		Button.Draw(ColorRGBA(0.32f, 0.33f, 0.36f, 0.28f), IGraphics::CORNER_ALL, 3.0f);
+		TextRender()->TextColor(TextRender()->DefaultTextColor());
 		#else
 		// Keep this transition explicit. Unlike regular visual settings it changes
 		// a Windows process property and must not depend on a deferred config poll.
@@ -3400,8 +3401,9 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		static CButtonContainer s_AmfDiscordLowPriorityButton;
 		AmfSettingsSearch::DrawItemHighlight(&g_Config.m_AmfDiscordLowPriority, &Button);
 #if defined(CONF_PLATFORM_ANDROID) || defined(CONF_PLATFORM_LINUX)
+		TextRender()->TextColor(ColorRGBA(0.62f, 0.64f, 0.68f, 1.0f));
 		DoButton_CheckBox_Common(&s_AmfDiscordLowPriorityButton, TCLocalize("Low Priority Discord", "AMF Client"), g_Config.m_AmfDiscordLowPriority ? "X" : "", &Button, 0);
-		Button.Draw(ColorRGBA(0.32f, 0.33f, 0.36f, 0.28f), IGraphics::CORNER_ALL, 3.0f);
+		TextRender()->TextColor(TextRender()->DefaultTextColor());
 		#else
 		if(DoButton_CheckBox(
 			&s_AmfDiscordLowPriorityButton,
@@ -3425,8 +3427,9 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		static CButtonContainer s_AmfSpotifySoundCloudLowPriorityButton;
 		AmfSettingsSearch::DrawItemHighlight(&g_Config.m_AmfSpotifySoundCloudLowPriority, &Button);
 #if defined(CONF_PLATFORM_ANDROID) || defined(CONF_PLATFORM_LINUX)
+		TextRender()->TextColor(ColorRGBA(0.62f, 0.64f, 0.68f, 1.0f));
 		DoButton_CheckBox_Common(&s_AmfSpotifySoundCloudLowPriorityButton, TCLocalize("Low Priority Spotify | SoundCloud", "AMF Client"), g_Config.m_AmfSpotifySoundCloudLowPriority ? "X" : "", &Button, 0);
-		Button.Draw(ColorRGBA(0.32f, 0.33f, 0.36f, 0.28f), IGraphics::CORNER_ALL, 3.0f);
+		TextRender()->TextColor(TextRender()->DefaultTextColor());
 		#else
 		if(DoButton_CheckBox(
 			&s_AmfSpotifySoundCloudLowPriorityButton,

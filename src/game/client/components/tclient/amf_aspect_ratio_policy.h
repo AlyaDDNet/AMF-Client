@@ -17,14 +17,14 @@ inline bool ShouldScaleCursor(bool Enabled, bool AspectBlocked, int ApplyMode, b
 	return Enabled && !AspectBlocked && (ApplyMode == 1 || IsActiveGameplay);
 }
 
-inline bool ShouldDisableGameAspectForMusicPlayer(bool UseGameNoHudAspect, bool IsMusicPlayer)
+inline bool ShouldDisableGameAspectForHudAndUi(bool UseGameNoHudAspect, bool IsHudComponent)
 {
-	return UseGameNoHudAspect && IsMusicPlayer;
+	return UseGameNoHudAspect && IsHudComponent;
 }
 
-inline bool ShouldRestoreGameAspectAfterMusicPlayer(bool UseGameNoHudAspect, bool MusicPlayerAspectDisabled, bool IsMusicPlayer)
+inline bool ShouldRestoreGameAspectAfterHudAndUi(bool UseGameNoHudAspect, bool HudAspectWasDisabled)
 {
-	return UseGameNoHudAspect && MusicPlayerAspectDisabled && !IsMusicPlayer;
+	return UseGameNoHudAspect && HudAspectWasDisabled;
 }
 
 inline float EffectiveAspectRatio(int Mode, int RatioHundredths, int Numerator, int Denominator)

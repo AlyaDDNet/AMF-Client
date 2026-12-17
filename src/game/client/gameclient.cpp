@@ -1014,23 +1014,13 @@ void CGameClient::OnRender()
 	const bool IsActiveGameplay = Client()->State() == IClient::STATE_ONLINE || Client()->State() == IClient::STATE_DEMOPLAYBACK;
 	const bool UseGameNoHudAspect = IsActiveGameplay && !IsAspectRatioBlocked() && g_Config.m_AmfCustomAspectRatioApplyMode == 2;
 	bool HudAspectDisabled = false;
-	bool MusicPlayerAspectDisabled = false;
 
-	// Render all systems. In Game-no-HUD mode, render gameplay in the selected
-	// aspect and switch to the physical window aspect for the HUD and music player.
+	// Render gameplay with the selected aspect, then keep the physical window
+	// aspect for every HUD and UI component that follows it, including chat,
+	// touch controls and the HUD editor.
 	for(auto &pComponent : m_vpAll)
 	{
-		if(AmfAspectRatioPolicy::ShouldRestoreGameAspectAfterMusicPlayer(UseGameNoHudAspect, MusicPlayerAspectDisabled, pComponent == &m_MusicPlayer))
-		{
-			Graphics()->SetScreenAspectOverrideEnabled(true);
-			MusicPlayerAspectDisabled = false;
-		}
-		if(AmfAspectRatioPolicy::ShouldDisableGameAspectForMusicPlayer(UseGameNoHudAspect, pComponent == &m_MusicPlayer))
-		{
-			Graphics()->SetScreenAspectOverrideEnabled(false);
-			MusicPlayerAspectDisabled = true;
-		}
-		if(UseGameNoHudAspect && !HudAspectDisabled && pComponent == &m_Hud)
+		if(AmfAspectRatioPolicy::ShouldDisableGameAspectForHudAndUi(UseGameNoHudAspect, !HudAspectDisabled && pComponent == &m_Hud))
 		{
 			Graphics()->SetScreenAspectOverrideEnabled(false);
 			HudAspectDisabled = true;
@@ -1039,14 +1029,14 @@ void CGameClient::OnRender()
 			m_AmfOptimizer.RenderFpsFogRect();
 		pComponent->OnRender();
 	}
-	if(UseGameNoHudAspect && (HudAspectDisabled || MusicPlayerAspectDisabled))
-		Graphics()->SetScreenAspectOverrideEnabled(true);
 	Ui()->OnRenderTooltip();
 
 	// clear all events/input for this frame
 	Input()->Clear();
 
 	CLineInput::RenderCandidates();
+	if(AmfAspectRatioPolicy::ShouldRestoreGameAspectAfterHudAndUi(UseGameNoHudAspect, HudAspectDisabled))
+		Graphics()->SetScreenAspectOverrideEnabled(true);
 
 	const bool WasNewTick = m_NewTick;
 
