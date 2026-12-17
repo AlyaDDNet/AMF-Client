@@ -6822,3 +6822,11 @@ Advanced
 Unavailable on Android
 == Недоступно на Android
 
+[AMF Client]
+Unavailable on this operating system
+== Недоступно в цій операційній системі
+
+[AMF Client]
+Process priority controls are unavailable on this operating system.
+== Налаштування пріоритету процесів недоступні в цій операційній системі.
+

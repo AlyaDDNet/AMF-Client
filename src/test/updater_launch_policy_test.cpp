@@ -95,11 +95,8 @@ TEST(UpdaterArchivePolicy, SelectsOnlyTheMatchingPlatformReleasePackage)
 	using UpdaterArchivePolicy::EReleasePlatform;
 	EXPECT_GT(UpdaterArchivePolicy::ScoreReleaseAsset("AMFClient-2.1.1-Nova-Portable.zip", EReleasePlatform::WINDOWS_PORTABLE), 0);
 	EXPECT_GT(UpdaterArchivePolicy::ScoreReleaseAsset("AMFClient-2.1.1-Nova-Linux-x86_64.tar.gz", EReleasePlatform::LINUX_X86_64), 0);
-	EXPECT_GT(UpdaterArchivePolicy::ScoreReleaseAsset("AMFClient-2.1.1-Nova-Android.apk", EReleasePlatform::ANDROID_APK), 0);
-	EXPECT_GT(UpdaterArchivePolicy::ScoreReleaseAsset("AMFClient-2.1.1-Nova-Android.zip", EReleasePlatform::ANDROID_APK), 0);
 	EXPECT_LT(UpdaterArchivePolicy::ScoreReleaseAsset("AMFClient-2.1.1-Nova-Linux-aarch64.tar.gz", EReleasePlatform::LINUX_X86_64), 0);
 	EXPECT_LT(UpdaterArchivePolicy::ScoreReleaseAsset("AMFClient-2.1.1-Nova-Portable.zip", EReleasePlatform::LINUX_X86_64), 0);
-	EXPECT_LT(UpdaterArchivePolicy::ScoreReleaseAsset("AMFClient-2.1.1-Nova-Debug-Android.apk", EReleasePlatform::ANDROID_APK), 0);
 }
 
 TEST(UpdaterArchivePolicy, MigrationDeletesSteamImportLibraryOnlyWhenNotInValidManifest)

@@ -26,10 +26,6 @@
 #include <string>
 #include <vector>
 
-#if defined(CONF_PLATFORM_ANDROID)
-#include <android/android_main.h>
-#endif
-
 #if !defined(CONF_HEADLESS_CLIENT) && defined(CONF_FAMILY_WINDOWS)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -42,8 +38,6 @@ namespace
 constexpr const char *PRODUCTION_RELEASES_URL = "https://api.github.com/repos/AlyaDDNet/AMF-Client/releases?per_page=10";
 #if defined(CONF_FAMILY_WINDOWS)
 constexpr const char *UPDATE_ARCHIVE_PATH = "update/amfclient-release.zip";
-#elif defined(CONF_PLATFORM_ANDROID)
-constexpr const char *UPDATE_ARCHIVE_PATH = "update/amfclient-release.apk";
 #elif defined(CONF_PLATFORM_LINUX)
 constexpr const char *UPDATE_ARCHIVE_PATH = "update/amfclient-release.tar.gz";
 #else
@@ -74,8 +68,6 @@ int ScoreArchiveAsset(const char *pAssetName)
 {
 #if defined(CONF_FAMILY_WINDOWS)
 	return pAssetName ? UpdaterArchivePolicy::ScoreReleaseAsset(pAssetName, UpdaterArchivePolicy::EReleasePlatform::WINDOWS_PORTABLE) : -1;
-#elif defined(CONF_PLATFORM_ANDROID)
-	return pAssetName ? UpdaterArchivePolicy::ScoreReleaseAsset(pAssetName, UpdaterArchivePolicy::EReleasePlatform::ANDROID_APK) : -1;
 #elif defined(CONF_PLATFORM_LINUX)
 	return pAssetName ? UpdaterArchivePolicy::ScoreReleaseAsset(pAssetName, UpdaterArchivePolicy::EReleasePlatform::LINUX_X86_64) : -1;
 #else
@@ -413,32 +405,26 @@ void CUpdater::ParseReleaseTask()
 
 void CUpdater::StartArchiveDownload()
 {
+#if defined(CONF_PLATFORM_ANDROID)
+	// Android updates are distributed as manually installed, signed APKs.
+	// Keep the interface implementation inert and do not fetch APKs here.
+	return;
+#else
 	ResetTask();
 	m_bApplyLaunched = false;
-#if defined(CONF_PLATFORM_ANDROID)
-	str_copy(m_aArchivePath, StrEndsWithNoCase(m_aArchiveName, ".zip") ? "update/amfclient-release.zip" : "update/amfclient-release.apk", sizeof(m_aArchivePath));
-#else
 	str_copy(m_aArchivePath, UPDATE_ARCHIVE_PATH, sizeof(m_aArchivePath));
-#endif
-#if defined(CONF_PLATFORM_ANDROID)
-	m_pStorage->RemoveFile(m_aArchivePath, IStorage::TYPE_SAVE);
-#else
 	m_pStorage->RemoveBinaryFile(m_aArchivePath);
-#endif
 	SetStatus(m_aArchiveName);
 	SetPercent(0);
 	SetCurrentState(IUpdater::DOWNLOADING);
 	m_TaskKind = ETaskKind::DOWNLOAD_ARCHIVE;
-#if defined(CONF_PLATFORM_ANDROID)
-	m_pCurrentTask = HttpGetFile(m_aArchiveUrl, m_pStorage, m_aArchivePath, IStorage::TYPE_SAVE);
-#else
 	m_pCurrentTask = HttpGetFile(m_aArchiveUrl, m_pStorage, m_aArchivePath, IStorage::TYPE_ABSOLUTE);
-#endif
 	m_pCurrentTask->HeaderString("User-Agent", CLIENT_NAME);
 	m_pCurrentTask->MaxResponseSize(512ll * 1024ll * 1024ll);
 	m_pCurrentTask->Timeout(CTimeout{10000, 0, 500, 10});
 	m_pCurrentTask->IpResolve(IPRESOLVE::V4);
 	m_pHttp->Run(m_pCurrentTask);
+#endif
 }
 
 bool CUpdater::LaunchUpdaterAndQuit()
@@ -474,21 +460,6 @@ bool CUpdater::LaunchUpdaterAndQuit()
 	}
 	CloseHandle(static_cast<HANDLE>(UpdaterProcess));
 	m_pClient->Quit();
-	return true;
-#elif defined(CONF_PLATFORM_ANDROID)
-	char aArchivePath[IO_MAX_PATH_LENGTH];
-	m_pStorage->GetCompletePath(IStorage::TYPE_SAVE, m_aArchivePath, aArchivePath, sizeof(aArchivePath));
-	if(!m_pStorage->FileExists(m_aArchivePath, IStorage::TYPE_SAVE))
-	{
-		SetStatus("Downloaded Android update package is missing");
-		return false;
-	}
-	if(!AndroidRequestVerifiedUpdateInstall(aArchivePath))
-	{
-		SetStatus("Could not open the Android system installer");
-		return false;
-	}
-	SetStatus("Confirm the update in the Android system installer");
 	return true;
 #elif defined(CONF_PLATFORM_LINUX)
 	char aArchivePath[IO_MAX_PATH_LENGTH];
@@ -581,6 +552,10 @@ void CUpdater::ApplyUpdateAndRestart()
 
 void CUpdater::Update()
 {
+#if defined(CONF_PLATFORM_ANDROID)
+	// No automatic check, download, or installation is performed on Android.
+	return;
+#else
 	if(m_bAutoCheckPending && m_pHttp && GetCurrentState() == CLEAN)
 	{
 		m_bAutoCheckPending = false;
@@ -609,32 +584,18 @@ void CUpdater::Update()
 	else if(m_TaskKind == ETaskKind::DOWNLOAD_ARCHIVE)
 	{
 		char aArchivePath[IO_MAX_PATH_LENGTH];
-		int ArchiveStorageType = IStorage::TYPE_ABSOLUTE;
-#if defined(CONF_PLATFORM_ANDROID)
-		ArchiveStorageType = IStorage::TYPE_SAVE;
-		m_pStorage->GetCompletePath(ArchiveStorageType, m_aArchivePath, aArchivePath, sizeof(aArchivePath));
-#else
 		m_pStorage->GetBinaryPath(m_aArchivePath, aArchivePath, sizeof(aArchivePath));
-#endif
 		SHA256_DIGEST ActualDigest{};
 		char aActualDigest[SHA256_MAXSTRSIZE];
-#if defined(CONF_PLATFORM_ANDROID)
-		const char *pArchiveHashPath = m_aArchivePath;
-#else
 		const char *pArchiveHashPath = aArchivePath;
-#endif
 		const bool DigestMatches = m_aArchiveDigest[0] != '\0' &&
-			m_pStorage->CalculateHashes(pArchiveHashPath, ArchiveStorageType, &ActualDigest);
+			m_pStorage->CalculateHashes(pArchiveHashPath, IStorage::TYPE_ABSOLUTE, &ActualDigest);
 		if(DigestMatches)
 			sha256_str(ActualDigest, aActualDigest, sizeof(aActualDigest));
 		ResetTask();
 		if(!DigestMatches || !UpdaterArchivePolicy::MatchesSha256Hex(m_aArchiveDigest, aActualDigest))
 		{
-#if defined(CONF_PLATFORM_ANDROID)
-			m_pStorage->RemoveFile(m_aArchivePath, IStorage::TYPE_SAVE);
-#else
 			m_pStorage->RemoveBinaryFile(m_aArchivePath);
-#endif
 			SetStatus("Downloaded update failed SHA-256 verification");
 			SetCurrentState(IUpdater::FAIL);
 			return;
@@ -643,4 +604,5 @@ void CUpdater::Update()
 		SetStatus(m_aArchiveName[0] != '\0' ? m_aArchiveName : "AMF Client update");
 		SetCurrentState(IUpdater::NEED_RESTART);
 	}
+#endif
 }

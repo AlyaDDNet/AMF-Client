@@ -240,7 +240,8 @@ for name, expected_commands in before["configs"].items():
         raise SystemExit(f"User config file was removed: {name}")
     missing = Counter(tuple(command) for command in expected_commands) - cfg_semantics(path)
     if missing:
-        raise SystemExit(f"User config values, binds or HUD layout changed in {name}: {list(missing)[:5]}")
+        missing_keys = sorted({command[0] for command in missing if command})
+        raise SystemExit(f"User config values, binds or HUD layout changed in {name}; affected setting names: {missing_keys[:10]}")
 if before["impact_history"] is not None:
     current_impact = after["impact_history"]
     if current_impact is None or not json_contains(before["impact_history"], current_impact):

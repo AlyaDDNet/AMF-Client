@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import io
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -72,6 +73,10 @@ def make_install(root: Path, updater: Path, case: str) -> Path:
 def run_case(base: Path, helper_source: Path, case: str) -> None:
 	root = base / case
 	client = make_install(root, helper_source, case)
+	profile_history = base / f"{case}-user-profile" / "amf_impact" / "history.json"
+	profile_history.parent.mkdir(parents=True)
+	profile_history.write_text(json.dumps({"runs": [{"id": "isolated-impact-fixture", "rating": 42, "falls": 3}]}), encoding="utf-8")
+	impact_before = hashlib.sha256(profile_history.read_bytes()).digest()
 	archive = root / ARCHIVE_RELATIVE
 	archive.parent.mkdir(parents=True)
 	files = {
@@ -136,6 +141,8 @@ def run_case(base: Path, helper_source: Path, case: str) -> None:
 		raise SystemExit("pax: long PAX pathname was not installed")
 	if (base / "escape.txt").exists():
 		raise SystemExit(f"{case}: archive traversal wrote outside the install")
+	if hashlib.sha256(profile_history.read_bytes()).digest() != impact_before:
+		raise SystemExit(f"{case}: updater modified isolated user Impact history outside the installation")
 
 
 def main() -> None:
@@ -147,7 +154,7 @@ def main() -> None:
 		base = Path(temporary)
 		for case in ("valid", "pax", "legacy-no-manifest", "launch-failure", "bad-sha256", "corrupt", "traversal", "symlink"):
 			run_case(base, updater, case)
-	print("Linux Updater V2 install/rollback, manifest cleanup, file markers, SHA-256, traversal, symlink and user-data checks passed")
+	print("Linux Updater V2 install/rollback, manifest cleanup, file markers, SHA-256, traversal, symlink, CFG/assets, and isolated Impact-history preservation checks passed")
 
 
 if __name__ == "__main__":

@@ -4228,24 +4228,36 @@ void CGameClient::ConchainLanguageUpdate(IConsole::IResult *pResult, void *pUser
 
 void CGameClient::ConchainAmfHighPriority(IConsole::IResult *pResult, void *pUserData, IConsole::FCommandCallback pfnCallback, void *pCallbackUserData)
 {
-	pfnCallback(pResult, pCallbackUserData);
 	CGameClient *pGameClient = static_cast<CGameClient *>(pUserData);
+#if defined(CONF_PLATFORM_LINUX) || defined(CONF_PLATFORM_ANDROID)
+	if(pResult->NumArguments() && pGameClient->m_AmfConfigPersistenceInitialized)
+		return;
+	#endif
+	pfnCallback(pResult, pCallbackUserData);
 	if(pResult->NumArguments())
 		pGameClient->ApplyAmfProcessPriority();
 }
 
 void CGameClient::ConchainAmfDiscordLowPriority(IConsole::IResult *pResult, void *pUserData, IConsole::FCommandCallback pfnCallback, void *pCallbackUserData)
 {
-	pfnCallback(pResult, pCallbackUserData);
 	CGameClient *pGameClient = static_cast<CGameClient *>(pUserData);
+#if defined(CONF_PLATFORM_LINUX) || defined(CONF_PLATFORM_ANDROID)
+	if(pResult->NumArguments() && pGameClient->m_AmfConfigPersistenceInitialized)
+		return;
+	#endif
+	pfnCallback(pResult, pCallbackUserData);
 	if(pResult->NumArguments() && pGameClient->m_AmfConfigPersistenceInitialized)
 		pGameClient->UpdateAmfProcessPriorityTargets();
 }
 
 void CGameClient::ConchainAmfSpotifySoundCloudLowPriority(IConsole::IResult *pResult, void *pUserData, IConsole::FCommandCallback pfnCallback, void *pCallbackUserData)
 {
-	pfnCallback(pResult, pCallbackUserData);
 	CGameClient *pGameClient = static_cast<CGameClient *>(pUserData);
+#if defined(CONF_PLATFORM_LINUX) || defined(CONF_PLATFORM_ANDROID)
+	if(pResult->NumArguments() && pGameClient->m_AmfConfigPersistenceInitialized)
+		return;
+	#endif
+	pfnCallback(pResult, pCallbackUserData);
 	if(pResult->NumArguments() && pGameClient->m_AmfConfigPersistenceInitialized)
 		pGameClient->UpdateAmfProcessPriorityTargets();
 }

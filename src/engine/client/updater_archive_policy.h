@@ -11,7 +11,6 @@ enum class EReleasePlatform
 {
 	WINDOWS_PORTABLE,
 	LINUX_X86_64,
-	ANDROID_APK,
 };
 
 inline int ScoreReleaseAsset(std::string_view AssetName, EReleasePlatform Platform)
@@ -35,14 +34,6 @@ inline int ScoreReleaseAsset(std::string_view AssetName, EReleasePlatform Platfo
 			Lower.size() < 7 || Lower.substr(Lower.size() - 7) != ".tar.gz")
 			return -1;
 		return 120;
-	case EReleasePlatform::ANDROID_APK:
-		if(Lower.find("android") == std::string::npos)
-			return -1;
-		if(Lower.size() >= 4 && Lower.substr(Lower.size() - 4) == ".apk")
-			return 120;
-		if(Lower.size() >= 4 && Lower.substr(Lower.size() - 4) == ".zip")
-			return 110;
-		return -1;
 	}
 	return -1;
 }

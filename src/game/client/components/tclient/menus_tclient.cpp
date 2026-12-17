@@ -3351,7 +3351,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			Content = GeneralRightColumn;
 		CUIRect PriorityCard, PriorityContent;
 		const float PriorityUnavailableHeight =
-#if defined(CONF_PLATFORM_ANDROID)
+#if defined(CONF_PLATFORM_ANDROID) || defined(CONF_PLATFORM_LINUX)
 			MarginExtraSmall + LineSize;
 #else
 			0.0f;
@@ -3361,18 +3361,18 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		PriorityCard.Margin(8.0f, &PriorityContent);
 		PriorityContent.HSplitTop(HeadlineHeight, &Label, &PriorityContent);
 		Ui()->DoLabel(&Label, TCLocalize("System", "AMF Client"), HeadlineFontSize, TEXTALIGN_ML);
-#if defined(CONF_PLATFORM_ANDROID)
+#if defined(CONF_PLATFORM_ANDROID) || defined(CONF_PLATFORM_LINUX)
 		PriorityContent.HSplitTop(MarginExtraSmall, nullptr, &PriorityContent);
 		PriorityContent.HSplitTop(LineSize, &Label, &PriorityContent);
 		SLabelProperties PriorityUnavailableProperties;
 		PriorityUnavailableProperties.SetColor(ColorRGBA(0.62f, 0.64f, 0.68f, 1.0f));
-		Ui()->DoLabel(&Label, TCLocalize("Unavailable on Android", "AMF Client"), 11.0f, TEXTALIGN_ML, PriorityUnavailableProperties);
+		Ui()->DoLabel(&Label, TCLocalize("Unavailable on this operating system", "AMF Client"), 11.0f, TEXTALIGN_ML, PriorityUnavailableProperties);
 #endif
 		PriorityContent.HSplitTop(MarginExtraSmall, nullptr, &PriorityContent);
 		PriorityContent.HSplitTop(LineSize, &Button, &PriorityContent);
 		static CButtonContainer s_AmfHighPriorityButton;
 		AmfSettingsSearch::DrawItemHighlight(&g_Config.m_AmfHighPriority, &Button);
-		#if defined(CONF_PLATFORM_ANDROID)
+#if defined(CONF_PLATFORM_ANDROID) || defined(CONF_PLATFORM_LINUX)
 		DoButton_CheckBox_Common(&s_AmfHighPriorityButton, TCLocalize("High Priority DDNet", "AMF Client"), g_Config.m_AmfHighPriority ? "X" : "", &Button, 0);
 		Button.Draw(ColorRGBA(0.32f, 0.33f, 0.36f, 0.28f), IGraphics::CORNER_ALL, 3.0f);
 		#else
@@ -3391,13 +3391,17 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		Ui()->DoToolTip(
 			&s_AmfHighPriorityButton,
 			&Button,
-			TCLocalize("Sets only the AMF Client process to Windows High priority while enabled.", "AMF Client"));
+	#if defined(CONF_PLATFORM_LINUX) || defined(CONF_PLATFORM_ANDROID)
+			TCLocalize("Process priority controls are unavailable on this operating system.", "AMF Client")
+#else
+			TCLocalize("Sets only the AMF Client process to Windows High priority while enabled.", "AMF Client")
+#endif);
 
 		PriorityContent.HSplitTop(MarginExtraSmall, nullptr, &PriorityContent);
 		PriorityContent.HSplitTop(LineSize, &Button, &PriorityContent);
 		static CButtonContainer s_AmfDiscordLowPriorityButton;
 		AmfSettingsSearch::DrawItemHighlight(&g_Config.m_AmfDiscordLowPriority, &Button);
-		#if defined(CONF_PLATFORM_ANDROID)
+#if defined(CONF_PLATFORM_ANDROID) || defined(CONF_PLATFORM_LINUX)
 		DoButton_CheckBox_Common(&s_AmfDiscordLowPriorityButton, TCLocalize("Low Priority Discord", "AMF Client"), g_Config.m_AmfDiscordLowPriority ? "X" : "", &Button, 0);
 		Button.Draw(ColorRGBA(0.32f, 0.33f, 0.36f, 0.28f), IGraphics::CORNER_ALL, 3.0f);
 		#else
@@ -3414,13 +3418,17 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		Ui()->DoToolTip(
 			&s_AmfDiscordLowPriorityButton,
 			&Button,
-			TCLocalize("Sets only Discord.exe processes to Windows Low priority while enabled.", "AMF Client"));
+	#if defined(CONF_PLATFORM_LINUX) || defined(CONF_PLATFORM_ANDROID)
+			TCLocalize("Process priority controls are unavailable on this operating system.", "AMF Client")
+#else
+			TCLocalize("Sets only Discord.exe processes to Windows Low priority while enabled.", "AMF Client")
+#endif);
 
 		PriorityContent.HSplitTop(MarginExtraSmall, nullptr, &PriorityContent);
 		PriorityContent.HSplitTop(LineSize, &Button, &PriorityContent);
 		static CButtonContainer s_AmfSpotifySoundCloudLowPriorityButton;
 		AmfSettingsSearch::DrawItemHighlight(&g_Config.m_AmfSpotifySoundCloudLowPriority, &Button);
-		#if defined(CONF_PLATFORM_ANDROID)
+#if defined(CONF_PLATFORM_ANDROID) || defined(CONF_PLATFORM_LINUX)
 		DoButton_CheckBox_Common(&s_AmfSpotifySoundCloudLowPriorityButton, TCLocalize("Low Priority Spotify | SoundCloud", "AMF Client"), g_Config.m_AmfSpotifySoundCloudLowPriority ? "X" : "", &Button, 0);
 		Button.Draw(ColorRGBA(0.32f, 0.33f, 0.36f, 0.28f), IGraphics::CORNER_ALL, 3.0f);
 		#else
@@ -3437,7 +3445,11 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		Ui()->DoToolTip(
 			&s_AmfSpotifySoundCloudLowPriorityButton,
 			&Button,
-			TCLocalize("Sets Spotify.exe and the SoundCloud desktop app to Windows Low priority while enabled.", "AMF Client"));
+	#if defined(CONF_PLATFORM_LINUX) || defined(CONF_PLATFORM_ANDROID)
+			TCLocalize("Process priority controls are unavailable on this operating system.", "AMF Client")
+#else
+			TCLocalize("Sets Spotify.exe and the SoundCloud desktop app to Windows Low priority while enabled.", "AMF Client")
+#endif);
 
 		const bool FocusModeEnabled = g_Config.m_AmfFocusMode != 0;
 		const float FocusModeDetailsHeight = 9.0f * (MarginExtraSmall + LineSize);
