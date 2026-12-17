@@ -121,7 +121,7 @@ env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u al
   HOME="$TEST/profile" XDG_DATA_HOME="$TEST/profile/.local/share" \
   AMF_TEST_FIXTURE_CA="$CERT" LD_PRELOAD="$KIT/fixture/linux_fixture_ca.so" \
   CURL_CA_BUNDLE="$CERT" SSL_CERT_FILE="$CERT" \
-  "$TEST/install/DDNet"
+  /usr/bin/env bash -c 'cd "$1" && exec "$2"' _ "$TEST/install" "$TEST/install/DDNet"
 echo "The original client closed. Check that the updater reopened 2.1.1, verify it, then close the relaunched client."
 read -r -p "Press Enter only after closing the relaunched client to verify files and clean up: " _
 python3 "$KIT/verify-linux-updater.py" verify-update --test-root "$TEST" --before "$TEST/profile-before.json"

@@ -618,8 +618,13 @@ void CUpdater::Update()
 #endif
 		SHA256_DIGEST ActualDigest{};
 		char aActualDigest[SHA256_MAXSTRSIZE];
+#if defined(CONF_PLATFORM_ANDROID)
+		const char *pArchiveHashPath = m_aArchivePath;
+#else
+		const char *pArchiveHashPath = aArchivePath;
+#endif
 		const bool DigestMatches = m_aArchiveDigest[0] != '\0' &&
-			m_pStorage->CalculateHashes(m_aArchivePath, ArchiveStorageType, &ActualDigest);
+			m_pStorage->CalculateHashes(pArchiveHashPath, ArchiveStorageType, &ActualDigest);
 		if(DigestMatches)
 			sha256_str(ActualDigest, aActualDigest, sizeof(aActualDigest));
 		ResetTask();

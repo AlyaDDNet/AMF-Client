@@ -18,6 +18,7 @@ on:
       - scripts/ci/test_music_player_mpris_contract.py
       - src/test/music_player_controls_test.cpp
       - scripts/ci/linux_fixture_ca.c
+      - scripts/ci/test_updater_archive_hash_path.py
 
 permissions:
   contents: read
@@ -33,6 +34,8 @@ jobs:
           submodules: recursive
       - name: Guard Linux MPRIS Player capability contract
         run: python3 scripts/ci/test_music_player_mpris_contract.py
+      - name: Guard updater archive hash path outside install working directory
+        run: python3 scripts/ci/test_updater_archive_hash_path.py
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Linux build and package audit dependencies
         run: |
