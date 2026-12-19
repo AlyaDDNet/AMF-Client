@@ -22,6 +22,15 @@ TEST(DemoPlayerRender, LocalFrozenSkinTracksPredictedFreezeAndNaturalUnfreeze)
 	EXPECT_FALSE(PlayerRenderState::IsFrozenForSkin(false, true, 0, true));
 }
 
+TEST(DemoPlayerRender, InputTicksDoNotSwitchLocalSkinEarly)
+{
+	EXPECT_EQ(PlayerRenderState::LocalSkinFreezeEnd(true, 1, 0), 0);
+	EXPECT_EQ(PlayerRenderState::LocalSkinFreezeEnd(true, 1, 42), 42);
+	EXPECT_EQ(PlayerRenderState::LocalSkinFreezeEnd(true, 0, 0), 0);
+	EXPECT_EQ(PlayerRenderState::LocalSkinFreezeEnd(false, 42, 0), 42);
+	EXPECT_EQ(PlayerRenderState::LocalSkinFreezeEnd(false, 0, 42), 0);
+}
+
 TEST(DemoPlayerRender, DemoAndRemoteFrozenSkinsUseSnapshotState)
 {
 	EXPECT_TRUE(PlayerRenderState::IsFrozenForSkin(true, true, 0, true));

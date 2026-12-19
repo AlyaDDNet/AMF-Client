@@ -1792,8 +1792,10 @@ void CPlayers::OnRender()
 			if(GameClient()->m_aClients[i].m_Predicted.m_Invincible)
 				aRenderInfo[i].m_TeeRenderFlags |= TEE_EFFECT_SPARKLE;
 
-			Frozen = PlayerRenderState::IsFrozenForSkin(DemoPlayback, true,
-				GameClient()->m_aClients[i].m_Predicted.m_FreezeEnd, false);
+			const auto &ClientData = GameClient()->m_aClients[i];
+			const int SkinFreezeEnd = PlayerRenderState::LocalSkinFreezeEnd(g_Config.m_AmfInputMode != AMF_INPUTS_OFF,
+				ClientData.m_Predicted.m_FreezeEnd, ClientData.m_RegularPredicted.m_FreezeEnd);
+			Frozen = PlayerRenderState::IsFrozenForSkin(DemoPlayback, true, SkinFreezeEnd, false);
 		}
 		else
 		{
