@@ -5,6 +5,7 @@
 #include <engine/shared/config.h>
 #include <game/client/components/hud_layout.h>
 #include <game/client/components/amf_indicator_policy.h>
+#include <game/client/components/amf_key_indicator_layout.h>
 
 #include <algorithm>
 #include <memory>
@@ -280,4 +281,33 @@ TEST(AmfIndicatorPolicy, DemoUsesOnlyValidRecordedPlayers)
 	EXPECT_EQ(ResolveTarget(true, false, false, -1, -1, 3, 64), 3);
 	EXPECT_EQ(ResolveTarget(true, false, true, -1, -1, 3, 64), NONE);
 	EXPECT_EQ(ResolveTarget(true, false, false, -1, 64, -1, 64), NONE);
+}
+
+TEST(AmfKeyIndicatorLayout, FitsEveryVisibilityCombination)
+{
+	using namespace AmfKeyIndicatorLayout;
+	constexpr float Key = 21.0f;
+	constexpr float Gap = 1.12f;
+	const auto Default = Calculate(true, true, true, true, Key, Gap);
+	EXPECT_FLOAT_EQ(Default.m_Width, 3 * Key + 2 * Gap);
+	EXPECT_FLOAT_EQ(Default.m_Height, 4 * Key + 3 * Gap);
+	const auto ADOnly = Calculate(true, false, false, false, Key, Gap);
+	EXPECT_FLOAT_EQ(ADOnly.m_Width, 2 * Key + Gap);
+	EXPECT_FLOAT_EQ(ADOnly.m_Height, Key);
+	EXPECT_TRUE(ADOnly.m_aCells[A].m_Visible);
+	EXPECT_TRUE(ADOnly.m_aCells[D].m_Visible);
+	EXPECT_FALSE(ADOnly.m_aCells[W].m_Visible);
+	for(int Mask = 0; Mask < 16; ++Mask)
+	{
+		const auto Layout = Calculate(Mask & 1, Mask & 2, Mask & 4, Mask & 8, Key, Gap);
+		for(const auto &Cell : Layout.m_aCells)
+		{
+			if(!Cell.m_Visible)
+				continue;
+			EXPECT_GE(Cell.m_X, 0.0f);
+			EXPECT_GE(Cell.m_Y, 0.0f);
+			EXPECT_LE(Cell.m_X + Cell.m_Width, Layout.m_Width + 0.001f);
+			EXPECT_LE(Cell.m_Y + Key, Layout.m_Height + 0.001f);
+		}
+	}
 }

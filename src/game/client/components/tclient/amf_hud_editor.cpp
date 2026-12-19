@@ -37,7 +37,7 @@ namespace
 	constexpr float SETTINGS_POPUP_WIDTH = 210.0f;
 	constexpr float SETTINGS_POPUP_HEIGHT = 174.0f;
 	constexpr float MUSIC_PLAYER_SETTINGS_POPUP_HEIGHT = 208.0f;
-	constexpr float KEY_INDICATOR_SETTINGS_POPUP_HEIGHT = 194.0f;
+	constexpr float KEY_INDICATOR_SETTINGS_POPUP_HEIGHT = 274.0f;
 	constexpr float MOUSE_INDICATOR_SETTINGS_POPUP_HEIGHT = 228.0f;
 
 	// Mirrors CUi::SPopupMenu::POPUP_BORDER + POPUP_MARGIN, which we can't reach directly
@@ -974,6 +974,18 @@ CUi::EPopupMenuFunctionResult CAmfHudEditor::PopupModuleSettings(void *pContext,
 		View.HSplitTop(16.0f, &ShowCpsButton, &View);
 		if(pThis->GameClient()->m_Menus.DoButton_CheckBox(&pThis->m_KeyIndicatorShowCpsButton, TCLocalize("Show CPS", "AMF Client"), g_Config.m_AmfKeyIndicatorShowCps, &ShowCpsButton))
 			g_Config.m_AmfKeyIndicatorShowCps ^= 1;
+		const char *apOptionNames[] = {TCLocalize("Show A/D", "AMF Client"), TCLocalize("Show W/S", "AMF Client"),
+			TCLocalize("Show Space", "AMF Client"), TCLocalize("Show mouse buttons", "AMF Client")};
+		int *apOptionValues[] = {&g_Config.m_AmfKeyIndicatorShowAD, &g_Config.m_AmfKeyIndicatorShowWS,
+			&g_Config.m_AmfKeyIndicatorShowSpace, &g_Config.m_AmfKeyIndicatorShowMouseButtons};
+		for(int i = 0; i < 4; ++i)
+		{
+			CUIRect Option;
+			View.HSplitTop(4.0f, nullptr, &View);
+			View.HSplitTop(16.0f, &Option, &View);
+			if(pThis->GameClient()->m_Menus.DoButton_CheckBox(&pThis->m_aKeyIndicatorOptions[i], apOptionNames[i], *apOptionValues[i], &Option))
+				*apOptionValues[i] ^= 1;
+		}
 	}
 	if(IsMouseIndicator)
 	{

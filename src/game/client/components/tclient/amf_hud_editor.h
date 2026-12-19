@@ -89,6 +89,7 @@ private:
 	CButtonContainer m_MusicPlayerOldStyleButton;
 	CButtonContainer m_MusicPlayerNewStyleButton;
 	CButtonContainer m_KeyIndicatorShowCpsButton;
+	CButtonContainer m_aKeyIndicatorOptions[4];
 	CButtonContainer m_KeyIndicatorDefaultStyleButton;
 	CButtonContainer m_KeyIndicatorMinecraftStyleButton;
 	CButtonContainer m_MouseIndicatorArrowButton;

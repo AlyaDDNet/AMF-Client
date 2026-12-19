@@ -4369,8 +4369,8 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			DependentSettingsDuration,
 			AnimateDependentSettings);
 		// Style is deliberately exposed only from the HUD Editor. The regular
-		// Visuals page keeps the two display toggles for the Key Indicator family here.
-		constexpr float FullKeyIndicatorSettingsHeight = 2.0f * (MarginExtraSmall + LineSize);
+		// Visuals contains the display toggles for the Key Indicator family.
+		constexpr float FullKeyIndicatorSettingsHeight = 6.0f * (MarginExtraSmall + LineSize);
 		const bool KeyIndicatorSettingsVisible = s_KeyIndicatorSettingsSection.IsVisible();
 		const float KeyIndicatorSettingsHeight = KeyIndicatorSettingsVisible ?
 			std::round(FullKeyIndicatorSettingsHeight * KeyIndicatorSettingsProgress / UiPixelSize) * UiPixelSize :
@@ -4475,6 +4475,31 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 					TextRender()->SetRenderFlags(0);
 				}
 				Ui()->DoLabel(&CheckLabel, TCLocalize("Show Mouse Indicator", "AMF Client"), CheckBox.h * CUi::ms_FontmodHeight, TEXTALIGN_ML);
+			}
+			static CButtonContainer s_aKeyIndicatorOptions[4];
+			const char *apOptionNames[] = {TCLocalize("Show A/D", "AMF Client"), TCLocalize("Show W/S", "AMF Client"),
+				TCLocalize("Show Space", "AMF Client"), TCLocalize("Show mouse buttons", "AMF Client")};
+			int *apOptionValues[] = {&g_Config.m_AmfKeyIndicatorShowAD, &g_Config.m_AmfKeyIndicatorShowWS,
+				&g_Config.m_AmfKeyIndicatorShowSpace, &g_Config.m_AmfKeyIndicatorShowMouseButtons};
+			for(int i = 0; i < 4; ++i)
+			{
+				KeyIndicatorSettingsContent.HSplitTop(MarginExtraSmall, nullptr, &KeyIndicatorSettingsContent);
+				KeyIndicatorSettingsContent.HSplitTop(LineSize, &Button, &KeyIndicatorSettingsContent);
+				if(KeyIndicatorSettingsInteractive)
+					DoButton_CheckBoxAutoVMarginAndSet(&s_aKeyIndicatorOptions[i], apOptionNames[i], apOptionValues[i], &Button, LineSize);
+				else
+				{
+					if(Ui()->CheckActiveItem(&s_aKeyIndicatorOptions[i]))
+						Ui()->SetActiveItem(nullptr);
+					CUIRect CheckBox, CheckLabel;
+					Button.VSplitLeft(Button.h, &CheckBox, &CheckLabel);
+					CheckLabel.VSplitLeft(5.0f, nullptr, &CheckLabel);
+					CheckBox.Margin(2.0f, &CheckBox);
+					CheckBox.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, 0.25f * KeyIndicatorSettingsProgress), IGraphics::CORNER_ALL, 3.0f);
+					if(*apOptionValues[i])
+						Ui()->DoLabel(&CheckBox, "X", CheckBox.h * CUi::ms_FontmodHeight, TEXTALIGN_MC);
+					Ui()->DoLabel(&CheckLabel, apOptionNames[i], CheckBox.h * CUi::ms_FontmodHeight, TEXTALIGN_ML);
+				}
 			}
 			TextRender()->TextColor(OldKeyIndicatorTextColor);
 			TextRender()->TextOutlineColor(OldKeyIndicatorOutlineColor);

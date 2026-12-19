@@ -64,9 +64,9 @@ constexpr SExpectedConfig s_aExpectedAmf[] = {
 #undef MACRO_CONFIG_STR
 
 #if defined(CONF_DEBUG)
-static_assert(std::size(s_aExpectedAmf) == 358); // Includes debug-only history preview, per-mode input debounce, UI scale migration, and thunderstorm settings.
+static_assert(std::size(s_aExpectedAmf) == 362); // Includes debug-only history preview, per-mode input debounce, UI scale migration, and thunderstorm settings.
 #else
-static_assert(std::size(s_aExpectedAmf) == 357); // cl_impact_history_preview remains debug-only; includes per-mode input debounce, UI scale migration, and thunderstorm settings.
+static_assert(std::size(s_aExpectedAmf) == 361); // cl_impact_history_preview remains debug-only; includes per-mode input debounce, UI scale migration, and thunderstorm settings.
 #endif
 static_assert(std::size(s_aExpectedTClient) == 185);
 

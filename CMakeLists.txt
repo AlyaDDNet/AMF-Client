@@ -2916,6 +2916,7 @@ if(CLIENT)
     components/hud.cpp
     components/hud.h
     components/hud_layout.cpp
+    components/amf_key_indicator_layout.h
     components/amf_indicator_policy.h
     components/hud_layout.h
     components/important_alert.cpp

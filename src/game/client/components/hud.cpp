@@ -2,6 +2,7 @@
 /* If you are missing that file, acquire a complete release at teeworlds.com.                */
 #include "hud.h"
 #include "amf_indicator_policy.h"
+#include "amf_key_indicator_layout.h"
 #include "hud_layout.h"
 
 #include "binds.h"
@@ -42,9 +43,6 @@ struct SAmfKeyIndicatorKey
 {
 	int m_Key;
 	const char *m_pLabel;
-	float m_X;
-	float m_Y;
-	float m_W;
 };
 
 constexpr int AMF_KEY_INDICATOR_STYLE_DEFAULT = 0;
@@ -2799,11 +2797,11 @@ HudLayout::SModuleRect CHud::GetAmfKeyIndicatorBounds() const
 	const float Scale = Layout.m_Scale / 100.0f;
 	const float KeySize = 21.0f * Scale;
 	const float Gap = 1.12f * Scale;
-	const float Width = 3.0f * KeySize + 2.0f * Gap;
-	const float KeyHeight = 4.0f * KeySize + 3.0f * Gap;
-	// CPS is rendered inside the existing LMB/RMB cells in both font modes, so
-	// it has no effect on the authoritative editor/drag bounds.
-	const float Height = KeyHeight;
+	const auto Keys = AmfKeyIndicatorLayout::Calculate(g_Config.m_AmfKeyIndicatorShowAD != 0,
+		g_Config.m_AmfKeyIndicatorShowWS != 0, g_Config.m_AmfKeyIndicatorShowSpace != 0,
+		g_Config.m_AmfKeyIndicatorShowMouseButtons != 0, KeySize, Gap);
+	const float Width = Keys.m_Width;
+	const float Height = Keys.m_Height;
 	return HudLayout::ClampRectToScreen({
 		Layout.m_X,
 		Layout.m_Y,
@@ -2914,7 +2912,9 @@ void CHud::RenderAmfKeyIndicator()
 	const bool ShowCps = g_Config.m_AmfKeyIndicatorShowCps != 0;
 	const float KeySize = 21.0f * Scale;
 	const float Gap = 1.12f * Scale;
-	const float Width = 3.0f * KeySize + 2.0f * Gap;
+	const auto KeyLayout = AmfKeyIndicatorLayout::Calculate(g_Config.m_AmfKeyIndicatorShowAD != 0,
+		g_Config.m_AmfKeyIndicatorShowWS != 0, g_Config.m_AmfKeyIndicatorShowSpace != 0,
+		g_Config.m_AmfKeyIndicatorShowMouseButtons != 0, KeySize, Gap);
 	const HudLayout::SModuleRect Bounds = GetAmfKeyIndicatorBounds();
 	const float X = Bounds.m_X;
 	const float Y = Bounds.m_Y;
@@ -2974,39 +2974,24 @@ void CHud::RenderAmfKeyIndicator()
 	}
 
 	const SAmfKeyIndicatorKey aKeys[] = {
-		{KEY_W, "W", KeySize + Gap, 0.0f, KeySize},
-		{KEY_A, "A", 0.0f, KeySize + Gap, KeySize},
-		{KEY_S, "S", KeySize + Gap, KeySize + Gap, KeySize},
-		{KEY_D, "D", 2.0f * (KeySize + Gap), KeySize + Gap, KeySize},
-		{KEY_MOUSE_1, "LMB", 0.0f, 2.0f * (KeySize + Gap), (Width - Gap) * 0.5f},
-		{KEY_MOUSE_2, "RMB", (Width + Gap) * 0.5f, 2.0f * (KeySize + Gap), (Width - Gap) * 0.5f},
-		{KEY_SPACE, "", 0.0f, 3.0f * (KeySize + Gap), Width},
+		{KEY_W, "W"}, {KEY_A, "A"}, {KEY_S, "S"}, {KEY_D, "D"},
+		{KEY_MOUSE_1, "LMB"}, {KEY_MOUSE_2, "RMB"}, {KEY_SPACE, ""},
 	};
+	static_assert(std::size(aKeys) == AmfKeyIndicatorLayout::NUM_KEYS);
 	auto RenderKeys = [&]() {
-		for(const auto &Key : aKeys)
+		for(size_t i = 0; i < std::size(aKeys); ++i)
 		{
+			const auto &Key = aKeys[i];
+			const auto &Cell = KeyLayout.m_aCells[i];
+			if(!Cell.m_Visible)
+				continue;
 			const char *pCpsText = nullptr;
 			if(ShowCps && Key.m_Key == KEY_MOUSE_1)
 				pCpsText = aMouseCps[0];
 			else if(ShowCps && Key.m_Key == KEY_MOUSE_2)
 				pCpsText = aMouseCps[1];
-			// Action names do not imply that the remote player uses these bindings.
-			const char *pLabel = Key.m_pLabel;
-			if(!Local)
-			{
-				switch(Key.m_Key)
-				{
-				case KEY_W:
-				case KEY_S: pLabel = "-"; break;
-				case KEY_A: pLabel = "Left"; break;
-				case KEY_D: pLabel = "Right"; break;
-				case KEY_SPACE: pLabel = "Jump"; break;
-				case KEY_MOUSE_1: pLabel = "Attack"; break;
-				case KEY_MOUSE_2: pLabel = "Hook"; break;
-				}
-			}
-			const float KeyOpacity = !Local && (pObserved == nullptr || Key.m_Key == KEY_W || Key.m_Key == KEY_S) ? Opacity * 0.45f : Opacity;
-			DrawAmfKeyIndicatorKey(Graphics(), TextRender(), X + Key.m_X, Y + Key.m_Y, Key.m_W, KeySize, IsIndicatorInputActive(Key.m_Key), KeyOpacity, pLabel, HudStyle, pCpsText);
+			DrawAmfKeyIndicatorKey(Graphics(), TextRender(), X + Cell.m_X, Y + Cell.m_Y, Cell.m_Width, KeySize,
+				IsIndicatorInputActive(Key.m_Key), Opacity, Key.m_pLabel, HudStyle, pCpsText);
 		}
 	};
 

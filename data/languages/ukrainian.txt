@@ -6830,3 +6830,19 @@ Unavailable on this operating system
 Process priority controls are unavailable on this operating system.
 == Налаштування пріоритету процесів недоступні в цій операційній системі.
 
+[AMF Client]
+Show A/D
+== Показати A/D
+
+[AMF Client]
+Show W/S
+== Показати W/S
+
+[AMF Client]
+Show Space
+== Показати пробіл
+
+[AMF Client]
+Show mouse buttons
+== Показати кнопки миші
+
