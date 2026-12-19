@@ -14,6 +14,12 @@ constexpr bool IsFrozenForSkin(bool DemoPlayback, bool IsLocalPlayer, int Predic
 	return ShouldUsePredictedFreezeState(DemoPlayback, IsLocalPlayer) ? PredictedFreezeEnd != 0 : SnapshotFrozen;
 }
 
+// Extra input prediction ticks must not switch the local tee's skin early.
+constexpr int LocalSkinFreezeEnd(bool InputEnabled, int PredictedFreezeEnd, int RegularPredictedFreezeEnd)
+{
+	return InputEnabled ? RegularPredictedFreezeEnd : PredictedFreezeEnd;
+}
+
 constexpr bool HasVisibleServerTee(bool CharacterActive, bool PreviousPlayerInfoAvailable, bool PlayerInfoAvailable)
 {
 	return CharacterActive && PreviousPlayerInfoAvailable && PlayerInfoAvailable;
