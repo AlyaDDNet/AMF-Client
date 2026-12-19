@@ -66,6 +66,8 @@ class CHud : public CComponent
 	int m_aAmfKeyIndicatorCps[2] = {};
 	IGraphics::CTextureHandle m_AmfMouseIndicatorTexture;
 	IGraphics::CTextureHandle m_AmfMouseIndicatorWhiteTexture;
+	int m_AmfIndicatorTarget = -2;
+	int m_AmfIndicatorAttackTick = -1;
 	int64_t m_AmfMouseIndicatorMouse1EndTime = 0;
 	int64_t m_AmfMouseIndicatorWheelUpEndTime = 0;
 	int64_t m_AmfMouseIndicatorWheelDownEndTime = 0;
@@ -139,8 +141,7 @@ class CHud : public CComponent
 	void RenderLocalTime(float x);
 	void RenderAmfKeyIndicator();
 	void RenderAmfMouseIndicator();
-	int GetAmfMouseIndicatorTrackedClientId() const;
-	const CNetObj_PlayerInput *GetAmfMouseIndicatorTrackedInput() const;
+	void UpdateAmfIndicatorTarget();
 	bool GetAmfMouseIndicatorTrackedAim(int TrackedClientId, float Intra, vec2 &OutAim) const;
 
 	static constexpr float MOVEMENT_INFORMATION_LINE_HEIGHT = 8.0f;

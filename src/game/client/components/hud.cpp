@@ -1,6 +1,7 @@
 /* (c) Magnus Auvinen. See licence.txt in the root of the distribution for more information. */
 /* If you are missing that file, acquire a complete release at teeworlds.com.                */
 #include "hud.h"
+#include "amf_indicator_policy.h"
 #include "hud_layout.h"
 
 #include "binds.h"
@@ -282,18 +283,6 @@ bool IsAmfMouseIndicatorButtonPressed(IInput *pInput, int MouseButton)
 	}
 }
 
-bool IsAmfMouseIndicatorButtonPressed(const CNetObj_PlayerInput *pInput, int MouseButton)
-{
-	if(pInput == nullptr)
-		return false;
-	switch(MouseButton)
-	{
-	case 1: return (pInput->m_Fire & 1) != 0;
-	case 2: return pInput->m_Hook != 0;
-	default: return false;
-	}
-}
-
 bool IsAmfMouseIndicatorWheelActive(int WheelDir, int64_t Now, int64_t WheelUpEndTime, int64_t WheelDownEndTime)
 {
 	switch(WheelDir)
@@ -301,18 +290,6 @@ bool IsAmfMouseIndicatorWheelActive(int WheelDir, int64_t Now, int64_t WheelUpEn
 	case 1: return WheelUpEndTime > Now;
 	case 2: return WheelDownEndTime > Now;
 	default: return WheelUpEndTime > Now || WheelDownEndTime > Now;
-	}
-}
-
-bool IsAmfMouseIndicatorButtonPressedFromCharacter(const CNetObj_Character *pPrevCharacter, const CNetObj_Character *pCharacter, int MouseButton, int64_t Now, int64_t Mouse1EndTime)
-{
-	if(pCharacter == nullptr)
-		return false;
-	switch(MouseButton)
-	{
-	case 1: return Mouse1EndTime > Now || (pPrevCharacter != nullptr && pPrevCharacter->m_AttackTick != pCharacter->m_AttackTick);
-	case 2: return pCharacter->m_HookState != HOOK_IDLE;
-	default: return false;
 	}
 }
 
@@ -2611,7 +2588,10 @@ void CHud::OnRender()
 		if(g_Config.m_ClShowRecord)
 			RenderRecord();
 		if(!(FocusModeActive && HideUiInFocusMode))
-			RenderAmfKeyIndicator();
+			{
+				UpdateAmfIndicatorTarget();
+				RenderAmfKeyIndicator();
+			}
 		if(!(FocusModeActive && HideUiInFocusMode))
 			RenderAmfMouseIndicator();
 	}
@@ -2938,24 +2918,27 @@ void CHud::RenderAmfKeyIndicator()
 	const HudLayout::SModuleRect Bounds = GetAmfKeyIndicatorBounds();
 	const float X = Bounds.m_X;
 	const float Y = Bounds.m_Y;
+	const bool Local = m_AmfIndicatorTarget == AmfIndicatorPolicy::LOCAL;
+	const CNetObj_Character *pObserved = m_AmfIndicatorTarget >= 0 ?
+		&GameClient()->m_Snap.m_aCharacters[m_AmfIndicatorTarget].m_Cur : nullptr;
 	auto IsIndicatorInputActive = [&](int Key) {
-		bool Active = Input()->KeyIsPressed(Key);
-#if defined(CONF_PLATFORM_ANDROID)
-		const CNetObj_PlayerInput &TouchInput = GameClient()->m_Controls.m_aInputData[g_Config.m_ClDummy];
+		if(Local)
+			return Input()->KeyIsPressed(Key);
+		if(pObserved == nullptr)
+			return false;
+		// Snapshots expose actions, not the physical keys bound to them.
 		switch(Key)
 		{
-		case KEY_A: Active = Active || TouchInput.m_Direction < 0; break;
-		case KEY_D: Active = Active || TouchInput.m_Direction > 0; break;
-		case KEY_MOUSE_1: Active = Active || (TouchInput.m_Fire & 1) != 0; break;
-		case KEY_MOUSE_2: Active = Active || TouchInput.m_Hook != 0; break;
-		case KEY_SPACE: Active = Active || TouchInput.m_Jump != 0; break;
-		default: break;
+		case KEY_A: return pObserved->m_Direction < 0;
+		case KEY_D: return pObserved->m_Direction > 0;
+		case KEY_SPACE: return (pObserved->m_Jumped & 1) != 0;
+		case KEY_MOUSE_1: return m_AmfMouseIndicatorMouse1EndTime > time_get();
+		case KEY_MOUSE_2: return pObserved->m_HookState == HOOK_FLYING || pObserved->m_HookState == HOOK_GRABBED;
+		default: return false;
 		}
-#endif
-		return Active;
 	};
 
-	if(ShowCps)
+	if(ShowCps && Local)
 	{
 		const int64_t Now = time_get();
 		const bool aMousePressed[] = {IsIndicatorInputActive(KEY_MOUSE_1), IsIndicatorInputActive(KEY_MOUSE_2)};
@@ -2979,10 +2962,15 @@ void CHud::RenderAmfKeyIndicator()
 	}
 
 	char aMouseCps[2][24] = {};
-	if(ShowCps)
+	if(ShowCps && Local)
 	{
 		str_format(aMouseCps[0], sizeof(aMouseCps[0]), "%d CPS", m_aAmfKeyIndicatorCps[0]);
 		str_format(aMouseCps[1], sizeof(aMouseCps[1]), "%d CPS", m_aAmfKeyIndicatorCps[1]);
+	}
+	else if(ShowCps)
+	{
+		str_copy(aMouseCps[0], "- CPS", sizeof(aMouseCps[0]));
+		str_copy(aMouseCps[1], "- CPS", sizeof(aMouseCps[1]));
 	}
 
 	const SAmfKeyIndicatorKey aKeys[] = {
@@ -3002,7 +2990,23 @@ void CHud::RenderAmfKeyIndicator()
 				pCpsText = aMouseCps[0];
 			else if(ShowCps && Key.m_Key == KEY_MOUSE_2)
 				pCpsText = aMouseCps[1];
-			DrawAmfKeyIndicatorKey(Graphics(), TextRender(), X + Key.m_X, Y + Key.m_Y, Key.m_W, KeySize, IsIndicatorInputActive(Key.m_Key), Opacity, Key.m_pLabel, HudStyle, pCpsText);
+			// Action names do not imply that the remote player uses these bindings.
+			const char *pLabel = Key.m_pLabel;
+			if(!Local)
+			{
+				switch(Key.m_Key)
+				{
+				case KEY_W:
+				case KEY_S: pLabel = "-"; break;
+				case KEY_A: pLabel = "Left"; break;
+				case KEY_D: pLabel = "Right"; break;
+				case KEY_SPACE: pLabel = "Jump"; break;
+				case KEY_MOUSE_1: pLabel = "Attack"; break;
+				case KEY_MOUSE_2: pLabel = "Hook"; break;
+				}
+			}
+			const float KeyOpacity = !Local && (pObserved == nullptr || Key.m_Key == KEY_W || Key.m_Key == KEY_S) ? Opacity * 0.45f : Opacity;
+			DrawAmfKeyIndicatorKey(Graphics(), TextRender(), X + Key.m_X, Y + Key.m_Y, Key.m_W, KeySize, IsIndicatorInputActive(Key.m_Key), KeyOpacity, pLabel, HudStyle, pCpsText);
 		}
 	};
 
@@ -3017,45 +3021,42 @@ void CHud::RenderAmfKeyIndicator()
 		RenderKeys();
 }
 
-int CHud::GetAmfMouseIndicatorTrackedClientId() const
+void CHud::UpdateAmfIndicatorTarget()
 {
-#if defined(CONF_PLATFORM_LINUX)
-	// Some servers send spectator information even while the local player is
-	// playing. Prefer the local input when the local player is actually active.
 	const auto &Snap = GameClient()->m_Snap;
 	const int LocalId = Snap.m_LocalClientId;
-	if(Client()->State() != IClient::STATE_DEMOPLAYBACK && Snap.m_pLocalInfo != nullptr &&
-		Snap.m_pLocalInfo->m_Team != TEAM_SPECTATORS && in_range(LocalId, 0, MAX_CLIENTS - 1) &&
-		!GameClient()->m_aClients[LocalId].m_Paused && !GameClient()->m_aClients[LocalId].m_Spec)
-		return -1;
-#endif
-	if(Client()->State() == IClient::STATE_DEMOPLAYBACK)
+	const bool LocalPlaying = Snap.m_pLocalInfo != nullptr && Snap.m_pLocalInfo->m_Team != TEAM_SPECTATORS &&
+		AmfIndicatorPolicy::ValidClient(LocalId, MAX_CLIENTS) &&
+		!GameClient()->m_aClients[LocalId].m_Paused && !GameClient()->m_aClients[LocalId].m_Spec;
+	int Target = AmfIndicatorPolicy::ResolveTarget(Client()->State() == IClient::STATE_DEMOPLAYBACK,
+		LocalPlaying, Snap.m_SpecInfo.m_Active, Snap.m_SpecInfo.m_SpectatorId,
+		GameClient()->m_DemoSpecId, LocalId, MAX_CLIENTS);
+	if(Target >= 0 && !Snap.m_aCharacters[Target].m_Active)
+		Target = AmfIndicatorPolicy::NONE;
+
+	if(Target != m_AmfIndicatorTarget)
 	{
-		if(!GameClient()->m_Snap.m_SpecInfo.m_Active &&
-			in_range(GameClient()->m_Snap.m_LocalClientId, 0, MAX_CLIENTS - 1) &&
-			GameClient()->m_Snap.m_aCharacters[GameClient()->m_Snap.m_LocalClientId].m_Active)
-
-			return GameClient()->m_Snap.m_LocalClientId;
-		if(GameClient()->m_DemoSpecId > SPEC_FREEVIEW && GameClient()->m_DemoSpecId < MAX_CLIENTS)
-			return GameClient()->m_DemoSpecId;
+		m_AmfIndicatorTarget = Target;
+		m_AmfIndicatorAttackTick = -1;
+		m_AmfMouseIndicatorMouse1EndTime = 0;
+		m_AmfMouseIndicatorWheelUpEndTime = 0;
+		m_AmfMouseIndicatorWheelDownEndTime = 0;
+		for(int Button = 0; Button < 2; ++Button)
+		{
+			m_aAmfKeyIndicatorMousePressed[Button] = false;
+			m_aAmfKeyIndicatorClickTimeOffsets[Button] = 0;
+			m_aAmfKeyIndicatorCps[Button] = 0;
+			for(auto &Time : m_aaAmfKeyIndicatorClickTimes[Button])
+				Time = 0;
+		}
 	}
-
-	if(!GameClient()->m_Snap.m_SpecInfo.m_Active)
-		return -1;
-	const int SpectatorId = GameClient()->m_Snap.m_SpecInfo.m_SpectatorId;
-	if(SpectatorId <= SPEC_FREEVIEW || SpectatorId >= MAX_CLIENTS)
-		return -1;
-	return SpectatorId;
-}
-
-const CNetObj_PlayerInput *CHud::GetAmfMouseIndicatorTrackedInput() const
-{
-	const int SpectatorId = GetAmfMouseIndicatorTrackedClientId();
-	if(SpectatorId < 0)
-		return nullptr;
-	if(CCharacter *pCharacter = GameClient()->m_GameWorld.GetCharacterById(SpectatorId))
-		return pCharacter->LatestInput();
-	return nullptr;
+	if(Target >= 0)
+	{
+		const int AttackTick = Snap.m_aCharacters[Target].m_Cur.m_AttackTick;
+		if(m_AmfIndicatorAttackTick >= 0 && AttackTick > m_AmfIndicatorAttackTick)
+			m_AmfMouseIndicatorMouse1EndTime = time_get() + time_freq() * AMF_MOUSE_INDICATOR_HIGHLIGHT_MS / 1000;
+		m_AmfIndicatorAttackTick = AttackTick;
+	}
 }
 
 bool CHud::GetAmfMouseIndicatorTrackedAim(int TrackedClientId, float Intra, vec2 &OutAim) const
@@ -3114,44 +3115,27 @@ void CHud::RenderAmfMouseIndicator()
 	const float Scale = GetAmfMouseIndicatorScale(Layout);
 	const int64_t Now = time_get();
 	const int64_t HighlightDuration = time_freq() * AMF_MOUSE_INDICATOR_HIGHLIGHT_MS / 1000;
-	const int TrackedClientId = GetAmfMouseIndicatorTrackedClientId();
-	const bool HasTrackedPlayer = TrackedClientId >= 0;
-	const CNetObj_PlayerInput *pTrackedInput = GetAmfMouseIndicatorTrackedInput();
-#if defined(CONF_PLATFORM_ANDROID)
-	const CNetObj_PlayerInput *pLocalTouchInput = &GameClient()->m_Controls.m_aInputData[g_Config.m_ClDummy];
-#else
-	const CNetObj_PlayerInput *pLocalTouchInput = nullptr;
-#endif
-	const CNetObj_Character *pTrackedCharacter = HasTrackedPlayer && GameClient()->m_Snap.m_aCharacters[TrackedClientId].m_Active ?
+	const bool Local = m_AmfIndicatorTarget == AmfIndicatorPolicy::LOCAL;
+	const int TrackedClientId = m_AmfIndicatorTarget;
+	const CNetObj_Character *pTrackedCharacter = TrackedClientId >= 0 ?
 		&GameClient()->m_Snap.m_aCharacters[TrackedClientId].m_Cur : nullptr;
-	const CNetObj_Character *pPrevTrackedCharacter = HasTrackedPlayer && GameClient()->m_Snap.m_aCharacters[TrackedClientId].m_Active ?
-		&GameClient()->m_Snap.m_aCharacters[TrackedClientId].m_Prev : nullptr;
 
-	if(!HasTrackedPlayer && pTrackedInput == nullptr)
+	if(Local)
 	{
 		if(Input()->KeyPress(KEY_MOUSE_WHEEL_UP))
 			m_AmfMouseIndicatorWheelUpEndTime = Now + HighlightDuration;
 		if(Input()->KeyPress(KEY_MOUSE_WHEEL_DOWN))
 			m_AmfMouseIndicatorWheelDownEndTime = Now + HighlightDuration;
 	}
-	if(HasTrackedPlayer && pTrackedInput == nullptr && pTrackedCharacter != nullptr && pPrevTrackedCharacter != nullptr &&
-		pPrevTrackedCharacter->m_AttackTick != pTrackedCharacter->m_AttackTick)
-	{
-		m_AmfMouseIndicatorMouse1EndTime = Now + HighlightDuration;
-	}
 
 	vec2 AimOffset(0.0f, 0.0f);
 	float AimRotation = 0.0f;
 	bool MouseMoved = false;
 	vec2 Aim(0.0f, 0.0f);
-	if(pTrackedInput != nullptr)
-		Aim = vec2((float)pTrackedInput->m_TargetX, (float)pTrackedInput->m_TargetY);
-	else if(HasTrackedPlayer)
-		GetAmfMouseIndicatorTrackedAim(TrackedClientId, Client()->IntraGameTick(g_Config.m_ClDummy), Aim);
-	else if(pLocalTouchInput != nullptr)
-		Aim = vec2((float)pLocalTouchInput->m_TargetX, (float)pLocalTouchInput->m_TargetY);
-	else
+	if(Local)
 		Aim = GameClient()->m_Controls.m_aMousePos[g_Config.m_ClDummy];
+	else if(pTrackedCharacter != nullptr)
+		GetAmfMouseIndicatorTrackedAim(TrackedClientId, Client()->IntraGameTick(g_Config.m_ClDummy), Aim);
 	const float MaxDistance = std::max(GameClient()->m_Controls.GetMaxMouseDistance(), 0.001f);
 	float Length = length(Aim);
 	if(Length > 0.001f)
@@ -3176,14 +3160,18 @@ void CHud::RenderAmfMouseIndicator()
 			Active = true;
 			break;
 		case EAmfMouseIndicatorInputKind::MOUSE_BUTTON:
-			Active = HasTrackedPlayer ?
-				(pTrackedInput != nullptr ? IsAmfMouseIndicatorButtonPressed(pTrackedInput, Element.m_MouseButton) :
-					IsAmfMouseIndicatorButtonPressedFromCharacter(pPrevTrackedCharacter, pTrackedCharacter, Element.m_MouseButton, Now, m_AmfMouseIndicatorMouse1EndTime)) :
-				(pLocalTouchInput != nullptr ? IsAmfMouseIndicatorButtonPressed(pLocalTouchInput, Element.m_MouseButton) :
-					IsAmfMouseIndicatorButtonPressed(Input(), Element.m_MouseButton));
+			if(Local)
+				Active = IsAmfMouseIndicatorButtonPressed(Input(), Element.m_MouseButton);
+			else if(pTrackedCharacter != nullptr)
+			{
+				if(Element.m_MouseButton == 1)
+					Active = m_AmfMouseIndicatorMouse1EndTime > Now;
+				else if(Element.m_MouseButton == 2)
+					Active = pTrackedCharacter->m_HookState == HOOK_FLYING || pTrackedCharacter->m_HookState == HOOK_GRABBED;
+			}
 			break;
 		case EAmfMouseIndicatorInputKind::WHEEL:
-			Active = IsAmfMouseIndicatorWheelActive(Element.m_WheelDir, Now, m_AmfMouseIndicatorWheelUpEndTime, m_AmfMouseIndicatorWheelDownEndTime);
+			Active = Local && IsAmfMouseIndicatorWheelActive(Element.m_WheelDir, Now, m_AmfMouseIndicatorWheelUpEndTime, m_AmfMouseIndicatorWheelDownEndTime);
 			break;
 		case EAmfMouseIndicatorInputKind::MOUSE_MOVE:
 			Active = MouseMoved;

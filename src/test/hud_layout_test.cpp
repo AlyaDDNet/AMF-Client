@@ -4,6 +4,7 @@
 #include <engine/console.h>
 #include <engine/shared/config.h>
 #include <game/client/components/hud_layout.h>
+#include <game/client/components/amf_indicator_policy.h>
 
 #include <algorithm>
 #include <memory>
@@ -257,4 +258,26 @@ TEST(HudLayout, CanonicalDefaultsAndPersistenceRoundTrips)
 	HudLayout::ResetSettings(HudLayout::MODULE_GAME_TIMER);
 	HudLayout::ResetSettings(HudLayout::MODULE_KILLFEED);
 	HudLayout::ResetSettings(HudLayout::MODULE_FINISH_PREDICTION);
+}
+
+TEST(AmfIndicatorPolicy, SwitchesBetweenLocalPlayersAndFreeView)
+{
+	using namespace AmfIndicatorPolicy;
+	constexpr int MAX = 64;
+	EXPECT_EQ(ResolveTarget(false, true, true, 7, -1, 3, MAX), LOCAL);
+	EXPECT_EQ(ResolveTarget(false, false, true, 7, -1, 3, MAX), 7);
+	EXPECT_EQ(ResolveTarget(false, false, true, 12, -1, 3, MAX), 12);
+	EXPECT_EQ(ResolveTarget(false, false, true, -1, -1, 3, MAX), NONE);
+	EXPECT_EQ(ResolveTarget(false, false, true, MAX, -1, 3, MAX), NONE);
+	EXPECT_EQ(ResolveTarget(false, true, true, 12, -1, 3, MAX), LOCAL);
+	EXPECT_EQ(ResolveTarget(false, false, false, -1, -1, -1, MAX), NONE);
+}
+
+TEST(AmfIndicatorPolicy, DemoUsesOnlyValidRecordedPlayers)
+{
+	using namespace AmfIndicatorPolicy;
+	EXPECT_EQ(ResolveTarget(true, true, true, 5, 9, 3, 64), 9);
+	EXPECT_EQ(ResolveTarget(true, false, false, -1, -1, 3, 64), 3);
+	EXPECT_EQ(ResolveTarget(true, false, true, -1, -1, 3, 64), NONE);
+	EXPECT_EQ(ResolveTarget(true, false, false, -1, 64, -1, 64), NONE);
 }
