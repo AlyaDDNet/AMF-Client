@@ -430,6 +430,8 @@ namespace HudLayout
 				return;
 			EnsureRuntimeLayouts();
 			const EModule Module = (EModule)ModuleIndex;
+			if(!IsAvailable(Module))
+				return;
 			SModuleLayout Layout = gs_aRuntimeModuleLayouts[Module];
 			Layout.m_X = pResult->GetFloat(1);
 			Layout.m_Y = pResult->GetFloat(2);
@@ -504,9 +506,18 @@ namespace HudLayout
 		return HasPositionOverrideInternal(Module);
 	}
 
+	bool IsAvailable(EModule Module)
+	{
+#if defined(CONF_PLATFORM_ANDROID)
+		if(Module == MODULE_KEYSTROKES_KEYBOARD || Module == MODULE_KEYSTROKES_MOUSE)
+			return false;
+#endif
+		return Module >= 0 && Module < MODULE_COUNT;
+	}
+
 	bool IsEditableModule(EModule Module)
 	{
-		return Module >= 0 && Module < MODULE_COUNT && Module != MODULE_SPECTATOR_COUNT;
+		return IsAvailable(Module) && Module != MODULE_SPECTATOR_COUNT;
 	}
 
 	const char *Name(EModule Module)
@@ -561,6 +572,8 @@ namespace HudLayout
 
 	void SetEnabled(EModule Module, bool Enabled)
 	{
+		if(!IsAvailable(Module))
+			return;
 		EnsureRuntimeLayouts();
 		if(HasCanonicalEnableConfig(Module))
 			SetCanonicalEnabled(Module, Enabled);
@@ -569,6 +582,8 @@ namespace HudLayout
 
 	bool IsEnabled(EModule Module)
 	{
+		if(!IsAvailable(Module))
+			return false;
 		EnsureRuntimeLayouts();
 		return CanonicalEnabled(Module, gs_aRuntimeModuleLayouts[Module].m_Enabled);
 	}
@@ -589,6 +604,8 @@ namespace HudLayout
 
 	void ResetSettings(EModule Module)
 	{
+		if(!IsAvailable(Module))
+			return;
 		EnsureRuntimeLayouts();
 		gs_aRuntimeModuleLayouts[Module] = gs_aModuleLayouts[Module];
 		if(HasCanonicalEnableConfig(Module))

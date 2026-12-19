@@ -609,7 +609,7 @@ void CAmfHudEditor::CollectModuleVisuals(SModuleVisual *pOut, int &Count) const
 	Count = 0;
 
 	auto AddModule = [&](HudLayout::EModule Module) {
-		if(Count >= MAX_MODULE_VISUALS)
+		if(Count >= MAX_MODULE_VISUALS || !HudLayout::IsAvailable(Module))
 			return;
 		pOut[Count++] = GetModuleVisual(Module);
 	};

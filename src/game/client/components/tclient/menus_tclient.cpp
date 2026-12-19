@@ -4341,8 +4341,26 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			BlockedProperties.SetColor(ColorRGBA(1.0f, 0.4f, 0.4f, 1.0f));
 			Ui()->DoLabel(&Label, TCLocalize("Unavailable while camera zoom is disabled", "AMF Client"), 11.0f, TEXTALIGN_ML, BlockedProperties);
 		}
+#if defined(CONF_PLATFORM_ANDROID)
+		const bool KeyIndicatorEnabled = false;
+#else
 		const bool KeyIndicatorEnabled = g_Config.m_AmfKeyIndicator != 0;
+#endif
 		auto RenderKeyIndicatorCard = [&]() {
+#if defined(CONF_PLATFORM_ANDROID)
+		CUIRect Card = BeginVisualCard(VisualRightColumn, VisualCardPadding * 2.0f + HeadlineHeight + MarginSmall + 3.0f * (LineSize + MarginExtraSmall) + LineSize);
+		CUIRect Row;
+		Card.HSplitTop(HeadlineHeight, &Row, &Card);
+		Ui()->DoLabel(&Row, TCLocalize("Key Indicator", "AMF Client"), HeadlineFontSize, TEXTALIGN_ML);
+		SLabelProperties DisabledProperties;
+		DisabledProperties.SetColor(ColorRGBA(0.62f, 0.64f, 0.68f, 1.0f));
+		for(const char *pLabel : {TCLocalize("Enable", "AMF Client"), TCLocalize("Show CPS", "AMF Client"), TCLocalize("Show Mouse Indicator", "AMF Client"), TCLocalize("Unavailable on this operating system", "AMF Client")})
+		{
+			Card.HSplitTop(MarginExtraSmall, nullptr, &Card);
+			Card.HSplitTop(LineSize, &Row, &Card);
+			Ui()->DoLabel(&Row, pLabel, std::min(FontSize, 11.0f), TEXTALIGN_ML, DisabledProperties);
+		}
+#else
 		static CButtonContainer s_AmfKeyIndicatorButton;
 		static CSmoothUiSectionAnimation s_KeyIndicatorSettingsSection;
 		float KeyIndicatorSettingsProgress = s_KeyIndicatorSettingsSection.Update(
@@ -4470,6 +4488,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			static CButtonContainer s_AmfKeyIndicatorHudEditorButton;
 			RenderModuleHudEditorButton(KeyIndicatorHudEditorButton, &s_AmfKeyIndicatorHudEditorButton);
 		}
+#endif
 		};
 
 		auto RenderMusicPlayerCard = [&]() {
@@ -5226,6 +5245,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		constexpr int DependentSettingsDuration = 180;
 		const bool AnimateDependentSettings = g_Config.m_AmfSmoothHud && SmoothHudWindowActive && g_Config.m_AmfAnimMenu;
 		const float UiPixelSize = Ui()->PixelSize();
+		#if !defined(CONF_PLATFORM_LINUX)
 		enum class EKogLookupStage
 		{
 			NONE,
@@ -5320,11 +5340,14 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 
 		static CButtonContainer s_KogSearchButton;
 		static CButtonContainer s_KogStatsToggleButton;
+		#endif
 		static CButtonContainer s_AmfRealHitboxButton;
 		static CButtonContainer s_AmfRealHitboxColorButton;
 		static CButtonContainer s_SmartAfkButton;
 		static CScrollRegion s_MiscScrollRegion;
+		#if !defined(CONF_PLATFORM_LINUX)
 		static bool s_KogStatsExpanded = true;
+		#endif
 		CScrollRegionParams MiscScrollParams;
 		MiscScrollParams.m_ScrollUnit = 40.0f;
 		MiscScrollParams.m_ForceShowScrollbar = false;
@@ -5415,6 +5438,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			TCLocalize("UI scale", "AMF Client"), 50, 110, &CUi::ms_LinearScrollbarScale,
 			CUi::SCROLLBAR_OPTION_DELAYUPDATE, "%");
 
+		#if !defined(CONF_PLATFORM_LINUX)
 		const bool KogHasProfile = s_KogState == 2;
 		static CSmoothUiSectionAnimation s_KogStatsSection;
 		const float KogStatsProgress = s_KogStatsSection.Update(
@@ -5891,6 +5915,29 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			if(ToggleClicked)
 				s_KogStatsExpanded = !s_KogStatsExpanded;
 		}
+
+		#else
+		// Linux keeps the section discoverable without starting KoG requests.
+		CUIRect KogCard = AmfSettingsPolicy::TakeCard(MiscRightColumn, 16.0f + HeadlineHeight + MarginExtraSmall + LineSize + MarginSmall + LineSize);
+		AmfUiTheme::DrawUiBlock(&KogCard, IGraphics::CORNER_ALL, 8.0f);
+		CUIRect KogContent, KogTitle, KogRow, KogNickname, KogSearch, KogStatus;
+		KogCard.Margin(8.0f, &KogContent);
+		KogContent.HSplitTop(HeadlineHeight, &KogTitle, &KogContent);
+		Ui()->DoLabel(&KogTitle, TCLocalize("KoG.tw Player Statistics", "AMF Client"), HeadlineFontSize, TEXTALIGN_ML);
+		KogContent.HSplitTop(MarginExtraSmall, nullptr, &KogContent);
+		KogContent.HSplitTop(LineSize, &KogRow, &KogContent);
+		KogRow.VSplitRight(std::clamp(KogRow.w * 0.28f, 72.0f, 96.0f), &KogNickname, &KogSearch);
+		KogNickname.VSplitRight(MarginSmall, &KogNickname, nullptr);
+		KogNickname.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.18f), IGraphics::CORNER_ALL, 4.0f);
+		KogSearch.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.18f), IGraphics::CORNER_ALL, 4.0f);
+		SLabelProperties DisabledProperties;
+		DisabledProperties.SetColor(ColorRGBA(0.62f, 0.64f, 0.68f, 1.0f));
+		Ui()->DoLabel(&KogNickname, TCLocalize("Nickname", "AMF Client"), FontSize, TEXTALIGN_ML, DisabledProperties);
+		Ui()->DoLabel(&KogSearch, TCLocalize("Search", "AMF Client"), FontSize, TEXTALIGN_MC, DisabledProperties);
+		KogContent.HSplitTop(MarginSmall, nullptr, &KogContent);
+		KogContent.HSplitTop(LineSize, &KogStatus, &KogContent);
+		Ui()->DoLabel(&KogStatus, TCLocalize("Unavailable on this operating system", "AMF Client"), std::min(FontSize, 11.0f), TEXTALIGN_ML, DisabledProperties);
+		#endif
 
 		static CButtonContainer s_AmfClientIndicatorButton;
 		static bool s_IndicatorSettingsAutoScrollRequested = false;

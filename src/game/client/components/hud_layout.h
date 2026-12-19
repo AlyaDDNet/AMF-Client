@@ -90,6 +90,9 @@ namespace HudLayout
 		STYLE_COUNT,
 	};
 
+	// Whether this module is supported on the current platform.
+	bool IsAvailable(EModule Module);
+
 	// Modules whose position/scale/enabled state can be edited in the HUD editor.
 	bool IsEditableModule(EModule Module);
 	const char *Name(EModule Module);

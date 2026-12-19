@@ -2899,6 +2899,9 @@ HudLayout::SModuleRect CHud::GetLocalTimeBounds() const
 
 void CHud::RenderAmfKeyIndicator()
 {
+#if defined(CONF_PLATFORM_ANDROID)
+	return;
+#endif
 	const auto Layout = HudLayout::Get(HudLayout::MODULE_KEYSTROKES_KEYBOARD, m_Width, m_Height);
 	const bool VisibleTarget = HudLayout::IsEnabled(HudLayout::MODULE_KEYSTROKES_KEYBOARD);
 	if(g_Config.m_AmfSmoothHud)
@@ -3016,6 +3019,16 @@ void CHud::RenderAmfKeyIndicator()
 
 int CHud::GetAmfMouseIndicatorTrackedClientId() const
 {
+#if defined(CONF_PLATFORM_LINUX)
+	// Some servers send spectator information even while the local player is
+	// playing. Prefer the local input when the local player is actually active.
+	const auto &Snap = GameClient()->m_Snap;
+	const int LocalId = Snap.m_LocalClientId;
+	if(Client()->State() != IClient::STATE_DEMOPLAYBACK && Snap.m_pLocalInfo != nullptr &&
+		Snap.m_pLocalInfo->m_Team != TEAM_SPECTATORS && in_range(LocalId, 0, MAX_CLIENTS - 1) &&
+		!GameClient()->m_aClients[LocalId].m_Paused && !GameClient()->m_aClients[LocalId].m_Spec)
+		return -1;
+#endif
 	if(Client()->State() == IClient::STATE_DEMOPLAYBACK)
 	{
 		if(!GameClient()->m_Snap.m_SpecInfo.m_Active &&
@@ -3084,6 +3097,9 @@ bool CHud::GetAmfMouseIndicatorTrackedAim(int TrackedClientId, float Intra, vec2
 
 void CHud::RenderAmfMouseIndicator()
 {
+#if defined(CONF_PLATFORM_ANDROID)
+	return;
+#endif
 	if(!HudLayout::IsEnabled(HudLayout::MODULE_KEYSTROKES_MOUSE))
 		return;
 	const bool WhitePressed = std::clamp(g_Config.m_AmfMouseIndicatorPressedColor, 0, 1) == 1;
