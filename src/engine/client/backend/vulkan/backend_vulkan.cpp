@@ -2324,7 +2324,7 @@ protected:
 		}
 	}
 
-	void ExecuteMemoryCommandBuffer()
+	[[nodiscard]] bool ExecuteMemoryCommandBuffer()
 	{
 		if(m_vUsedMemoryCommandBuffer[m_CurImageIndex])
 		{
@@ -2336,11 +2336,20 @@ protected:
 
 			SubmitInfo.commandBufferCount = 1;
 			SubmitInfo.pCommandBuffers = &MemoryCommandBuffer;
-			vkQueueSubmit(m_VKGraphicsQueue, 1, &SubmitInfo, VK_NULL_HANDLE);
-			vkQueueWaitIdle(m_VKGraphicsQueue);
+			VkResult Result = vkQueueSubmit(m_VKGraphicsQueue, 1, &SubmitInfo, VK_NULL_HANDLE);
+			if(Result == VK_SUCCESS)
+				Result = vkQueueWaitIdle(m_VKGraphicsQueue);
+			if(Result != VK_SUCCESS)
+			{
+				const char *pError = CheckVulkanCriticalError(Result);
+				LogVulkanFailure("Submitting memory commands", static_cast<int>(Result), m_CanvasWidth, m_CanvasHeight, m_RenderingPaused, m_VKSwapImgAndViewportExtent.m_SwapImageViewport.width, m_VKSwapImgAndViewportExtent.m_SwapImageViewport.height);
+				SetError(EGfxErrorType::GFX_ERROR_TYPE_RENDER_SUBMIT_FAILED, "Submitting memory commands failed.", pError ? pError : "Vulkan queue error.");
+				return false;
+			}
 
 			m_vUsedMemoryCommandBuffer[m_CurImageIndex] = false;
 		}
+		return true;
 	}
 
 	void ClearFrameMemoryUsage()
@@ -2450,11 +2459,8 @@ protected:
 		{
 			const char *pCritErrorMsg = CheckVulkanCriticalError(QueueSubmitRes);
 			LogVulkanFailure("Submitting to graphics queue", static_cast<int>(QueueSubmitRes), m_CanvasWidth, m_CanvasHeight, m_RenderingPaused, m_VKSwapImgAndViewportExtent.m_SwapImageViewport.width, m_VKSwapImgAndViewportExtent.m_SwapImageViewport.height);
-			if(pCritErrorMsg != nullptr)
-			{
-				SetError(EGfxErrorType::GFX_ERROR_TYPE_RENDER_SUBMIT_FAILED, "Submitting to graphics queue failed.", pCritErrorMsg);
-				return false;
-			}
+			SetError(EGfxErrorType::GFX_ERROR_TYPE_RENDER_SUBMIT_FAILED, "Submitting to graphics queue failed.", pCritErrorMsg ? pCritErrorMsg : "Vulkan queue error.");
+			return false;
 		}
 
 		std::swap(m_vBusyAcquireImageSemaphores[m_CurImageIndex], m_AcquireImageSemaphore);
@@ -2479,9 +2485,9 @@ protected:
 			const char *pCritErrorMsg = CheckVulkanCriticalError(QueuePresentRes);
 			if(QueuePresentRes != VK_ERROR_OUT_OF_DATE_KHR)
 				LogVulkanFailure("Presenting graphics queue", static_cast<int>(QueuePresentRes), m_CanvasWidth, m_CanvasHeight, m_RenderingPaused, m_VKSwapImgAndViewportExtent.m_SwapImageViewport.width, m_VKSwapImgAndViewportExtent.m_SwapImageViewport.height);
-			if(pCritErrorMsg != nullptr)
+			if(pCritErrorMsg != nullptr || QueuePresentRes == VK_ERROR_SURFACE_LOST_KHR)
 			{
-				SetError(EGfxErrorType::GFX_ERROR_TYPE_SWAP_FAILED, "Presenting graphics queue failed.", pCritErrorMsg);
+				SetError(EGfxErrorType::GFX_ERROR_TYPE_SWAP_FAILED, "Presenting graphics queue failed.", pCritErrorMsg ? pCritErrorMsg : "Surface lost. Restart the client to recreate it.");
 				return false;
 			}
 		}
@@ -2489,7 +2495,7 @@ protected:
 		return true;
 	}
 
-	[[nodiscard]] bool PrepareFrame()
+	[[nodiscard]] bool PrepareFrame(int RetryCount = 0)
 	{
 		if(m_RecreateSwapChain)
 		{
@@ -2498,13 +2504,17 @@ protected:
 			{
 				log_debug("gfx/vulkan", "Recreating swap chain requested by user (prepare frame).");
 			}
-			RecreateSwapChain();
+			if(RecreateSwapChain() != 0)
+			{
+				SetError(EGfxErrorType::GFX_ERROR_TYPE_SWAP_FAILED, "Recreating swap chain failed.");
+				return false;
+			}
 		}
 
 		auto AcqResult = vkAcquireNextImageKHR(m_VKDevice, m_VKSwapChain, std::numeric_limits<uint64_t>::max(), m_AcquireImageSemaphore, VK_NULL_HANDLE, &m_CurImageIndex);
 		if(AcqResult != VK_SUCCESS)
 		{
-			if(AcqResult == VK_ERROR_OUT_OF_DATE_KHR || m_RecreateSwapChain)
+			if(AcqResult == VK_ERROR_OUT_OF_DATE_KHR || AcqResult == VK_SUBOPTIMAL_KHR)
 			{
 				if(AcqResult != VK_ERROR_OUT_OF_DATE_KHR)
 					LogVulkanFailure("Acquiring next swap-chain image", static_cast<int>(AcqResult), m_CanvasWidth, m_CanvasHeight, m_RenderingPaused, m_VKSwapImgAndViewportExtent.m_SwapImageViewport.width, m_VKSwapImgAndViewportExtent.m_SwapImageViewport.height);
@@ -2513,8 +2523,24 @@ protected:
 				{
 					log_debug("gfx/vulkan", "Recreating swap chain requested by acquire next image (prepare frame).");
 				}
-				RecreateSwapChain();
-				return PrepareFrame();
+				// A suboptimal acquire still returns a usable image and signals the
+				// acquire semaphore. Consume it in the normal submit first.
+				if(AcqResult == VK_SUBOPTIMAL_KHR)
+					m_RecreateSwapChain = true;
+				else
+				{
+					if(RecreateSwapChain() != 0)
+					{
+						SetError(EGfxErrorType::GFX_ERROR_TYPE_SWAP_FAILED, "Recreating swap chain failed.");
+						return false;
+					}
+					if(RetryCount >= 2)
+					{
+						SetError(EGfxErrorType::GFX_ERROR_TYPE_SWAP_FAILED, "Swap chain remains out of date after recreation.");
+						return false;
+					}
+					return PrepareFrame(RetryCount + 1);
+				}
 			}
 			else
 			{
@@ -2528,16 +2554,19 @@ protected:
 				else
 				{
 					LogVulkanFailure("Acquiring next swap-chain image", static_cast<int>(AcqResult), m_CanvasWidth, m_CanvasHeight, m_RenderingPaused, m_VKSwapImgAndViewportExtent.m_SwapImageViewport.width, m_VKSwapImgAndViewportExtent.m_SwapImageViewport.height);
-					if(AcqResult == VK_ERROR_SURFACE_LOST_KHR)
-					{
-						m_RenderingPaused = true;
-						return true;
-					}
+					SetError(EGfxErrorType::GFX_ERROR_TYPE_SWAP_FAILED, "Acquiring next image failed.", "Restart the client to recreate the graphics surface.");
+					return false;
 				}
 			}
 		}
 
-		vkWaitForFences(m_VKDevice, 1, &m_vQueueSubmitFences[m_CurImageIndex], VK_TRUE, std::numeric_limits<uint64_t>::max());
+		VkResult FenceResult = vkWaitForFences(m_VKDevice, 1, &m_vQueueSubmitFences[m_CurImageIndex], VK_TRUE, std::numeric_limits<uint64_t>::max());
+		if(FenceResult != VK_SUCCESS)
+		{
+			const char *pError = CheckVulkanCriticalError(FenceResult);
+			SetError(EGfxErrorType::GFX_ERROR_TYPE_SWAP_FAILED, "Waiting for frame fence failed.", pError ? pError : "Vulkan fence error.");
+			return false;
+		}
 
 		// next frame
 		m_CurFrame++;
@@ -2549,7 +2578,13 @@ protected:
 			auto LastFrame = m_vImageLastFrameCheck[FrameImageIndex];
 			if(m_CurFrame - LastFrame > (uint64_t)m_SwapChainImageCount)
 			{
-				vkWaitForFences(m_VKDevice, 1, &m_vQueueSubmitFences[FrameImageIndex], VK_TRUE, std::numeric_limits<uint64_t>::max());
+				FenceResult = vkWaitForFences(m_VKDevice, 1, &m_vQueueSubmitFences[FrameImageIndex], VK_TRUE, std::numeric_limits<uint64_t>::max());
+				if(FenceResult != VK_SUCCESS)
+				{
+					const char *pError = CheckVulkanCriticalError(FenceResult);
+					SetError(EGfxErrorType::GFX_ERROR_TYPE_SWAP_FAILED, "Waiting for an older frame fence failed.", pError ? pError : "Vulkan fence error.");
+					return false;
+				}
 				ClearFrameData(FrameImageIndex);
 				m_vImageLastFrameCheck[FrameImageIndex] = m_CurFrame;
 			}
@@ -2623,7 +2658,8 @@ protected:
 
 	[[nodiscard]] bool PureMemoryFrame()
 	{
-		ExecuteMemoryCommandBuffer();
+		if(!ExecuteMemoryCommandBuffer())
+			return false;
 
 		// reset streamed data
 		UploadNonFlushedBuffers<false>();
@@ -5868,7 +5904,12 @@ public:
 	int RecreateSwapChain()
 	{
 		int Ret = 0;
-		vkDeviceWaitIdle(m_VKDevice);
+		const VkResult IdleResult = vkDeviceWaitIdle(m_VKDevice);
+		if(IdleResult != VK_SUCCESS)
+		{
+			CheckVulkanCriticalError(IdleResult);
+			return -1;
+		}
 
 		if(IsVerbose())
 		{
