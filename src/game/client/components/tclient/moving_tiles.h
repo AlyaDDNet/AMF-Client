@@ -62,6 +62,7 @@ class CMovingTiles : public CComponent
 
 	bool m_RenderAbove; // hookables are rendered above tilemap, the rest below
 	CEnvelopeState m_EnvEvaluator;
+	bool ApplyGroupState(const CMapItemGroup *pGroup, vec2 Center, float Zoom);
 
 public:
 	CMovingTiles(bool Above) :
@@ -72,6 +73,7 @@ public:
 	void OnStateChange(int NewState, int OldState) override;
 	void OnMapLoad() override;
 	void OnRender() override;
+	void OnRenderPathMarkers();
 	void AccumulatePracticeCollision(int PracticeGameTick, vec2 Position, bool ResolveCurrentPosition, MovingTilesCollision::SOverride &Override) const;
 
 	int Sizeof() const override { return sizeof(*this); }

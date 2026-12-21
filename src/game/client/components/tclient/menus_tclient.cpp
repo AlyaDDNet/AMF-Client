@@ -3323,25 +3323,20 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		const std::array<const char *, 3> aMovingTilesModeNames = {
 			TCLocalize("Off", "AMF Client"),
 			TCLocalize("T Client", "AMF Client"),
-			TCLocalize("Soon...", "AMF Client")};
-		const int MovingTilesMode = std::clamp(g_Config.m_AmfMovingTilesMode, static_cast<int>(AMF_MOVING_TILES_OFF), static_cast<int>(AMF_MOVING_TILES_TCLIENT));
+			TCLocalize("AMF Tiles", "AMF Client")};
+		const int MovingTilesMode = std::clamp(g_Config.m_AmfMovingTilesMode, static_cast<int>(AMF_MOVING_TILES_OFF), static_cast<int>(AMF_MOVING_TILES_AMF_TILES));
 		CUIRect MovingTilesButtons = Button;
 		const float MovingTilesButtonSpacing = 2.0f;
 		const float MovingTilesButtonWidth = (MovingTilesButtons.w - 2.0f * MovingTilesButtonSpacing) / 3.0f;
-		for(int Mode = AMF_MOVING_TILES_OFF; Mode <= AMF_MOVING_TILES_TCLIENT + 1; ++Mode)
+		for(int Mode = AMF_MOVING_TILES_OFF; Mode <= AMF_MOVING_TILES_AMF_TILES; ++Mode)
 		{
 			CUIRect ModeButton;
 			if(Mode > AMF_MOVING_TILES_OFF)
 				MovingTilesButtons.VSplitLeft(MovingTilesButtonSpacing, nullptr, &MovingTilesButtons);
 			MovingTilesButtons.VSplitLeft(MovingTilesButtonWidth, &ModeButton, &MovingTilesButtons);
-			const int Corners = Mode == AMF_MOVING_TILES_OFF ? IGraphics::CORNER_L : Mode == AMF_MOVING_TILES_TCLIENT + 1 ? IGraphics::CORNER_R : IGraphics::CORNER_NONE;
+			const int Corners = Mode == AMF_MOVING_TILES_OFF ? IGraphics::CORNER_L : Mode == AMF_MOVING_TILES_AMF_TILES ? IGraphics::CORNER_R : IGraphics::CORNER_NONE;
 			if(DoButton_Menu(&s_aMovingTilesModeButtons[Mode], aMovingTilesModeNames[Mode], MovingTilesMode == Mode, &ModeButton, BUTTONFLAG_LEFT, nullptr, Corners))
-			{
-				if(Mode == AMF_MOVING_TILES_TCLIENT + 1)
-					PopupMessage(TCLocalize("Moving Tiles", "AMF Client"), TCLocalize("Coming soon...", "AMF Client"), Localize("Ok"));
-				else
-					g_Config.m_AmfMovingTilesMode = Mode;
-			}
+				g_Config.m_AmfMovingTilesMode = Mode;
 		}
 
 		// Keep the input-related cards together in the left column. The system

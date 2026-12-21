@@ -137,7 +137,7 @@ void CAmfConfigCompatibility::FinishLoad(IConfigManager *pConfigManager)
 	bool MovingTilesModeMigrated = false;
 	if(g_Config.m_AmfMovingTilesMode < 0)
 	{
-		g_Config.m_AmfMovingTilesMode = g_Config.m_TcMovingTilesEntities ? 1 : 0;
+		g_Config.m_AmfMovingTilesMode = g_Config.m_TcMovingTilesEntities ? AMF_MOVING_TILES_TCLIENT : AMF_MOVING_TILES_OFF;
 		MovingTilesModeMigrated = true;
 	}
 	const bool MigrateLegacyAmfDiscordRpc = m_LegacyAmfDiscordRpcSeen && !m_AmfDiscordRpcLoaded;

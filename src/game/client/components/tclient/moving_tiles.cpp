@@ -153,61 +153,164 @@ void CMovingTiles::AccumulatePracticeCollision(int PracticeGameTick, vec2 Positi
 	}
 }
 
+bool CMovingTiles::ApplyGroupState(const CMapItemGroup *pGroup, vec2 Center, float Zoom)
+{
+	Graphics()->ClipDisable();
+
+	if(!pGroup)
+		return false;
+
+	if(!g_Config.m_GfxNoclip && pGroup->m_Version >= 2 && pGroup->m_UseClipping)
+	{
+		Graphics()->MapScreenToInterface(Center.x, Center.y, Zoom);
+
+		float ScreenX0, ScreenY0, ScreenX1, ScreenY1;
+		Graphics()->GetScreen(&ScreenX0, &ScreenY0, &ScreenX1, &ScreenY1);
+
+		const float ScreenWidth = ScreenX1 - ScreenX0;
+		const float ScreenHeight = ScreenY1 - ScreenY0;
+		const float Left = pGroup->m_ClipX - ScreenX0;
+		const float Top = pGroup->m_ClipY - ScreenY0;
+		const float Right = pGroup->m_ClipX + pGroup->m_ClipW - ScreenX0;
+		const float Bottom = pGroup->m_ClipY + pGroup->m_ClipH - ScreenY0;
+
+		if(Right < 0.0f || Left > ScreenWidth || Bottom < 0.0f || Top > ScreenHeight)
+			return false;
+
+		const int ClipX = (int)std::round(Left * Graphics()->ScreenWidth() / ScreenWidth);
+		const int ClipY = (int)std::round(Top * Graphics()->ScreenHeight() / ScreenHeight);
+
+		Graphics()->ClipEnable(
+			ClipX,
+			ClipY,
+			(int)std::round(Right * Graphics()->ScreenWidth() / ScreenWidth) - ClipX,
+			(int)std::round(Bottom * Graphics()->ScreenHeight() / ScreenHeight) - ClipY);
+	}
+
+	const int ParallaxZoom = std::clamp(std::max(pGroup->m_ParallaxX, pGroup->m_ParallaxY), 0, 100);
+	float aScreen[4];
+	Graphics()->MapScreenToWorld(Center.x, Center.y,
+		pGroup->m_ParallaxX, pGroup->m_ParallaxY, (float)ParallaxZoom,
+		pGroup->m_OffsetX, pGroup->m_OffsetY,
+		Graphics()->ScreenAspect(), Zoom, aScreen);
+	Graphics()->MapScreen(aScreen[0], aScreen[1], aScreen[2], aScreen[3]);
+
+	return true;
+}
+
+void CMovingTiles::OnRenderPathMarkers()
+{
+	if(g_Config.m_ClOverlayEntities != 100 || g_Config.m_AmfMovingTilesMode != AMF_MOVING_TILES_AMF_TILES || m_vQuads.empty())
+		return;
+
+	const CScreenRect OriginalScreen = Graphics()->GetScreen();
+	const vec2 Center = GameClient()->m_Camera.m_Center;
+	const float Zoom = GameClient()->m_Camera.m_Zoom;
+	constexpr float DashLength = 6.0f;
+	constexpr float GapLength = 4.0f;
+	constexpr float StationaryEpsilon = 0.0001f;
+	const ColorRGBA MarkerColor(1.0f, 1.0f, 1.0f, 1.0f);
+
+	size_t GroupStart = 0;
+	while(GroupStart < m_vQuads.size())
+	{
+		const CMapItemGroup *pGroup = m_vQuads[GroupStart].m_pGroup;
+		size_t GroupEnd = GroupStart + 1;
+		while(GroupEnd < m_vQuads.size() && m_vQuads[GroupEnd].m_pGroup == pGroup)
+			GroupEnd++;
+
+		if(!ApplyGroupState(pGroup, Center, Zoom))
+		{
+			GroupStart = GroupEnd;
+			continue;
+		}
+
+		Graphics()->BlendNormal();
+		Graphics()->TextureClear();
+		IGraphics::CLineItemBatch LineBatch;
+		Graphics()->LinesBatchBegin(&LineBatch);
+		Graphics()->SetColor(MarkerColor);
+
+		auto DrawDashedSegment = [&](vec2 From, vec2 To) {
+			const vec2 Delta = To - From;
+			const float SegmentLength = length(Delta);
+			if(SegmentLength <= StationaryEpsilon)
+				return;
+
+			const vec2 Direction = Delta / SegmentLength;
+			for(float Distance = 0.0f; Distance < SegmentLength; Distance += DashLength + GapLength)
+			{
+				const float DashEnd = std::min(Distance + DashLength, SegmentLength);
+				const IGraphics::CLineItem Line(From + Direction * Distance, From + Direction * DashEnd);
+				Graphics()->LinesBatchDraw(&LineBatch, &Line, 1);
+			}
+		};
+
+		for(size_t QuadIndex = GroupStart; QuadIndex < GroupEnd; QuadIndex++)
+		{
+			const CQuadData &QuadData = m_vQuads[QuadIndex];
+			const CQuad *pQuad = QuadData.m_pQuad;
+			if(!pQuad)
+				continue;
+
+			ColorRGBA Position(0.0f, 0.0f, 0.0f, 0.0f);
+			ColorRGBA SegmentStart(0.0f, 0.0f, 0.0f, 0.0f);
+			ColorRGBA SegmentEnd(0.0f, 0.0f, 0.0f, 0.0f);
+			bool SegmentStationary = false;
+			if(!m_EnvEvaluator.EnvelopeEvalWithSegment(
+				pQuad->m_PosEnvOffset, pQuad->m_PosEnv, Position, 3,
+				SegmentStart, SegmentEnd, SegmentStationary))
+				continue;
+
+			if(SegmentStationary)
+				continue;
+
+			const std::array<vec2, 4> aLocalPoints = {{
+				QuadData.m_Pos[0],
+				QuadData.m_Pos[1],
+				QuadData.m_Pos[2],
+				QuadData.m_Pos[3],
+			}};
+			const auto TransformAt = [&](const ColorRGBA &Envelope) {
+				const vec2 Offset(Envelope.r, Envelope.g);
+				const float Rotation = Envelope.b / 180.0f * pi + QuadData.m_Angle;
+				return MovingTilesCollision::TransformQuad(aLocalPoints, QuadData.m_Pos[4], Offset, Rotation);
+			};
+			const std::array<vec2, 4> aStartPoints = TransformAt(SegmentStart);
+			const std::array<vec2, 4> aEndPoints = TransformAt(SegmentEnd);
+
+			constexpr std::array<std::array<size_t, 2>, 4> aEdges = {{{{0, 1}}, {{1, 3}}, {{3, 2}}, {{2, 0}}}};
+			for(const auto &aEdge : aEdges)
+			{
+				DrawDashedSegment(aStartPoints[aEdge[0]], aStartPoints[aEdge[1]]);
+				DrawDashedSegment(aEndPoints[aEdge[0]], aEndPoints[aEdge[1]]);
+			}
+
+			const vec2 StartCenter = (aStartPoints[0] + aStartPoints[1] + aStartPoints[2] + aStartPoints[3]) * 0.25f;
+			const vec2 EndCenter = (aEndPoints[0] + aEndPoints[1] + aEndPoints[2] + aEndPoints[3]) * 0.25f;
+			DrawDashedSegment(StartCenter, EndCenter);
+		}
+
+		Graphics()->LinesBatchEnd(&LineBatch);
+		GroupStart = GroupEnd;
+	}
+
+	Graphics()->ClipDisable();
+	Graphics()->MapScreen(OriginalScreen);
+}
+
 void CMovingTiles::OnRender()
 {
 	if(g_Config.m_ClOverlayEntities != 100)
 		return;
-	if(g_Config.m_AmfMovingTilesMode != AMF_MOVING_TILES_TCLIENT)
+	if(g_Config.m_AmfMovingTilesMode != AMF_MOVING_TILES_TCLIENT &&
+		g_Config.m_AmfMovingTilesMode != AMF_MOVING_TILES_AMF_TILES)
 		return;
 	if(m_vQuads.empty())
 		return;
 
 	const vec2 Center = GameClient()->m_Camera.m_Center;
 	const float Zoom = GameClient()->m_Camera.m_Zoom;
-
-	auto ApplyGroupState = [&](const CMapItemGroup *pGroup) -> bool {
-		Graphics()->ClipDisable();
-
-		if(!pGroup)
-			return false;
-
-		if(!g_Config.m_GfxNoclip && pGroup->m_Version >= 2 && pGroup->m_UseClipping)
-		{
-			Graphics()->MapScreenToInterface(Center.x, Center.y, Zoom);
-
-			float ScreenX0, ScreenY0, ScreenX1, ScreenY1;
-			Graphics()->GetScreen(&ScreenX0, &ScreenY0, &ScreenX1, &ScreenY1);
-
-			const float ScreenWidth = ScreenX1 - ScreenX0;
-			const float ScreenHeight = ScreenY1 - ScreenY0;
-			const float Left = pGroup->m_ClipX - ScreenX0;
-			const float Top = pGroup->m_ClipY - ScreenY0;
-			const float Right = pGroup->m_ClipX + pGroup->m_ClipW - ScreenX0;
-			const float Bottom = pGroup->m_ClipY + pGroup->m_ClipH - ScreenY0;
-
-			if(Right < 0.0f || Left > ScreenWidth || Bottom < 0.0f || Top > ScreenHeight)
-				return false;
-
-			const int ClipX = (int)std::round(Left * Graphics()->ScreenWidth() / ScreenWidth);
-			const int ClipY = (int)std::round(Top * Graphics()->ScreenHeight() / ScreenHeight);
-
-			Graphics()->ClipEnable(
-				ClipX,
-				ClipY,
-				(int)std::round(Right * Graphics()->ScreenWidth() / ScreenWidth) - ClipX,
-				(int)std::round(Bottom * Graphics()->ScreenHeight() / ScreenHeight) - ClipY);
-		}
-
-		const int ParallaxZoom = std::clamp(std::max(pGroup->m_ParallaxX, pGroup->m_ParallaxY), 0, 100);
-		float aScreen[4];
-		Graphics()->MapScreenToWorld(Center.x, Center.y,
-			pGroup->m_ParallaxX, pGroup->m_ParallaxY, (float)ParallaxZoom,
-			pGroup->m_OffsetX, pGroup->m_OffsetY,
-			Graphics()->ScreenAspect(), Zoom, aScreen);
-		Graphics()->MapScreen(aScreen[0], aScreen[1], aScreen[2], aScreen[3]);
-
-		return true;
-	};
 
 	auto RenderPass = [&]() {
 		constexpr float ColorConv = 1.0f / 255.0f;
@@ -231,7 +334,7 @@ void CMovingTiles::OnRender()
 				QuadEnd++;
 			}
 
-			if(!ApplyGroupState(pGroup))
+			if(!ApplyGroupState(pGroup, Center, Zoom))
 			{
 				QuadStart = QuadEnd;
 				continue;

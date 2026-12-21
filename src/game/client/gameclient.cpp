@@ -1027,6 +1027,11 @@ void CGameClient::OnRender()
 		}
 		if(pComponent == &m_Hud)
 			m_AmfOptimizer.RenderFpsFogRect();
+		if(pComponent == &m_Players)
+		{
+			m_MovingTilesBackground.OnRenderPathMarkers();
+			m_MovingTilesForeground.OnRenderPathMarkers();
+		}
 		pComponent->OnRender();
 	}
 	Ui()->OnRenderTooltip();

@@ -1223,6 +1223,27 @@ TEST(ConfigCompatibility, TuneZoneColorsAndPresetPersistThroughRestart)
 	EXPECT_EQ(g_Config.m_AmfTuneZoneColorPreset, TuneZoneColor::PRESET_BLACK);
 }
 
+TEST(ConfigCompatibility, MovingTilesModePersistsThroughRestart)
+{
+	CConfigTestRig Rig;
+	ASSERT_TRUE(Rig.Ready());
+	Rig.CleanupTestFilesOnSuccess();
+	Rig.Console()->ExecuteLine("amf_moving_tiles_mode 2", IConsole::CLIENT_ID_UNSPECIFIED);
+	ASSERT_EQ(g_Config.m_AmfMovingTilesMode, AMF_MOVING_TILES_AMF_TILES);
+	ASSERT_TRUE(Rig.ConfigManager()->Save());
+	ASSERT_TRUE(WriteStorageFile(Rig.Storage(), "settings_tclient.cfg", "tc_moving_tiles_entities 1\n"));
+
+	Rig.Restart();
+	CAmfConfigCompatibility Compatibility;
+	Compatibility.RegisterCommands(Rig.Console());
+	Compatibility.BeginLoad(Rig.Storage());
+	ASSERT_TRUE(Rig.LoadAllConfigDomains());
+	Compatibility.FinishLoad(Rig.ConfigManager());
+	EXPECT_EQ(g_Config.m_AmfMovingTilesMode, AMF_MOVING_TILES_AMF_TILES);
+	Rig.Console()->ExecuteLine("amf_moving_tiles_mode 3", IConsole::CLIENT_ID_UNSPECIFIED);
+	EXPECT_EQ(g_Config.m_AmfMovingTilesMode, AMF_MOVING_TILES_AMF_TILES);
+}
+
 TEST(ConfigCompatibility, EnhancedWeaponsPersistThroughCanonicalConfigRestart)
 {
 	CConfigTestRig Rig;

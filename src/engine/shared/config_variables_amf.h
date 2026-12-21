@@ -106,9 +106,9 @@ MACRO_CONFIG_INT(AmfMemeNukeExplosion, amf_meme_nuke_explosion, 0, 0, 1, CFGFLAG
 MACRO_CONFIG_INT(AmfMemeNukeShake, amf_meme_nuke_shake, 100, 0, 200, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Screen shake intensity for nuke rocket explosion (0-200%)")
 MACRO_CONFIG_INT(AmfMemeNukeScale, amf_meme_nuke_scale, 100, 20, 300, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Scale of the meme nuke explosion (20-300%)")
 // -1 is a startup-only migration sentinel. It is normalized to one of the
-// public modes (0 = off, 1 = T Client) before the first frame and is saved as
-// the canonical AMF setting.
-MACRO_CONFIG_INT(AmfMovingTilesMode, amf_moving_tiles_mode, -1, -1, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Moving tiles in entities mode (0=off, 1=T Client)")
+// public modes (0 = off, 1 = T Client, 2 = AMF Tiles) before the first frame
+// and is saved as the canonical AMF setting.
+MACRO_CONFIG_INT(AmfMovingTilesMode, amf_moving_tiles_mode, -1, -1, 2, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Moving tiles in entities mode (0=off, 1=T Client, 2=AMF Tiles)")
 MACRO_CONFIG_INT(AmfTuneZoneColors, amf_tune_zone_colors, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Enable custom tune zone colors")
 MACRO_CONFIG_INT(AmfTuneZoneColorPreset, amf_tune_zone_color_preset, 0, 0, 6, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Tune zone color preset (0=legacy standard, 1=red, 2=green, 3=purple, 4=yellow, 5=white, 6=black)")
 // Best Client custom aspect-ratio controls. The mode keeps the legacy -1
