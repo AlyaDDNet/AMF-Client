@@ -625,7 +625,7 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: amf-android-runtime-evidence${{ failure() && format('-failed-{0}', github.run_attempt) || '' }}
+          name: amf-android-runtime-evidence
           overwrite: true
           path: artifacts/android-runtime
           if-no-files-found: warn
