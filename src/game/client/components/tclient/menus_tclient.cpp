@@ -4583,7 +4583,11 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 				180,
 				AnimateMusicPlayerSettings);
 		}
-		Ui()->DoToolTip(&s_AmfMusicPlayerButton, &Button, TCLocalize("Shows the current Windows media session in the HUD.", "AMF Client"));
+#if defined(CONF_PLATFORM_ANDROID)
+		Ui()->DoToolTip(&s_AmfMusicPlayerButton, &Button, TCLocalize("Play tracks from the app's Android/data/<package>/files/Music folder.", "AMF Client"));
+#else
+		Ui()->DoToolTip(&s_AmfMusicPlayerButton, &Button, TCLocalize("Shows the current media session in the HUD.", "AMF Client"));
+#endif
 		if(MusicPlayerSettingsVisible)
 		{
 			CUIRect MusicPlayerSettingsClip;

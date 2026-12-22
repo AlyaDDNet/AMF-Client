@@ -68,6 +68,11 @@
 #include <utility>
 #include <vector>
 
+#if defined(CONF_PLATFORM_ANDROID)
+#include <SDL.h>
+#include <jni.h>
+#endif
+
 #if !defined(BC_MUSICPLAYER_HAS_DBUS)
 #define BC_MUSICPLAYER_HAS_DBUS 0
 #endif
@@ -3426,6 +3431,100 @@ namespace
 	};
 #endif
 
+#if defined(CONF_PLATFORM_ANDROID)
+	class CAndroidLocalMusicProvider final : public IMusicPlaybackProvider
+	{
+		static void Command(int CommandId, jlong Value = 0)
+		{
+			JNIEnv *pEnv = static_cast<JNIEnv *>(SDL_AndroidGetJNIEnv());
+			if(!pEnv)
+				return;
+			jobject Activity = static_cast<jobject>(SDL_AndroidGetActivity());
+			if(!Activity)
+				return;
+			jclass Class = pEnv->GetObjectClass(Activity);
+			jmethodID Method = Class ? pEnv->GetMethodID(Class, "amfMusicCommand", "(IJ)V") : nullptr;
+			if(Method)
+				pEnv->CallVoidMethod(Activity, Method, CommandId, Value);
+			if(pEnv->ExceptionCheck())
+				pEnv->ExceptionClear();
+			if(Class)
+				pEnv->DeleteLocalRef(Class);
+			pEnv->DeleteLocalRef(Activity);
+		}
+
+	public:
+		void SetEnabled(bool Enabled) override { Command(Enabled ? 0 : 1); }
+		bool Poll(SNowPlayingSnapshot &Out) override
+		{
+			Out = SNowPlayingSnapshot();
+			JNIEnv *pEnv = static_cast<JNIEnv *>(SDL_AndroidGetJNIEnv());
+			if(!pEnv)
+				return false;
+			jobject Activity = static_cast<jobject>(SDL_AndroidGetActivity());
+			if(!Activity)
+				return false;
+			jclass Class = pEnv->GetObjectClass(Activity);
+			jmethodID Method = Class ? pEnv->GetMethodID(Class, "amfMusicSnapshot", "()[Ljava/lang/String;") : nullptr;
+			auto *Array = Method ? static_cast<jobjectArray>(pEnv->CallObjectMethod(Activity, Method)) : nullptr;
+			bool Valid = !pEnv->ExceptionCheck() && Array && pEnv->GetArrayLength(Array) == 5;
+			std::array<std::string, 5> aFields;
+			if(Valid)
+			{
+				for(int i = 0; i < 5; i++)
+				{
+					auto *String = static_cast<jstring>(pEnv->GetObjectArrayElement(Array, i));
+					const char *pText = String ? pEnv->GetStringUTFChars(String, nullptr) : nullptr;
+					if(pText)
+					{
+						aFields[i] = pText;
+						pEnv->ReleaseStringUTFChars(String, pText);
+					}
+					else
+						Valid = false;
+					if(String)
+						pEnv->DeleteLocalRef(String);
+					if(!Valid)
+						break;
+				}
+			}
+			if(pEnv->ExceptionCheck())
+			{
+				pEnv->ExceptionClear();
+				Valid = false;
+			}
+			if(Array)
+				pEnv->DeleteLocalRef(Array);
+			if(Class)
+				pEnv->DeleteLocalRef(Class);
+			pEnv->DeleteLocalRef(Activity);
+			if(!Valid)
+				return false;
+			Out.m_Valid = true;
+			Out.m_ServiceId = "android-local";
+			Out.m_Title = aFields[0];
+			Out.m_Artist = "Local music";
+			Out.m_PositionMs = std::max(0LL, std::atoll(aFields[1].c_str()));
+			Out.m_DurationMs = std::max(0LL, std::atoll(aFields[2].c_str()));
+			Out.m_PlaybackState = aFields[3] == "1" ? EMusicPlaybackState::PLAYING : EMusicPlaybackState::PAUSED;
+			Out.m_Generation = std::strtoull(aFields[4].c_str(), nullptr, 10);
+			Out.m_CanPrev = Out.m_CanNext = Out.m_CanPlayPause = Out.m_CanControl = Out.m_CanControlKnown = true;
+			Out.m_CanSeek = Out.m_IsPlaybackPositionEnabled = Out.m_DurationMs > 0;
+			Out.m_TimelineEndMs = Out.m_MaxSeekMs = Out.m_DurationMs;
+			return true;
+		}
+		void Previous() override { Command(2); }
+		void PlayPause() override { Command(3); }
+		void Next() override { Command(4); }
+		void Seek(int64_t PositionMs, uint64_t Generation, const AmfMusicPlayerControls::SSeekContext &Context) override
+		{
+			(void)Generation;
+			(void)Context;
+			Command(5, PositionMs);
+		}
+	};
+#endif
+
 	class CNullNowPlayingProvider final : public IMusicPlaybackProvider
 	{
 	public:
@@ -4770,6 +4869,8 @@ class CThreadedMusicPlaybackProvider final : public IMusicPlaybackProvider
 #endif
 #elif defined(CONF_FAMILY_WINDOWS) && BC_MUSICPLAYER_HAS_WINRT
 		return std::make_unique<CWindowsNowPlayingProvider>();
+#elif defined(CONF_PLATFORM_ANDROID)
+		return std::make_unique<CAndroidLocalMusicProvider>();
 #else
 		return std::make_unique<CNullNowPlayingProvider>();
 #endif

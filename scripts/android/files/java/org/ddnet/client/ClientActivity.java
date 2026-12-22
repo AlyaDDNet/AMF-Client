@@ -13,6 +13,7 @@ public class ClientActivity extends SDLActivity {
 	private static final int COMMAND_RESTART_APP = SDLActivity.COMMAND_USER + 1;
 
 	private String[] launchArguments = new String[0];
+	private volatile AmfLocalMusic amfLocalMusic;
 
 	private final Object serverServiceMonitor = new Object();
 	private Messenger serverServiceMessenger = null;
@@ -56,16 +57,29 @@ public class ClientActivity extends SDLActivity {
 		}
 
 		super.onCreate(savedInstanceState);
+		amfLocalMusic = new AmfLocalMusic(this);
 	}
 
 	@Override
 	protected void onDestroy() {
+		if(amfLocalMusic != null) amfLocalMusic.close();
 		super.onDestroy();
 		synchronized(serverServiceMonitor) {
 			if(serverServiceMessenger != null) {
 				unbindService(serverServiceConnection);
 			}
 		}
+	}
+
+	// Called from the native music provider.
+	public void amfMusicCommand(int command, long value) {
+		runOnUiThread(() -> {
+			if(amfLocalMusic != null) amfLocalMusic.command(command, value);
+		});
+	}
+
+	public String[] amfMusicSnapshot() {
+		return amfLocalMusic != null ? amfLocalMusic.snapshot() : new String[0];
 	}
 
 	@Override
