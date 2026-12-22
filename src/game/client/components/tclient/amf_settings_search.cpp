@@ -77,6 +77,7 @@ const SEntry gs_aCatalog[] = {
 	AMF_ENTRY("Improved UI", "Better UI, улучшенный интерфейс, покращений інтерфейс", "Visual", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfImprovedUi),
 	AMF_ENTRY("Motion Blur", "blur, размытие, розмиття", "Visual", CMenus::SETTINGS_AMF_CLIENT, 1, &g_Config.m_AmfMotionBlurEnabled),
 	AMF_ENTRY("AMF Client indicators", "CAT, Presence, индикаторы, індикатори", "Miscellaneous", CMenus::SETTINGS_AMF_CLIENT, 3, &g_Config.m_AmfClientIndicator),
+	AMF_ENTRY("Animate own cat indicator", "cat animation, движение котика, рух котика", "AMF Client indicators", CMenus::SETTINGS_AMF_CLIENT, 3, &g_Config.m_AmfAnimateOwnCatIndicator),
 	AMF_ENTRY("Key Indicator", "keys, клавиши, клавіші", "Miscellaneous", CMenus::SETTINGS_AMF_CLIENT, 3, &g_Config.m_AmfKeyIndicator),
 	AMF_ENTRY("Mouse Indicator", "mouse, мышь, миша", "Miscellaneous", CMenus::SETTINGS_AMF_CLIENT, 3, &g_Config.m_AmfMouseIndicator),
 	AMF_ENTRY("Display max FPS", "maximum FPS, максимальный FPS, максимальний FPS", "Miscellaneous", CMenus::SETTINGS_AMF_CLIENT, 3, &g_Config.m_ClShowfpsMax),

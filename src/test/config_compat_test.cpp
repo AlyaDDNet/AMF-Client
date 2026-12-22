@@ -64,9 +64,9 @@ constexpr SExpectedConfig s_aExpectedAmf[] = {
 #undef MACRO_CONFIG_STR
 
 #if defined(CONF_DEBUG)
-static_assert(std::size(s_aExpectedAmf) == 362); // Includes debug-only history preview, per-mode input debounce, UI scale migration, and thunderstorm settings.
+static_assert(std::size(s_aExpectedAmf) == 363); // Includes the own cat animation setting.
 #else
-static_assert(std::size(s_aExpectedAmf) == 361); // cl_impact_history_preview remains debug-only; includes per-mode input debounce, UI scale migration, and thunderstorm settings.
+static_assert(std::size(s_aExpectedAmf) == 362); // cl_impact_history_preview remains debug-only.
 #endif
 static_assert(std::size(s_aExpectedTClient) == 185);
 
@@ -446,6 +446,21 @@ TEST(ConfigCompatibility, IndicatorCatStyleDefaultsClassicAndPersistsAcrossResta
 	Rig.Restart();
 	ASSERT_TRUE(Rig.LoadAllConfigDomains());
 	EXPECT_EQ(g_Config.m_AmfClientIndicatorCatStyle, 1);
+	Rig.CleanupTestFilesOnSuccess();
+}
+
+TEST(ConfigCompatibility, OwnCatAnimationDefaultsOnAndPersists)
+{
+	CConfigTestRig Rig;
+	ASSERT_TRUE(Rig.Ready());
+	EXPECT_EQ(DefaultConfig::AmfAnimateOwnCatIndicator, 1);
+	g_Config.m_AmfAnimateOwnCatIndicator = 0;
+	ASSERT_TRUE(Rig.ConfigManager()->Save());
+	EXPECT_NE(ReadStorageFile(Rig.Storage(), "settings_amfclient.cfg").find("amf_animate_own_cat_indicator 0"), std::string::npos);
+	g_Config.m_AmfAnimateOwnCatIndicator = 1;
+	Rig.Restart();
+	ASSERT_TRUE(Rig.LoadAllConfigDomains());
+	EXPECT_EQ(g_Config.m_AmfAnimateOwnCatIndicator, 0);
 	Rig.CleanupTestFilesOnSuccess();
 }
 

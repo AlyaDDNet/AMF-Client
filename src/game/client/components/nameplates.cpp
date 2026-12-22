@@ -240,7 +240,7 @@ public:
 				break;
 			}
 		}
-		if(m_LocalPlayer)
+		if(m_LocalPlayer && g_Config.m_AmfAnimateOwnCatIndicator)
 		{
 			const vec2 Velocity = This.m_aClients[Data.m_ClientId].m_Predicted.m_Vel;
 			m_TargetInertiaOffset = vec2(
@@ -278,6 +278,11 @@ public:
 			const float FollowAmount = 1.0f - std::exp(-30.0f * DeltaTime);
 			m_InertiaOffset = mix(m_InertiaOffset, m_TargetInertiaOffset, FollowAmount);
 			RenderPosition += m_InertiaOffset;
+		}
+		else
+		{
+			m_InertiaOffset = vec2(0.0f, 0.0f);
+			m_HasBasePosition = false;
 		}
 		const CUIRect IconRect = {RenderPosition.x - m_IconWidth / 2.0f, RenderPosition.y - m_IconHeight / 2.0f, m_IconWidth, m_IconHeight};
 		This.m_AmfClientIndicator.RenderIcon(IconRect, m_Color.a);

@@ -5980,7 +5980,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			DependentSettingsDuration,
 			AnimateDependentSettings);
 		constexpr float IndicatorPreviewPanelHeight = 92.0f;
-		constexpr float FullIndicatorControlsHeight = MarginExtraSmall + LineSize + MarginSmall + LineSize + MarginSmall + LineSize + MarginSmall + LineSize;
+		constexpr float FullIndicatorControlsHeight = MarginExtraSmall + LineSize + 4 * (MarginSmall + LineSize);
 		constexpr float FullIndicatorSettingsHeight = FullIndicatorControlsHeight + MarginSmall + LineSize + MarginExtraSmall + IndicatorPreviewPanelHeight;
 		const bool IndicatorSettingsVisible = s_IndicatorSettingsSection.IsVisible();
 		const float IndicatorSettingsHeight = IndicatorSettingsVisible ? std::round(FullIndicatorSettingsHeight * IndicatorSettingsProgress / UiPixelSize) * UiPixelSize : 0.0f;
@@ -6120,6 +6120,16 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 				Ui()->DoLabel(&ReadOnlyDropDown, aIndicatorCatStyleNames[CatStyle], 12.0f, TEXTALIGN_ML);
 			}
 
+			IndicatorControlsContent.HSplitTop(MarginSmall, nullptr, &IndicatorControlsContent);
+			IndicatorControlsContent.HSplitTop(LineSize, &Button, &IndicatorControlsContent);
+			static CButtonContainer s_AnimateOwnCatButton;
+			if(IndicatorSettingsInteractive)
+			{
+				if(DoButton_CheckBox(&s_AnimateOwnCatButton, TCLocalize("Animate own cat indicator", "AMF Client"), g_Config.m_AmfAnimateOwnCatIndicator, &Button))
+					g_Config.m_AmfAnimateOwnCatIndicator ^= 1;
+			}
+			else
+				DoButton_CheckBox(&s_AnimateOwnCatButton, TCLocalize("Animate own cat indicator", "AMF Client"), g_Config.m_AmfAnimateOwnCatIndicator, &Button);
 			IndicatorControlsContent.HSplitTop(MarginSmall, nullptr, &IndicatorControlsContent);
 			IndicatorControlsContent.HSplitTop(LineSize, &Label, &IndicatorControlsContent);
 			Ui()->DoLabel(&Label, TCLocalize("Preview", "AMF Client"), 12.0f, TEXTALIGN_ML);

@@ -69,6 +69,7 @@ MACRO_CONFIG_INT(AmfClientIndicatorPosition, amf_client_indicator_position, 1, 0
 MACRO_CONFIG_INT(AmfClientIndicatorHideSelf, amf_client_indicator_hide_self, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Hide AMF Client indicators above your own Tee and Dummy")
 MACRO_CONFIG_INT(AmfClientIndicatorHideOthers, amf_client_indicator_hide_others, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Hide AMF Client indicators above other players")
 MACRO_CONFIG_INT(AmfClientIndicatorCatStyle, amf_client_indicator_cat_style, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "AMF Client indicator cat style (0=Classic, 1=Lunar)")
+MACRO_CONFIG_INT(AmfAnimateOwnCatIndicator, amf_animate_own_cat_indicator, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Animate own cat indicator")
 MACRO_CONFIG_INT(AmfUiScaleMigrationDone, amf_ui_scale_migration_done, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Internal UI scale migration marker")
 MACRO_CONFIG_INT(AmfShowRealHitbox, amf_show_real_hitbox, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show a dot at the center of the local tee's visual hitbox")
 MACRO_CONFIG_COL(AmfRealHitboxColor, amf_real_hitbox_color, 0xFFFFFFFFU, CFGFLAG_CLIENT | CFGFLAG_SAVE | CFGFLAG_COLALPHA, "Real hitbox dot color")
