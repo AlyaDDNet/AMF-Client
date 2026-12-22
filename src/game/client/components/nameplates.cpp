@@ -128,6 +128,8 @@ public:
 		}
 		else
 		{
+			if(!SoftUpdate())
+				This.TextRender()->DeleteTextContainer(m_TextContainerIndex);
 			UpdateText(This, Data);
 		}
 
