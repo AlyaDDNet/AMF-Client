@@ -49,7 +49,6 @@ const SEntry gs_aCatalog[] = {
 	AMF_ENTRY("Focus Mode", "Focus, Фокус, Режим фокуса", "General", CMenus::SETTINGS_AMF_CLIENT, 0, &g_Config.m_AmfFocusMode),
 	AMF_ENTRY("Run Statistics", "Impact, Run History, статистика забегов, статистика забігів", "General", CMenus::SETTINGS_AMF_CLIENT, 0, &g_Config.m_AmfImpactStatisticsAccess),
 	AMF_ENTRY("Low Priority Discord", "Discord priority, низкий приоритет Discord, низький пріоритет Discord", "General", CMenus::SETTINGS_AMF_CLIENT, 0, &g_Config.m_AmfDiscordLowPriority),
-	AMF_ENTRY("Enable Discord Integration", "Discord RPC, rich presence, интеграция Discord, інтеграція Discord, присутствие, присутність", "Integration", CMenus::SETTINGS_TCLIENT, 5, &g_Config.m_AmfDiscordRPC),
 	AMF_ENTRY("Low Priority Spotify | SoundCloud", "Spotify, SoundCloud, низкий приоритет, низький пріоритет", "General", CMenus::SETTINGS_AMF_CLIENT, 0, &g_Config.m_AmfSpotifySoundCloudLowPriority),
 	AMF_ENTRY("Finish Prediction", "finish, финиш, фініш", "General", CMenus::SETTINGS_AMF_CLIENT, 0, &g_Config.m_AmfFinishPrediction),
 	AMF_ENTRY("Gores Mode", "Gores, горес", "General", CMenus::SETTINGS_AMF_CLIENT, 0, &g_Config.m_AmfGoresMode),

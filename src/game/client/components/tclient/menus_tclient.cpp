@@ -8620,7 +8620,6 @@ void CMenus::RenderSettingsTClientInfo(CUIRect MainView)
 	CUIRect LeftSettings, RightSettings;
 
 	RightView.VSplitMid(&LeftSettings, &RightSettings, MarginSmall);
-	RightView.HSplitTop(LineSize * 3.5f, nullptr, &RightView);
 
 	const char *apTabNames[] = {
 		TCLocalize("Settings"),
@@ -8635,11 +8634,6 @@ void CMenus::RenderSettingsTClientInfo(CUIRect MainView)
 		DoButton_CheckBoxAutoVMarginAndSet(&s_aShowTabs[i], apTabNames[i], &s_aShowTabs[i], i % 2 == 0 ? &LeftSettings : &RightSettings, LineSize);
 		SetFlag(g_Config.m_TcTClientSettingsTabs, i, s_aShowTabs[i]);
 	}
-
-	RightView.HSplitTop(HeadlineHeight, &Label, &RightView);
-	Ui()->DoLabel(&Label, TCLocalize("Integration"), HeadlineFontSize, TEXTALIGN_ML);
-	RightView.HSplitTop(MarginSmall, nullptr, &RightView);
-	DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_AmfDiscordRPC, TCLocalize("Enable Discord Integration"), &g_Config.m_AmfDiscordRPC, &RightView, LineSize);
 }
 
 void CMenus::RenderSettingsTClientProfiles(CUIRect MainView)
