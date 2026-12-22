@@ -2521,7 +2521,7 @@ void CMenus::OnRender()
 	else if(Client()->State() != IClient::STATE_ONLINE)
 	{
 		const bool BrowsingServers = m_MenuPage >= PAGE_INTERNET && m_MenuPage <= PAGE_FAVORITE_COMMUNITY_5;
-		Kernel()->RequestInterface<IDiscord>()->SetIdleStatus(BrowsingServers ? "Looking for a Server" : "AMF Client", BrowsingServers ? "Exploring DDNet" : "In Main Menu");
+		Kernel()->RequestInterface<IDiscord>()->SetIdleStatus(BrowsingServers ? "Looking for a Server" : "AMF Client", BrowsingServers ? "Browsing servers" : "In Main Menu");
 	}
 
 	if(Client()->State() != IClient::STATE_ONLINE && Client()->State() != IClient::STATE_DEMOPLAYBACK)

@@ -60,6 +60,17 @@ class CDiscord : public IDiscord
 	FDiscordCreate m_pfnDiscordCreate = nullptr;
 	bool m_Enabled = false;
 
+	static void DISCORD_CALLBACK OnActivityCleared(void *, EDiscordResult) {}
+
+	void ClearPublishedActivity()
+	{
+		if(m_pCore && m_pActivityManager)
+		{
+			m_pActivityManager->clear_activity(m_pActivityManager, nullptr, &CDiscord::OnActivityCleared);
+			m_pCore->run_callbacks(m_pCore);
+		}
+	}
+
 	void DisconnectCore()
 	{
 		if(m_pCore)
@@ -193,6 +204,7 @@ public:
 		{
 			if(!m_Enabled)
 			{
+				ClearPublishedActivity();
 				DisconnectCore();
 				m_NextReconnectAttempt = 0;
 				m_ConnectionFailureLogged = false;
@@ -289,7 +301,7 @@ public:
 		str_copy(m_Activity.name, "AMF Client", sizeof(m_Activity.name));
 		m_Activity.instance = true;
 
-		str_copy(m_Activity.details, "Playing DDNet", sizeof(m_Activity.details));
+		str_copy(m_Activity.details, "Playing AMF Client", sizeof(m_Activity.details));
 		str_format(m_Activity.state, sizeof(m_Activity.state), "Map: %s", ServerInfo.m_aMap);
 		m_Activity.party.size.current_size = ServerInfo.m_NumClients;
 		m_Activity.party.size.max_size = ServerInfo.m_MaxClients;
@@ -316,7 +328,7 @@ public:
 
 		UpdateServerIp(ServerInfo);
 
-		str_copy(m_Activity.details, "Playing DDNet", sizeof(m_Activity.details));
+		str_copy(m_Activity.details, "Playing AMF Client", sizeof(m_Activity.details));
 		str_format(m_Activity.state, sizeof(m_Activity.state), "Map: %s", ServerInfo.m_aMap);
 		m_Activity.party.size.max_size = ServerInfo.m_MaxClients;
 		m_UpdateActivity = true;
@@ -370,6 +382,7 @@ public:
 
 	~CDiscord()
 	{
+		ClearPublishedActivity();
 		DisconnectCore();
 	}
 };
