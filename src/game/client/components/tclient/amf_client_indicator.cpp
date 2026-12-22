@@ -42,6 +42,8 @@ void CAmfClientIndicator::OnInit()
 	{
 		if(LunarImage.m_Height > 0)
 			m_LunarAspect = static_cast<float>(LunarImage.m_Width) / static_cast<float>(LunarImage.m_Height);
+		if(LunarImage.m_Width > 1 && LunarImage.m_Height > 1)
+			m_LunarTexelInset = vec2(0.5f / LunarImage.m_Width, 0.5f / LunarImage.m_Height);
 		m_LunarTexture = Graphics()->LoadTextureRawMove(LunarImage, 0, AMF_INDICATOR_LUNAR_TEXTURE_PATH);
 		if(!m_LunarTexture.IsValid())
 			log_warn("amf_client", "Failed to create optional AMF Client indicator texture '%s'; Classic will be used.", AMF_INDICATOR_LUNAR_TEXTURE_PATH);
@@ -175,7 +177,7 @@ void CAmfClientIndicator::RenderIcon(const CUIRect &Rect, float Alpha) const
 	Graphics()->QuadsBegin();
 	Graphics()->SetColor(1.0f, 1.0f, 1.0f, Alpha);
 	if(Lunar)
-		Graphics()->QuadsSetSubset(0.0f, 0.0f, 1.0f, 1.0f);
+		Graphics()->QuadsSetSubset(m_LunarTexelInset.x, m_LunarTexelInset.y, 1.0f - m_LunarTexelInset.x, 1.0f - m_LunarTexelInset.y);
 	else
 		Graphics()->QuadsSetSubset(AMF_INDICATOR_U1, AMF_INDICATOR_V1, AMF_INDICATOR_U2, AMF_INDICATOR_V2);
 	// Keep the shared layout box and center, but fit each image at its native

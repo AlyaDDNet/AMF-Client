@@ -32,6 +32,7 @@ private:
 	IGraphics::CTextureHandle m_ClassicTexture;
 	IGraphics::CTextureHandle m_LunarTexture;
 	float m_LunarAspect = 1.0f;
+	vec2 m_LunarTexelInset = vec2(0.0f, 0.0f);
 	mutable bool m_aDebugRenderedWorld[MAX_CLIENTS];
 };
 
