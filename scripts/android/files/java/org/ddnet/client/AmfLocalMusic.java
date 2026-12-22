@@ -43,19 +43,42 @@ final class AmfLocalMusic {
 
 	private void scan() {
 		File root = context.getExternalFilesDir(null);
-		if(root == null) return;
+		if(root == null) {
+			clearTracks();
+			return;
+		}
 		File dir = new File(root, "Music");
-		if(!dir.isDirectory() && !dir.mkdirs()) return;
+		if(!dir.isDirectory() && !dir.mkdirs()) {
+			clearTracks();
+			return;
+		}
 		File[] files = dir.listFiles((parent, name) -> {
 			String lower = name.toLowerCase(Locale.ROOT);
 			return lower.endsWith(".mp3") || lower.endsWith(".ogg") ||
 				lower.endsWith(".m4a") || lower.endsWith(".wav") || lower.endsWith(".flac");
 		});
-		if(files == null) return;
+		if(files == null) {
+			clearTracks();
+			return;
+		}
 		Arrays.sort(files, Comparator.comparing(File::getName, String.CASE_INSENSITIVE_ORDER));
 		tracks.clear();
 		for(File file : files) if(file.isFile()) tracks.add(file);
+		if(current != null && !tracks.contains(current)) {
+			release();
+			current = null;
+			wantPlay = false;
+			snapshot = new String[0];
+		}
 		if(current == null && !tracks.isEmpty()) load(tracks.get(0), false);
+	}
+
+	private void clearTracks() {
+		tracks.clear();
+		release();
+		current = null;
+		wantPlay = false;
+		snapshot = new String[0];
 	}
 
 	private void release() {
