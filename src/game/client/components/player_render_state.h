@@ -4,9 +4,9 @@
 
 namespace PlayerRenderState
 {
-constexpr bool ShouldUsePredictedFreezeState(bool DemoPlayback, bool IsLocalPlayer)
+constexpr bool ShouldUsePredictedFreezeState(bool DemoPlayback, bool IsLocalPlayer, bool PausedOrSpectating = false)
 {
-	return !DemoPlayback && IsLocalPlayer;
+	return !DemoPlayback && IsLocalPlayer && !PausedOrSpectating;
 }
 
 constexpr bool IsFrozenForSkin(bool DemoPlayback, bool IsLocalPlayer, int PredictedFreezeEnd, bool SnapshotFrozen)

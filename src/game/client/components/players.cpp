@@ -1760,12 +1760,14 @@ void CPlayers::OnRender()
 	CTeeRenderInfo aRenderInfo[MAX_CLIENTS];
 	const bool IsTeamPlay = GameClient()->IsTeamPlay();
 	const bool DemoPlayback = Client()->State() == IClient::STATE_DEMOPLAYBACK;
+	CNetObj_Character aRenderCur[MAX_CLIENTS];
 	for(int i = 0; i < MAX_CLIENTS; ++i)
 	{
 		if(!IsPlayerInfoAvailable(i))
 			continue;
 
 		aRenderInfo[i] = GameClient()->m_aClients[i].m_RenderInfo;
+		aRenderCur[i] = GameClient()->m_aClients[i].m_RenderCur;
 		aRenderInfo[i].m_TeeRenderFlags = 0;
 		const bool PracticeParticipant = GameClient()->m_FastPractice.Active() && GameClient()->m_FastPractice.IsPracticeParticipant(i);
 
@@ -1783,7 +1785,8 @@ void CPlayers::OnRender()
 				aRenderInfo[i].m_TeeRenderFlags |= TEE_EFFECT_FROZEN | TEE_NO_WEAPON;
 		}
 		else if(PlayerRenderState::ShouldUsePredictedFreezeState(DemoPlayback,
-			i == GameClient()->m_aLocalIds[0] || i == GameClient()->m_aLocalIds[1]))
+			i == GameClient()->m_aLocalIds[0] || i == GameClient()->m_aLocalIds[1],
+			GameClient()->m_aClients[i].m_Paused || GameClient()->m_Snap.m_SpecInfo.m_Active))
 		{
 			if(GameClient()->m_aClients[i].m_Predicted.m_FreezeEnd != 0)
 				aRenderInfo[i].m_TeeRenderFlags |= TEE_EFFECT_FROZEN | TEE_NO_WEAPON;
@@ -1812,11 +1815,11 @@ void CPlayers::OnRender()
 
 		if(g_Config.m_TcFrozenKatana > 0 && Frozen)
 		{
-			GameClient()->m_aClients[i].m_RenderCur.m_Weapon = WEAPON_NINJA;
+			aRenderCur[i].m_Weapon = WEAPON_NINJA;
 			aRenderInfo[i].m_TeeRenderFlags &= ~TEE_NO_WEAPON;
 		}
 
-		if((GameClient()->m_aClients[i].m_RenderCur.m_Weapon == WEAPON_NINJA || (Frozen && !GameClient()->m_GameInfo.m_NoSkinChangeForFrozen)) && g_Config.m_ClShowNinja)
+		if((aRenderCur[i].m_Weapon == WEAPON_NINJA || (Frozen && !GameClient()->m_GameInfo.m_NoSkinChangeForFrozen)) && g_Config.m_ClShowNinja)
 		{
 			// change the skin for the player to the ninja
 			aRenderInfo[i].m_aSixup[g_Config.m_ClDummy].Reset();
@@ -1858,12 +1861,12 @@ void CPlayers::OnRender()
 		{
 			continue;
 		}
-		RenderHook(ScreenRect, &GameClient()->m_aClients[ClientId].m_RenderPrev, &GameClient()->m_aClients[ClientId].m_RenderCur, &aRenderInfo[ClientId], ClientId);
+		RenderHook(ScreenRect, &GameClient()->m_aClients[ClientId].m_RenderPrev, &aRenderCur[ClientId], &aRenderInfo[ClientId], ClientId);
 	}
 	if(LocalClientId != -1 && IsPlayerInfoAvailable(LocalClientId))
 	{
 		const CGameClient::CClientData *pLocalClientData = &GameClient()->m_aClients[LocalClientId];
-		RenderHook(ScreenRect, &pLocalClientData->m_RenderPrev, &pLocalClientData->m_RenderCur, &aRenderInfo[LocalClientId], LocalClientId);
+		RenderHook(ScreenRect, &pLocalClientData->m_RenderPrev, &aRenderCur[LocalClientId], &aRenderInfo[LocalClientId], LocalClientId);
 	}
 
 	// render spectating players
@@ -1897,7 +1900,7 @@ void CPlayers::OnRender()
 			continue;
 		}
 
-		RenderHookCollLine(ScreenRect, &GameClient()->m_aClients[ClientId].m_RenderPrev, &GameClient()->m_aClients[ClientId].m_RenderCur, ClientId);
+		RenderHookCollLine(ScreenRect, &GameClient()->m_aClients[ClientId].m_RenderPrev, &aRenderCur[ClientId], ClientId);
 
 		const bool Frozen = (GameClient()->m_aClients[ClientId].m_FreezeEnd > 0) && g_Config.m_TcHideFrozenGhosts;
 		bool RenderGhost = true;
@@ -1908,17 +1911,17 @@ void CPlayers::OnRender()
 
 		const bool Spec = GameClient()->m_Snap.m_SpecInfo.m_Active;
 		if(RenderGhost && g_Config.m_TcShowOthersGhosts && !Spec && Client()->State() != IClient::STATE_DEMOPLAYBACK)
-			RenderPlayerGhost(ScreenRect, &GameClient()->m_aClients[ClientId].m_RenderPrev, &GameClient()->m_aClients[ClientId].m_RenderCur, &aRenderInfo[ClientId], ClientId);
+			RenderPlayerGhost(ScreenRect, &GameClient()->m_aClients[ClientId].m_RenderPrev, &aRenderCur[ClientId], &aRenderInfo[ClientId], ClientId);
 
 		GameClient()->m_AmfFlyingNamePlates.RenderRopeGame(GameClient()->m_aClients[ClientId].m_RenderPos, GameClient()->m_Snap.m_apPlayerInfos[ClientId], 1.0f);
-		RenderPlayer(ScreenRect, &GameClient()->m_aClients[ClientId].m_RenderPrev, &GameClient()->m_aClients[ClientId].m_RenderCur, &aRenderInfo[ClientId], ClientId);
+		RenderPlayer(ScreenRect, &GameClient()->m_aClients[ClientId].m_RenderPrev, &aRenderCur[ClientId], &aRenderInfo[ClientId], ClientId);
 	}
 	if(RenderLastId != -1 && IsPlayerInfoAvailable(RenderLastId))
 	{
 		const CGameClient::CClientData *pClientData = &GameClient()->m_aClients[RenderLastId];
-		RenderHookCollLine(ScreenRect, &pClientData->m_RenderPrev, &pClientData->m_RenderCur, RenderLastId);
+		RenderHookCollLine(ScreenRect, &pClientData->m_RenderPrev, &aRenderCur[RenderLastId], RenderLastId);
 		GameClient()->m_AmfFlyingNamePlates.RenderRopeGame(pClientData->m_RenderPos, GameClient()->m_Snap.m_apPlayerInfos[RenderLastId], 1.0f);
-		RenderPlayer(ScreenRect, &pClientData->m_RenderPrev, &pClientData->m_RenderCur, &aRenderInfo[RenderLastId], RenderLastId);
+		RenderPlayer(ScreenRect, &pClientData->m_RenderPrev, &aRenderCur[RenderLastId], &aRenderInfo[RenderLastId], RenderLastId);
 	}
 }
 
