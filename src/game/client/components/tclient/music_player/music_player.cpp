@@ -117,6 +117,16 @@ namespace
 	static constexpr float VISUALIZER_ATTACK_RATE = 46.0f;
 	static constexpr float VISUALIZER_RELEASE_RATE = 19.0f;
 	static constexpr int COVER_BAR_TINT_CELLS = MUSIC_PLAYER_MAX_VISUALIZER_BARS * COVER_BAR_SEGMENTS;
+	// Update runs with the gameplay aspect enabled, while the HUD may use the
+	// physical window aspect. Use the same canvas in both passes.
+	static float MusicPlayerHudWidth(CGameClient *pGameClient, IGraphics *pGraphics, IClient *pClient)
+	{
+		const bool Active = pClient->State() == IClient::STATE_ONLINE || pClient->State() == IClient::STATE_DEMOPLAYBACK;
+		if(Active && !pGameClient->IsAspectRatioBlocked() && g_Config.m_AmfCustomAspectRatioApplyMode == 2 &&
+			pGraphics->ScreenWidth() > 0 && pGraphics->ScreenHeight() > 0)
+			return HudLayout::CANVAS_HEIGHT * pGraphics->ScreenWidth() / pGraphics->ScreenHeight();
+		return HudLayout::CANVAS_HEIGHT * pGraphics->ScreenAspect();
+	}
 	static CUIRect HudToUiRect(const CUIRect &HudRect, const CUIRect &UiScreen, float HudWidth, float HudHeight)
 	{
 		CUIRect UiRect;
@@ -6132,7 +6142,7 @@ public:
 	void UpdateHudReservation(CMusicPlayer *pOwner)
 	{
 		const float Height = HudLayout::CANVAS_HEIGHT;
-		const float Width = Height * pOwner->Graphics()->ScreenAspect();
+		const float Width = MusicPlayerHudWidth(pOwner->GameClient(), pOwner->Graphics(), pOwner->Client());
 		auto Layout = HudLayout::Get(HudLayout::MODULE_MUSIC_PLAYER, Width, Height);
 		const std::string TimelineText = MusicPlayerTimelineText(m_Snapshot, DisplayPositionMs());
 		const bool MiniMode = MusicPlayerMiniMode();
@@ -6390,7 +6400,7 @@ bool CMusicPlayer::GetHudThemeColor(ColorRGBA &Out, bool ForcePreview) const
 		return false;
 
 	const float Height = HudLayout::CANVAS_HEIGHT;
-	const float Width = Height * Graphics()->ScreenAspect();
+	const float Width = MusicPlayerHudWidth(GameClient(), Graphics(), Client());
 	auto Layout = HudLayout::Get(HudLayout::MODULE_MUSIC_PLAYER, Width, Height);
 	const bool BackgroundEnabled = Layout.m_BackgroundEnabled;
 	const SMusicPlayerPalette Palette = (!ForcePreview && m_pImpl) ? m_pImpl->m_Palette : DefaultMusicPlayerThemePalette();
@@ -6415,7 +6425,7 @@ CUIRect CMusicPlayer::GetHudEditorRect(bool ForcePreview) const
 	}
 
 	const float Height = HudLayout::CANVAS_HEIGHT;
-	const float Width = Height * Graphics()->ScreenAspect();
+	const float Width = MusicPlayerHudWidth(GameClient(), Graphics(), Client());
 	auto Layout = HudLayout::Get(HudLayout::MODULE_MUSIC_PLAYER, Width, Height);
 	const bool MiniMode = MusicPlayerMiniMode();
 	const bool ShowCover = MusicPlayerCoverEnabled();
@@ -6452,7 +6462,7 @@ CUIRect CMusicPlayer::GetHudDefaultRect() const
 		return CUIRect{};
 
 	const float Height = HudLayout::CANVAS_HEIGHT;
-	const float Width = Height * Graphics()->ScreenAspect();
+	const float Width = MusicPlayerHudWidth(GameClient(), Graphics(), Client());
 	auto Layout = HudLayout::Get(HudLayout::MODULE_MUSIC_PLAYER, Width, Height);
 	const bool MiniMode = MusicPlayerMiniMode();
 	const bool ShowCover = MusicPlayerCoverEnabled();
@@ -6665,7 +6675,7 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 	}
 
 	const float Height = HudLayout::CANVAS_HEIGHT;
-	const float Width = Height * Graphics()->ScreenAspect();
+	const float Width = MusicPlayerHudWidth(GameClient(), Graphics(), Client());
 	auto Layout = HudLayout::Get(HudLayout::MODULE_MUSIC_PLAYER, Width, Height);
 	const bool MiniMode = MusicPlayerMiniMode();
 	const bool ShowCover = MusicPlayerCoverEnabled();
