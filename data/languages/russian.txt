@@ -6829,3 +6829,7 @@ Show Space
 Show mouse buttons
 == Показать кнопки мыши
 
+[AMF Client]
+Animate own cat indicator
+== Анимация своего индикатора котика
+
