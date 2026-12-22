@@ -74,6 +74,7 @@ protected:
 	CCommandBuffer::SColorf m_ClearColor;
 
 	TWGLuint m_aAmfMotionBlurTextures[2] = {0, 0};
+	TWGLuint m_AmfMotionBlurFramebuffer = 0;
 	uint32_t m_AmfMotionBlurTextureWidth = 0;
 	uint32_t m_AmfMotionBlurTextureHeight = 0;
 	int m_AmfMotionBlurReadIndex = 0;
@@ -90,6 +91,7 @@ protected:
 	void RenderText(const CCommandBuffer::SState &State, int DrawNum, int TextTextureIndex, int TextOutlineTextureIndex, int TextureSize, const ColorRGBA &TextColor, const ColorRGBA &TextOutlineColor);
 	void EnsureAmfMotionBlurTexture();
 	void DestroyAmfMotionBlurTexture();
+	bool CaptureAmfMotionBlurTexture(int Index);
 	void RenderAmfMotionBlur();
 
 	void TextureUpdate(int Slot, int X, int Y, int Width, int Height, int GLFormat, uint8_t *pTexData);

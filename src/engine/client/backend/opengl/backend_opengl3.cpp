@@ -495,14 +495,20 @@ void CCommandProcessorFragment_OpenGL3_3::EnsureAmfMotionBlurTexture()
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, m_AmfMotionBlurTextureWidth, m_AmfMotionBlurTextureHeight, 0, GL_RGB, GL_UNSIGNED_BYTE, nullptr);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, m_AmfMotionBlurTextureWidth, m_AmfMotionBlurTextureHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
 	}
 	glBindTexture(GL_TEXTURE_2D, 0);
+	glGenFramebuffers(1, &m_AmfMotionBlurFramebuffer);
 	m_AmfMotionBlurReadIndex = 0;
 }
 
 void CCommandProcessorFragment_OpenGL3_3::DestroyAmfMotionBlurTexture()
 {
+	if(m_AmfMotionBlurFramebuffer != 0)
+	{
+		glDeleteFramebuffers(1, &m_AmfMotionBlurFramebuffer);
+		m_AmfMotionBlurFramebuffer = 0;
+	}
 	for(TWGLuint &Texture : m_aAmfMotionBlurTextures)
 	{
 		if(Texture != 0)
@@ -516,6 +522,28 @@ void CCommandProcessorFragment_OpenGL3_3::DestroyAmfMotionBlurTexture()
 	m_AmfMotionBlurLastTime = 0;
 }
 
+bool CCommandProcessorFragment_OpenGL3_3::CaptureAmfMotionBlurTexture(int Index)
+{
+	if(m_AmfMotionBlurFramebuffer == 0)
+		return false;
+	// Resolve the default framebuffer as well when window multisampling is enabled.
+	// CopyTexSubImage2D cannot read a multisampled framebuffer.
+	if(m_LastClipEnable)
+	{
+		glDisable(GL_SCISSOR_TEST);
+		m_LastClipEnable = false;
+	}
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_AmfMotionBlurFramebuffer);
+	glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_aAmfMotionBlurTextures[Index], 0);
+	const bool Complete = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+	if(Complete)
+		glBlitFramebuffer(0, 0, m_AmfMotionBlurTextureWidth, m_AmfMotionBlurTextureHeight,
+			0, 0, m_AmfMotionBlurTextureWidth, m_AmfMotionBlurTextureHeight, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	return Complete;
+}
+
 void CCommandProcessorFragment_OpenGL3_3::RenderAmfMotionBlur()
 {
 	const int ReadIndex = m_AmfMotionBlurReadIndex;
@@ -525,12 +553,8 @@ void CCommandProcessorFragment_OpenGL3_3::RenderAmfMotionBlur()
 
 	if(!m_AmfMotionBlurHistoryValid)
 	{
-		glBindFramebuffer(GL_FRAMEBUFFER, 0);
-		glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, m_AmfMotionBlurTextureWidth, m_AmfMotionBlurTextureHeight);
-		glBindTexture(GL_TEXTURE_2D, m_aAmfMotionBlurTextures[WriteIndex]);
-		glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, m_AmfMotionBlurTextureWidth, m_AmfMotionBlurTextureHeight);
+		m_AmfMotionBlurHistoryValid = CaptureAmfMotionBlurTexture(ReadIndex) && CaptureAmfMotionBlurTexture(WriteIndex);
 		glBindTexture(GL_TEXTURE_2D, 0);
-		m_AmfMotionBlurHistoryValid = true;
 		return;
 	}
 
@@ -594,8 +618,7 @@ void CCommandProcessorFragment_OpenGL3_3::RenderAmfMotionBlur()
 	glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
 	m_LastStreamBuffer = (m_LastStreamBuffer + 1 >= MAX_STREAM_BUFFER_COUNT ? 0 : m_LastStreamBuffer + 1);
 
-	glBindTexture(GL_TEXTURE_2D, m_aAmfMotionBlurTextures[WriteIndex]);
-	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, m_AmfMotionBlurTextureWidth, m_AmfMotionBlurTextureHeight);
+	m_AmfMotionBlurHistoryValid = CaptureAmfMotionBlurTexture(WriteIndex);
 	glBindTexture(GL_TEXTURE_2D, 0);
 	m_AmfMotionBlurReadIndex = WriteIndex;
 	m_LastBlendMode = EBlendMode::NONE;

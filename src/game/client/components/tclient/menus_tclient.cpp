@@ -4772,28 +4772,34 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		static CButtonContainer s_AmfMotionBlurEnabledButton;
 		static bool s_MotionBlurSettingsAutoScrollRequested = false;
 		static CSmoothUiSectionAnimation s_MotionBlurSettingsSection;
+		const bool MotionBlurAvailable = str_comp_nocase(g_Config.m_GfxBackend, "Vulkan") == 0 ||
+			(str_comp_nocase(g_Config.m_GfxBackend, "OpenGL") == 0 &&
+				(g_Config.m_GfxGLMajor > 3 || (g_Config.m_GfxGLMajor == 3 && g_Config.m_GfxGLMinor >= 3)));
 		float MotionBlurSettingsProgress = s_MotionBlurSettingsSection.Update(
-			g_Config.m_AmfMotionBlurEnabled != 0,
+			MotionBlurAvailable && g_Config.m_AmfMotionBlurEnabled != 0,
 			Client()->RenderFrameTime(),
 			DependentSettingsDuration,
 			AnimateDependentSettings);
 		constexpr float FullMotionBlurSettingsHeight = MarginExtraSmall + LineSize;
 		const bool MotionBlurSettingsVisible = s_MotionBlurSettingsSection.IsVisible();
 		const float MotionBlurSettingsHeight = MotionBlurSettingsVisible ? std::round(FullMotionBlurSettingsHeight * MotionBlurSettingsProgress / UiPixelSize) * UiPixelSize : 0.0f;
-		const float MotionBlurCardHeight = VisualCardPadding * 2.0f + HeadlineHeight + MarginSmall + LineSize + MarginSmall + MotionBlurSettingsHeight;
+		const float MotionBlurCardHeight = VisualCardPadding * 2.0f + HeadlineHeight + MarginSmall + LineSize + MarginSmall + MotionBlurSettingsHeight +
+			(MotionBlurAvailable ? 0.0f : MarginExtraSmall + LineSize);
 		Content = BeginVisualCard(VisualRightColumn, MotionBlurCardHeight);
 		Content.HSplitTop(HeadlineHeight, &Label, &Content);
 		Ui()->DoLabel(&Label, TCLocalize("Motion Blur", "AMF Client"), HeadlineFontSize, TEXTALIGN_ML);
 		Content.HSplitTop(MarginSmall, nullptr, &Content);
 		Content.HSplitTop(LineSize, &Button, &Content);
 		const CUIRect MotionBlurToggleRow = Button;
-		if(DoButton_CheckBoxAutoVMarginAndSet(
+		if(!MotionBlurAvailable)
+			DoButton_CheckBox(&s_AmfMotionBlurEnabledButton, TCLocalize("Enable", "AMF Client"), 0, &Button);
+		else if(DoButton_CheckBox(
 			&s_AmfMotionBlurEnabledButton,
 			TCLocalize("Enable", "AMF Client"),
-			&g_Config.m_AmfMotionBlurEnabled,
-			&Button,
-			LineSize))
+			g_Config.m_AmfMotionBlurEnabled,
+			&Button))
 		{
+			g_Config.m_AmfMotionBlurEnabled ^= 1;
 			MotionBlurSettingsProgress = s_MotionBlurSettingsSection.Update(
 				g_Config.m_AmfMotionBlurEnabled != 0,
 				0.0f,
@@ -4806,6 +4812,12 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			&s_AmfMotionBlurEnabledButton,
 			&Button,
 			TCLocalize("Blurs the game world slightly while it moves.", "AMF Client"));
+		if(!MotionBlurAvailable)
+		{
+			Content.HSplitTop(MarginExtraSmall, nullptr, &Content);
+			Content.HSplitTop(LineSize, &Label, &Content);
+			Ui()->DoLabel(&Label, TCLocalize("Works only on Vulkan", "AMF Client"), 11.0f, TEXTALIGN_ML);
+		}
 		Content.HSplitTop(MarginSmall, nullptr, &Content);
 		if(MotionBlurSettingsVisible)
 		{
