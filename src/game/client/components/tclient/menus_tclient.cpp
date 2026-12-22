@@ -4776,9 +4776,9 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		static CButtonContainer s_AmfMotionBlurEnabledButton;
 		static bool s_MotionBlurSettingsAutoScrollRequested = false;
 		static CSmoothUiSectionAnimation s_MotionBlurSettingsSection;
-		const bool MotionBlurAvailable = str_comp_nocase(g_Config.m_GfxBackend, "Vulkan") == 0 ||
-			(str_comp_nocase(g_Config.m_GfxBackend, "OpenGL") == 0 &&
-				(g_Config.m_GfxGLMajor > 3 || (g_Config.m_GfxGLMajor == 3 && g_Config.m_GfxGLMinor >= 3)));
+		// The OpenGL implementation captured the fully composited UI in its
+		// history. Keep the effect unavailable until world-only capture exists.
+		const bool MotionBlurAvailable = str_comp_nocase(g_Config.m_GfxBackend, "Vulkan") == 0;
 		float MotionBlurSettingsProgress = s_MotionBlurSettingsSection.Update(
 			MotionBlurAvailable && g_Config.m_AmfMotionBlurEnabled != 0,
 			Client()->RenderFrameTime(),
