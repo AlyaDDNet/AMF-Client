@@ -4735,6 +4735,28 @@ void CGameClient::UpdateRenderedCharacters()
 	const bool PracticeActive = m_FastPractice.Active();
 	const int PracticeControlledId = PracticeActive ? m_FastPractice.ControlledPracticeId() : -1;
 	const int PracticePartnerId = PracticeActive ? m_FastPractice.PartnerPracticeId() : -1;
+	const auto IsHookLinkedToLocal = [this](int ClientId) {
+		if(ClientId < 0 || ClientId >= MAX_CLIENTS || !m_Snap.m_aCharacters[ClientId].m_Active)
+			return false;
+
+		const auto HooksPlayer = [this](int From, int To) {
+			if(From < 0 || From >= MAX_CLIENTS || To < 0 || To >= MAX_CLIENTS || !m_Snap.m_aCharacters[From].m_Active)
+				return false;
+			return m_aClients[From].m_Predicted.HookedPlayer() == To ||
+			       m_aClients[From].m_PrevPredicted.HookedPlayer() == To ||
+			       m_Snap.m_aCharacters[From].m_Cur.m_HookedPlayer == To ||
+			       m_Snap.m_aCharacters[From].m_Prev.m_HookedPlayer == To;
+		};
+
+		const int aLocalIds[] = {m_Snap.m_LocalClientId, PredictDummy() ? m_aLocalIds[!g_Config.m_ClDummy] : -1};
+		for(const int LocalId : aLocalIds)
+		{
+			if(LocalId >= 0 && LocalId < MAX_CLIENTS && m_Snap.m_aCharacters[LocalId].m_Active &&
+				(HooksPlayer(LocalId, ClientId) || HooksPlayer(ClientId, LocalId)))
+				return true;
+		}
+		return false;
+	};
 
 	if(CloudInputMode)
 	{
@@ -4833,6 +4855,7 @@ void CGameClient::UpdateRenderedCharacters()
 			else
 			{
 				// use unpredicted values for other players
+				const bool HookLinked = HasFastInputOthers && IsHookLinkedToLocal(i);
 				if(!CloudInputPolicy::UsePreInputAimAngles(CloudInputMode, FastInputOthers))
 				{
 					m_aClients[i].m_RenderPrev.m_Angle = m_Snap.m_aCharacters[i].m_Prev.m_Angle;
@@ -4844,11 +4867,13 @@ void CGameClient::UpdateRenderedCharacters()
 
 				if(HasFastInputOthers && TClientInputs::ImmediateOthers())
 					Pos = GetFastInputPos(i);
-				else if(g_Config.m_TcAntiPingImproved && ((CloudInputMode && FastInputOthers) || (!CloudInputMode && m_aClients[i].m_ValidAntipingSmooth)))
+				else if(g_Config.m_TcAntiPingImproved && !HookLinked && ((CloudInputMode && FastInputOthers) || (!CloudInputMode && m_aClients[i].m_ValidAntipingSmooth)))
 					Pos = mix(m_aClients[i].m_PrevImprovedPredPos, m_aClients[i].m_ImprovedPredPos, Client()->PredIntraGameTick(g_Config.m_ClDummy));
 
 				if(g_Config.m_TcRemoveAnti && m_pClient->m_IsLocalFrozen)
 					Pos = GetFreezePos(i);
+				else if(TClientInputs::UseHookLinkedOtherPrediction(HookLinked, g_Config.m_TcAntiPingImproved, g_Config.m_TcRemoveAnti, m_pClient->m_IsLocalFrozen))
+					Pos = GetFastInputPos(i);
 				else if(CloudInputMode && FastInputOthers && !g_Config.m_TcAntiPingImproved)
 					Pos = GetFastInputPos(i);
 				else if(HasFastInputOthers && FastInputOthers && !g_Config.m_TcAntiPingImproved)

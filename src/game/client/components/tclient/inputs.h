@@ -30,6 +30,7 @@ namespace TClientInputs
 	bool SalatikOthers();
 	bool AnyOthers();
 	bool ImmediateOthers();
+	bool UseHookLinkedOtherPrediction(bool HookLinked, bool ImprovedAntiping, bool RemoveAntipingInFreeze, bool LocalFrozen);
 } // namespace TClientInputs
 
 #endif

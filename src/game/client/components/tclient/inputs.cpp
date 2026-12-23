@@ -253,3 +253,8 @@ bool TClientInputs::ImmediateOthers()
 {
 	return BestOthers() || SaikoOthers() || SaikoPlusOthers() || DeltaOthers() || MeowOthers() || SalatikOthers();
 }
+
+bool TClientInputs::UseHookLinkedOtherPrediction(bool HookLinked, bool ImprovedAntiping, bool RemoveAntipingInFreeze, bool LocalFrozen)
+{
+	return HookLinked && ImprovedAntiping && !(RemoveAntipingInFreeze && LocalFrozen);
+}

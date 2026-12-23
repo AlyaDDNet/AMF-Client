@@ -172,6 +172,15 @@ TEST(AmfInputAlgorithms, SalatikOffsetMatchesSourceFormulaAndClampsSettings)
 	EXPECT_FLOAT_EQ(TClientInputs::SalatikOffsetTicks(1200, 150, 80), 7.5f);
 }
 
+TEST(AmfInputAlgorithms, HookLinkedOtherPredictionOnlyOverridesImprovedAntiping)
+{
+	EXPECT_TRUE(TClientInputs::UseHookLinkedOtherPrediction(true, true, false, false));
+	EXPECT_FALSE(TClientInputs::UseHookLinkedOtherPrediction(false, true, false, false));
+	EXPECT_FALSE(TClientInputs::UseHookLinkedOtherPrediction(true, false, false, false));
+	EXPECT_FALSE(TClientInputs::UseHookLinkedOtherPrediction(true, true, true, true));
+	EXPECT_TRUE(TClientInputs::UseHookLinkedOtherPrediction(true, true, true, false));
+}
+
 TEST(AmfInputAlgorithms, SalatikInterpolationMatchesThreeModes)
 {
 	EXPECT_FLOAT_EQ(TClientInputs::SalatikInterpolationAmount(0.25f, 500.0f, 1), 0.25f);
