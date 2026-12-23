@@ -272,6 +272,7 @@ namespace
 		std::string m_Title;
 		std::string m_Artist;
 		std::string m_Album;
+		std::string m_LocalSyncedLyrics;
 		int64_t m_DurationMs = 0;
 		int64_t m_PositionMs = 0;
 		int64_t m_TimelineStartMs = 0;
@@ -3434,6 +3435,11 @@ namespace
 #if defined(CONF_PLATFORM_ANDROID)
 	class CAndroidLocalMusicProvider final : public IMusicPlaybackProvider
 	{
+		uint64_t m_CachedGeneration = 0;
+		bool m_CachedMetadataReady = false;
+		SMusicArt m_CachedArt;
+		std::string m_CachedSyncedLyrics;
+
 		static void Command(int CommandId, jlong Value = 0)
 		{
 			JNIEnv *pEnv = static_cast<JNIEnv *>(SDL_AndroidGetJNIEnv());
@@ -3467,11 +3473,11 @@ namespace
 			jclass Class = pEnv->GetObjectClass(Activity);
 			jmethodID Method = Class ? pEnv->GetMethodID(Class, "amfMusicSnapshot", "()[Ljava/lang/String;") : nullptr;
 			auto *Array = Method ? static_cast<jobjectArray>(pEnv->CallObjectMethod(Activity, Method)) : nullptr;
-			bool Valid = !pEnv->ExceptionCheck() && Array && pEnv->GetArrayLength(Array) == 5;
-			std::array<std::string, 5> aFields;
+			bool Valid = !pEnv->ExceptionCheck() && Array && pEnv->GetArrayLength(Array) == 8;
+			std::array<std::string, 8> aFields;
 			if(Valid)
 			{
-				for(int i = 0; i < 5; i++)
+				for(int i = 0; i < 8; i++)
 				{
 					auto *String = static_cast<jstring>(pEnv->GetObjectArrayElement(Array, i));
 					const char *pText = String ? pEnv->GetStringUTFChars(String, nullptr) : nullptr;
@@ -3495,19 +3501,96 @@ namespace
 			}
 			if(Array)
 				pEnv->DeleteLocalRef(Array);
-			if(Class)
-				pEnv->DeleteLocalRef(Class);
-			pEnv->DeleteLocalRef(Activity);
 			if(!Valid)
+			{
+				if(Class)
+					pEnv->DeleteLocalRef(Class);
+				pEnv->DeleteLocalRef(Activity);
 				return false;
+			}
 			Out.m_Valid = true;
 			Out.m_ServiceId = "android-local";
 			Out.m_Title = aFields[0];
-			Out.m_Artist = "Local music";
-			Out.m_PositionMs = std::max(0LL, std::atoll(aFields[1].c_str()));
-			Out.m_DurationMs = std::max(0LL, std::atoll(aFields[2].c_str()));
-			Out.m_PlaybackState = aFields[3] == "1" ? EMusicPlaybackState::PLAYING : EMusicPlaybackState::PAUSED;
-			Out.m_Generation = std::strtoull(aFields[4].c_str(), nullptr, 10);
+			Out.m_Artist = aFields[1];
+			Out.m_Album = aFields[2];
+			Out.m_PositionMs = std::max(0LL, std::atoll(aFields[3].c_str()));
+			Out.m_DurationMs = std::max(0LL, std::atoll(aFields[4].c_str()));
+			Out.m_PlaybackState = aFields[5] == "1" ? EMusicPlaybackState::PLAYING : EMusicPlaybackState::PAUSED;
+			Out.m_Generation = std::strtoull(aFields[6].c_str(), nullptr, 10);
+			const bool MetadataReady = aFields[7] == "1";
+			if(Out.m_Generation != m_CachedGeneration)
+			{
+				m_CachedGeneration = Out.m_Generation;
+				m_CachedMetadataReady = false;
+				m_CachedArt = SMusicArt();
+				m_CachedArt.m_Key = "android-local|" + std::to_string(m_CachedGeneration);
+				m_CachedArt.m_ThumbnailReadState = SMusicArt::EThumbnailReadState::NO_REFERENCE;
+				m_CachedSyncedLyrics.clear();
+			}
+			if(MetadataReady && !m_CachedMetadataReady && Class)
+			{
+				m_CachedMetadataReady = true;
+				jmethodID ArtworkMethod = pEnv->GetMethodID(Class, "amfMusicArtwork", "()[B");
+				if(!ArtworkMethod && pEnv->ExceptionCheck())
+					pEnv->ExceptionClear();
+				auto *ArtworkArray = ArtworkMethod ? static_cast<jbyteArray>(pEnv->CallObjectMethod(Activity, ArtworkMethod)) : nullptr;
+				if(pEnv->ExceptionCheck())
+				{
+					pEnv->ExceptionClear();
+					ArtworkArray = nullptr;
+				}
+				if(ArtworkArray)
+				{
+					const jsize ArtworkLength = pEnv->GetArrayLength(ArtworkArray);
+					if(ArtworkLength > 0 && ArtworkLength <= 8 * 1024 * 1024)
+					{
+						std::vector<unsigned char> vArtwork((size_t)ArtworkLength);
+						pEnv->GetByteArrayRegion(ArtworkArray, 0, ArtworkLength, reinterpret_cast<jbyte *>(vArtwork.data()));
+						if(!pEnv->ExceptionCheck())
+						{
+							m_CachedArt.m_Type = SMusicArt::EType::BYTES;
+							m_CachedArt.m_ThumbnailReadState = SMusicArt::EThumbnailReadState::READY;
+							m_CachedArt.m_pBytes = std::make_shared<const std::vector<unsigned char>>(std::move(vArtwork));
+							if(m_CachedArt.ByteSize() >= 8 && m_CachedArt.ByteData()[0] == 0x89 && m_CachedArt.ByteData()[1] == 'P')
+								m_CachedArt.m_MimeType = "image/png";
+							else if(m_CachedArt.ByteSize() >= 2 && m_CachedArt.ByteData()[0] == 0xff && m_CachedArt.ByteData()[1] == 0xd8)
+								m_CachedArt.m_MimeType = "image/jpeg";
+							else
+								m_CachedArt.m_MimeType = "application/octet-stream";
+						}
+						else
+							pEnv->ExceptionClear();
+					}
+					pEnv->DeleteLocalRef(ArtworkArray);
+				}
+
+				jmethodID LyricsMethod = pEnv->GetMethodID(Class, "amfMusicSyncedLyrics", "()Ljava/lang/String;");
+				if(!LyricsMethod && pEnv->ExceptionCheck())
+					pEnv->ExceptionClear();
+				auto *LyricsString = LyricsMethod ? static_cast<jstring>(pEnv->CallObjectMethod(Activity, LyricsMethod)) : nullptr;
+				if(pEnv->ExceptionCheck())
+				{
+					pEnv->ExceptionClear();
+					LyricsString = nullptr;
+				}
+				if(LyricsString)
+				{
+					const char *pLyrics = pEnv->GetStringUTFChars(LyricsString, nullptr);
+					if(pLyrics)
+					{
+						m_CachedSyncedLyrics = pLyrics;
+						pEnv->ReleaseStringUTFChars(LyricsString, pLyrics);
+					}
+					if(pEnv->ExceptionCheck())
+						pEnv->ExceptionClear();
+					pEnv->DeleteLocalRef(LyricsString);
+				}
+			}
+			if(Class)
+				pEnv->DeleteLocalRef(Class);
+			pEnv->DeleteLocalRef(Activity);
+			Out.m_Art = m_CachedArt;
+			Out.m_LocalSyncedLyrics = m_CachedSyncedLyrics;
 			Out.m_CanPrev = Out.m_CanNext = Out.m_CanPlayPause = Out.m_CanControl = Out.m_CanControlKnown = true;
 			Out.m_CanSeek = Out.m_IsPlaybackPositionEnabled = Out.m_DurationMs > 0;
 			Out.m_TimelineEndMs = Out.m_MaxSeekMs = Out.m_DurationMs;
@@ -6721,7 +6804,8 @@ void CMusicPlayer::OnUpdate()
 			m_pImpl->m_Snapshot.m_Album.c_str(),
 			m_pImpl->m_Snapshot.m_DurationMs,
 			m_pImpl->DisplayPositionMs(),
-			m_pImpl->PlaybackStateForDisplay() == EMusicPlaybackState::PLAYING);
+			m_pImpl->PlaybackStateForDisplay() == EMusicPlaybackState::PLAYING,
+			m_pImpl->m_Snapshot.m_LocalSyncedLyrics.c_str(), m_pImpl->m_Snapshot.m_Generation);
 	}
 	else
 	{

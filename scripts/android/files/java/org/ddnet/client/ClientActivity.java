@@ -62,7 +62,7 @@ public class ClientActivity extends SDLActivity {
 
 	@Override
 	protected void onDestroy() {
-		if(amfLocalMusic != null) amfLocalMusic.close();
+		if(amfLocalMusic != null) amfLocalMusic.shutdown();
 		super.onDestroy();
 		synchronized(serverServiceMonitor) {
 			if(serverServiceMessenger != null) {
@@ -80,6 +80,14 @@ public class ClientActivity extends SDLActivity {
 
 	public String[] amfMusicSnapshot() {
 		return amfLocalMusic != null ? amfLocalMusic.snapshot() : new String[0];
+	}
+
+	public byte[] amfMusicArtwork() {
+		return amfLocalMusic != null ? amfLocalMusic.artwork() : null;
+	}
+
+	public String amfMusicSyncedLyrics() {
+		return amfLocalMusic != null ? amfLocalMusic.syncedLyrics() : "";
 	}
 
 	@Override

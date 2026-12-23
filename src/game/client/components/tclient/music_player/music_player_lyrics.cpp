@@ -924,14 +924,17 @@ void CMusicPlayerLyrics::SyncMediaClock(int64_t SnapshotPositionMs, int64_t Dura
 		m_ClockPositionMs = std::min(m_ClockPositionMs, m_ClockDurationMs);
 }
 
-void CMusicPlayerLyrics::Update(IHttp *pHttp, const char *pTitle, const char *pArtist, const char *pAlbum, int64_t DurationMs, int64_t SnapshotPositionMs, bool Playing)
+void CMusicPlayerLyrics::Update(IHttp *pHttp, const char *pTitle, const char *pArtist, const char *pAlbum, int64_t DurationMs, int64_t SnapshotPositionMs, bool Playing,
+	const char *pLocalSyncedLyrics, uint64_t LocalSourceGeneration)
 {
 	ProcessRequest(pHttp);
 
 	m_TrackTitle = (pTitle != nullptr && pTitle[0] != '\0') ? pTitle : "";
 
+	const bool HasTitle = pTitle && pTitle[0] != '\0';
 	const bool HasIdentity = pTitle && pTitle[0] != '\0' && pArtist && pArtist[0] != '\0';
-	if(!HasIdentity)
+	const bool HasLocalLyrics = pLocalSyncedLyrics && pLocalSyncedLyrics[0] != '\0';
+	if(!AmfMusicLyricsPolicy::HasResolvableTrack(HasTitle, pArtist && pArtist[0] != '\0', HasLocalLyrics))
 	{
 		if(!m_ActiveKey.empty())
 		{
@@ -945,7 +948,9 @@ void CMusicPlayerLyrics::Update(IHttp *pHttp, const char *pTitle, const char *pA
 		return;
 	}
 
-	const std::string Key = BuildCacheKey(pTitle, pArtist, pAlbum, DurationMs);
+	std::string Key = BuildCacheKey(pTitle, pArtist, pAlbum, DurationMs);
+	if(HasLocalLyrics)
+		Key += "|local:" + std::to_string(LocalSourceGeneration);
 	const bool NewTrack = Key != m_ActiveKey;
 	if(NewTrack)
 	{
@@ -961,6 +966,21 @@ void CMusicPlayerLyrics::Update(IHttp *pHttp, const char *pTitle, const char *pA
 		ClearActiveTrack();
 		m_OfflineRetryAt = 0;
 		SyncMediaClock(SnapshotPositionMs, DurationMs, Playing, true);
+		if(HasLocalLyrics)
+		{
+			std::vector<SLine> vLocalLines;
+			if(ParseSyncedLyrics(pLocalSyncedLyrics, vLocalLines))
+			{
+				m_DisplayState = EDisplayState::Ready;
+				m_vLines = std::move(vLocalLines);
+				return;
+			}
+		}
+		if(!HasIdentity)
+		{
+			m_DisplayState = EDisplayState::NotFound;
+			return;
+		}
 
 		const auto It = m_Cache.find(Key);
 		if(It != m_Cache.end())

@@ -22,6 +22,14 @@ TEST(MusicPlayerLyricsClock, DistinguishesPausedTimelineDriftFromPausedSeek)
 	EXPECT_FALSE(AmfMusicLyricsClockPolicy::SnapshotMatchesPausedPosition(62000, 50000, 3000));
 }
 
+TEST(MusicPlayerLyrics, LocalTimedLyricsCanResolveWithoutArtist)
+{
+	EXPECT_TRUE(AmfMusicLyricsPolicy::HasResolvableTrack(true, false, true));
+	EXPECT_TRUE(AmfMusicLyricsPolicy::HasResolvableTrack(true, true, false));
+	EXPECT_FALSE(AmfMusicLyricsPolicy::HasResolvableTrack(true, false, false));
+	EXPECT_FALSE(AmfMusicLyricsPolicy::HasResolvableTrack(false, false, true));
+}
+
 TEST(MusicPlayerControls, SoundCloudSeekRejectsOtherTracksAndInvalidBounds)
 {
 	const SSeekContext Context{"SoundcloudLtd.SoundCloud-MusicAudio_2xc63xn306dnw!App", "Song", "Artist", 120000};

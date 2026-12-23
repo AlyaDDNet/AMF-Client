@@ -1,13 +1,19 @@
 package org.ddnet.client;
 
 import android.content.Context;
+import android.media.MediaMetadataRetriever;
 import android.media.MediaPlayer;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -18,15 +24,25 @@ import java.util.Locale;
 final class AmfLocalMusic {
 	private final Context context;
 	private final Handler handler = new Handler(Looper.getMainLooper());
+	private final HandlerThread metadataThread = new HandlerThread("AMF music metadata");
+	private final Handler metadataHandler;
 	private final ArrayList<File> tracks = new ArrayList<>();
 	private volatile String[] snapshot = new String[0];
+	private volatile String[] metadata = new String[] {"", "", ""};
+	private volatile byte[] artwork;
+	private volatile String syncedLyrics = "";
+	private volatile boolean metadataReady;
 	private MediaPlayer player;
 	private File current;
 	private boolean enabled, prepared, wantPlay;
 	private long nextScan, generation;
+	private static final int MAX_ARTWORK_BYTES = 8 * 1024 * 1024;
+	private static final int MAX_LYRICS_BYTES = 256 * 1024;
 
 	AmfLocalMusic(Context context) {
 		this.context = context.getApplicationContext();
+		metadataThread.start();
+		metadataHandler = new Handler(metadataThread.getLooper());
 	}
 
 	private final Runnable tick = new Runnable() {
@@ -93,7 +109,13 @@ final class AmfLocalMusic {
 		release();
 		current = file;
 		wantPlay = play;
-		generation++;
+		long trackGeneration = ++generation;
+		String fallbackTitle = displayName(file);
+		metadata = new String[] {fallbackTitle, "", ""};
+		artwork = null;
+		syncedLyrics = "";
+		metadataReady = false;
+		loadMetadata(file, trackGeneration, fallbackTitle);
 		try {
 			MediaPlayer p = new MediaPlayer();
 			player = p;
@@ -126,6 +148,92 @@ final class AmfLocalMusic {
 		}
 	}
 
+	private static String displayName(File file) {
+		String name = file.getName();
+		int dot = name.lastIndexOf('.');
+		return dot > 0 ? name.substring(0, dot) : name;
+	}
+
+	private void loadMetadata(File file, long trackGeneration, String fallbackTitle) {
+		metadataHandler.removeCallbacksAndMessages(null);
+		metadataHandler.post(() -> {
+			String title = fallbackTitle;
+			String artist = "";
+			String album = "";
+			byte[] picture = null;
+			MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+			try {
+				retriever.setDataSource(file.getAbsolutePath());
+				String value = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE);
+				if(value != null && !value.trim().isEmpty()) title = value.trim();
+				value = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST);
+				if(value != null) artist = value.trim();
+				if(artist.isEmpty()) {
+					value = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST);
+					if(value != null) artist = value.trim();
+				}
+				value = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM);
+				if(value != null) album = value.trim();
+				picture = retriever.getEmbeddedPicture();
+				if(picture != null && picture.length > MAX_ARTWORK_BYTES) picture = null;
+			} catch(RuntimeException e) {
+				Log.i("AMF music", "Audio metadata unavailable", e);
+			} finally {
+				try { retriever.release(); } catch(RuntimeException ignored) {}
+			}
+
+			String lyrics = readAdjacentLyrics(file);
+			String[] resultMetadata = new String[] {title, artist, album};
+			byte[] resultArtwork = picture;
+			String resultLyrics = lyrics;
+			handler.post(() -> {
+				if(current == null || generation != trackGeneration || !current.equals(file)) return;
+				metadata = resultMetadata;
+				artwork = resultArtwork;
+				syncedLyrics = resultLyrics;
+				metadataReady = true;
+				publish();
+			});
+		});
+	}
+
+	private static String readAdjacentLyrics(File audioFile) {
+		String name = audioFile.getName();
+		int dot = name.lastIndexOf('.');
+		String base = dot > 0 ? name.substring(0, dot) : name;
+		File parent = audioFile.getParentFile();
+		if(parent == null) return "";
+		File lyricsFile = new File(parent, base + ".lrc");
+		if(!lyricsFile.isFile()) {
+			File[] siblings = parent.listFiles();
+			if(siblings == null) return "";
+			String expected = (base + ".lrc").toLowerCase(Locale.ROOT);
+			lyricsFile = null;
+			for(File sibling : siblings) {
+				if(sibling.isFile() && sibling.getName().toLowerCase(Locale.ROOT).equals(expected)) {
+					lyricsFile = sibling;
+					break;
+				}
+			}
+			if(lyricsFile == null) return "";
+		}
+		if(lyricsFile.length() > MAX_LYRICS_BYTES) return "";
+		try(FileInputStream input = new FileInputStream(lyricsFile);
+			ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+			byte[] buffer = new byte[8192];
+			int read;
+			while((read = input.read(buffer)) != -1) {
+				if(output.size() + read > MAX_LYRICS_BYTES) return "";
+				output.write(buffer, 0, read);
+			}
+			String lyrics = new String(output.toByteArray(), StandardCharsets.UTF_8);
+			return lyrics.startsWith("\uFEFF") ? lyrics.substring(1) : lyrics;
+		} catch(IOException e) {
+			Log.i("AMF music", "Adjacent LRC file unavailable", e);
+			return "";
+		}
+	}
+
 	private void navigate(int direction, boolean play) {
 		if(tracks.isEmpty()) return;
 		int index = tracks.indexOf(current);
@@ -136,18 +244,18 @@ final class AmfLocalMusic {
 	private void publish() {
 		if(!prepared || player == null || current == null) return;
 		try {
-			String name = current.getName();
-			int dot = name.lastIndexOf('.');
-			if(dot > 0) name = name.substring(0, dot);
-			snapshot = new String[] {name, Integer.toString(player.getCurrentPosition()),
-				Integer.toString(player.getDuration()), player.isPlaying() ? "1" : "0",
-				Long.toString(generation)};
+			String[] currentMetadata = metadata;
+			snapshot = new String[] {currentMetadata[0], currentMetadata[1], currentMetadata[2],
+				Integer.toString(player.getCurrentPosition()), Integer.toString(player.getDuration()),
+				player.isPlaying() ? "1" : "0", Long.toString(generation), metadataReady ? "1" : "0"};
 		} catch(IllegalStateException ignored) {
 			snapshot = new String[0];
 		}
 	}
 
 	String[] snapshot() { return snapshot; }
+	byte[] artwork() { return artwork; }
+	String syncedLyrics() { return syncedLyrics; }
 
 	void command(int command, long value) {
 		if(command == 0) {
@@ -191,5 +299,11 @@ final class AmfLocalMusic {
 		current = null;
 		wantPlay = false;
 		snapshot = new String[0];
+	}
+
+	void shutdown() {
+		close();
+		metadataHandler.removeCallbacksAndMessages(null);
+		metadataThread.quitSafely();
 	}
 }

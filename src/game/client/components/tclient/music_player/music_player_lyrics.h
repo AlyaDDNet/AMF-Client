@@ -3,6 +3,8 @@
 #define GAME_CLIENT_COMPONENTS_TCLIENT_MUSIC_PLAYER_LYRICS_H
 #include <base/color.h>
 
+#include <engine/textrender.h>
+
 #include <game/client/ui_rect.h>
 
 #include <algorithm>
@@ -30,11 +32,17 @@ inline bool SnapshotMatchesPausedPosition(int64_t SnapshotPositionMs, int64_t Fr
 }
 }
 
+namespace AmfMusicLyricsPolicy
+{
+inline bool HasResolvableTrack(bool HasTitle, bool HasArtist, bool HasLocalSyncedLyrics)
+{
+	return HasTitle && (HasArtist || HasLocalSyncedLyrics);
+}
+}
+
 class CUi;
 class IHttp;
 class IHttpRequest;
-class ITextRender;
-struct STextColorSplit;
 struct SLabelProperties;
 
 class CMusicPlayerLyrics
@@ -68,7 +76,8 @@ public:
 	void ClearActiveTrack();
 	void ClearLayoutState();
 	void Disable();
-	void Update(IHttp *pHttp, const char *pTitle, const char *pArtist, const char *pAlbum, int64_t DurationMs, int64_t SnapshotPositionMs, bool Playing);
+	void Update(IHttp *pHttp, const char *pTitle, const char *pArtist, const char *pAlbum, int64_t DurationMs, int64_t SnapshotPositionMs, bool Playing,
+		const char *pLocalSyncedLyrics = nullptr, uint64_t LocalSourceGeneration = 0);
 	void ResetClockPauseCompensation();
 	void AbortRequest();
 
