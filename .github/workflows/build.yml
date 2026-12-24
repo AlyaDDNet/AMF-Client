@@ -403,7 +403,7 @@ jobs:
         export PATH=/home/runner/cmake/bin:$PATH
         bash scripts/android/cmake_android.sh all AMFClient org.ddnet.client Release build-android
         mkdir artifacts
-        mv build-android/DDNet.apk artifacts
+        mv build-android/AMFClient.apk artifacts
 
     - name: Upload Artifacts
       uses: actions/upload-artifact@v6
