@@ -652,25 +652,25 @@ bool CControls::OnCursorMove(float x, float y, IInput::ECursorType CursorType)
 
 	if(GameClient()->m_Snap.m_SpecInfo.m_Active && GameClient()->m_Snap.m_SpecInfo.m_SpectatorId < 0)
 		Factor *= GameClient()->m_Camera.m_Zoom;
-		const int State = Client()->State();
-		const bool IsActiveGameplay = State == IClient::STATE_ONLINE || State == IClient::STATE_DEMOPLAYBACK;
-		if(AmfAspectRatioPolicy::ShouldScaleCursor(g_Config.m_AmfCustomAspectRatioCursorNative != 0,
-			GameClient()->IsAspectRatioBlocked(), g_Config.m_AmfCustomAspectRatioApplyMode, IsActiveGameplay))
+	const int State = Client()->State();
+	const bool IsActiveGameplay = State == IClient::STATE_ONLINE || State == IClient::STATE_DEMOPLAYBACK;
+	if(AmfAspectRatioPolicy::ShouldScaleCursor(g_Config.m_AmfCustomAspectRatioCursorNative != 0,
+		GameClient()->IsAspectRatioBlocked(), g_Config.m_AmfCustomAspectRatioApplyMode, IsActiveGameplay))
+	{
+		const float ForcedAspect = AmfAspectRatioPolicy::EffectiveAspectRatio(g_Config.m_AmfCustomAspectRatioMode,
+			g_Config.m_AmfCustomAspectRatio, g_Config.m_AmfCustomAspectRatioNum, g_Config.m_AmfCustomAspectRatioDen);
+		const int ScreenWidth = Graphics()->ScreenWidth();
+		const int ScreenHeight = Graphics()->ScreenHeight();
+		if(ForcedAspect > 0.0f && ScreenWidth > 0 && ScreenHeight > 0)
 		{
-			const float ForcedAspect = AmfAspectRatioPolicy::EffectiveAspectRatio(g_Config.m_AmfCustomAspectRatioMode,
-				g_Config.m_AmfCustomAspectRatio, g_Config.m_AmfCustomAspectRatioNum, g_Config.m_AmfCustomAspectRatioDen);
-			const int ScreenWidth = Graphics()->ScreenWidth();
-			const int ScreenHeight = Graphics()->ScreenHeight();
-			if(ForcedAspect > 0.0f && ScreenWidth > 0 && ScreenHeight > 0)
-			{
-				float ForcedWidth, ForcedHeight, NativeWidth, NativeHeight;
-				Graphics()->CalcScreenParams(ForcedAspect, 1.0f, &ForcedWidth, &ForcedHeight);
-				Graphics()->CalcScreenParams((float)ScreenWidth / ScreenHeight, 1.0f, &NativeWidth, &NativeHeight);
-				const vec2 Scaled = AmfAspectRatioPolicy::ScaleCursorDelta(vec2(x, y), ForcedWidth, ForcedHeight, NativeWidth, NativeHeight);
-				x = Scaled.x;
-				y = Scaled.y;
-			}
+			float ForcedWidth, ForcedHeight, NativeWidth, NativeHeight;
+			Graphics()->CalcScreenParams(ForcedAspect, 1.0f, &ForcedWidth, &ForcedHeight);
+			Graphics()->CalcScreenParams((float)ScreenWidth / ScreenHeight, 1.0f, &NativeWidth, &NativeHeight);
+			const vec2 Scaled = AmfAspectRatioPolicy::ScaleCursorDelta(vec2(x, y), ForcedWidth, ForcedHeight, NativeWidth, NativeHeight);
+			x = Scaled.x;
+			y = Scaled.y;
 		}
+	}
 
 	m_aMousePos[g_Config.m_ClDummy] += vec2(x, y) * Factor;
 	GameClient()->m_Controls.m_aMouseInputType[g_Config.m_ClDummy] = CControls::EMouseInputType::RELATIVE;
