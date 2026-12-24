@@ -12,6 +12,19 @@ from pathlib import Path
 
 
 DEPENDENCY = re.compile(r"^\s*(\S+)\s+=>\s+(\S+)")
+NEEDED_LIBRARY = re.compile(r"\(NEEDED\).*Shared library: \[([^]]+)\]")
+REQUIRED_RUNTIME_LIBRARIES = {
+	"libavcodec.so.58",
+	"libavformat.so.58",
+	"libavutil.so.56",
+	"libswresample.so.3",
+	"libswscale.so.5",
+	"libGLEW.so.2.2",
+	"libSDL2-2.0.so.0",
+	"libnotify.so.4",
+	"libpulse-simple.so.0",
+	"libpulse.so.0",
+}
 SYSTEM_LIBRARY = re.compile(
 	r"^(?:linux-vdso|ld-linux|libc\.so|libm(?:vec)?\.so|libpthread\.so|libdl\.so|"
 	r"librt\.so|libresolv\.so|libnss_|libutil\.so|libanl\.so|libthread_db\.so|"
@@ -37,6 +50,11 @@ def dependencies(path: Path) -> list[tuple[str, Path]]:
 		if match and match.group(2).startswith("/"):
 			result.append((match.group(1), Path(match.group(2))))
 	return result
+
+
+def needed_libraries(path: Path) -> list[str]:
+	output = run(["readelf", "-dW", str(path)])
+	return [match.group(1) for match in NEEDED_LIBRARY.finditer(output)]
 
 
 def is_packaged_library(soname: str) -> bool:
@@ -161,10 +179,17 @@ def main() -> int:
 			set_relative_runpath(library)
 
 	write_runtime_notes(root)
+	missing_runtime_libraries = sorted(name for name in REQUIRED_RUNTIME_LIBRARIES if not (root / name).is_file())
+	if missing_runtime_libraries:
+		raise RuntimeError(f"Portable package is missing required runtime libraries: {', '.join(missing_runtime_libraries)}")
 	for binary in elf_files(root):
-		for soname, resolved in dependencies(binary):
-			if is_packaged_library(soname) and root not in resolved.resolve().parents:
-				raise RuntimeError(f"{binary.name} resolves {soname} outside the portable package: {resolved}")
+		# ldd also lists the host system libraries used transitively by system
+		# display components. Require every dynamic dependency to resolve, and
+		# require each directly needed redistributable library to be bundled.
+		dependencies(binary)
+		for soname in needed_libraries(binary):
+			if is_packaged_library(soname) and not (root / soname).is_file():
+				raise RuntimeError(f"{binary.name} is missing directly needed bundled library {soname}")
 
 	refresh_distribution_manifest(root)
 	print(f"Bundled {len(bundled)} redistributable shared libraries for {len(initial_elfs)} packaged ELF files")
