@@ -1583,11 +1583,11 @@ CUi::EPopupMenuFunctionResult CScoreboard::CScoreboardPopupContext::Render(void 
 
 	if(!pPopupContext->m_IsLocal)
 	{
-		const auto DoAction = [&](CButtonContainer *pButton, const char *pLabel, auto &&Action, bool Enabled = true) {
+		const auto DoAction = [&](CButtonContainer *pButton, const char *pLabel, auto &&ActionCallback, bool Enabled = true) {
 			View.HSplitTop(ItemSpacing * 2, nullptr, &View);
 			View.HSplitTop(ButtonSize, &Container, &View);
 			if(pUi->DoButton_PopupMenu(pButton, pLabel, &Container, FontSize, TEXTALIGN_MC, 0.0f, false, Enabled))
-				Action();
+				ActionCallback();
 		};
 
 		DoAction(&pPopupContext->m_ProfileButton, TCLocalize("Profile", "AMF Client"), [&] {
