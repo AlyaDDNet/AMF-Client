@@ -89,9 +89,9 @@ namespace
 #endif
 	}
 
+#if defined(CONF_FAMILY_WINDOWS)
 	bool ToWide(const std::string &Input, std::wstring &Output)
 	{
-#if defined(CONF_FAMILY_WINDOWS)
 		if(Input.empty())
 		{
 			Output.clear();
@@ -102,15 +102,10 @@ namespace
 			return false;
 		Output.resize((size_t)Length);
 		return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, Input.data(), (int)Input.size(), Output.data(), Length) == Length;
-#else
-		Output.assign(Input.begin(), Input.end());
-		return true;
-#endif
 	}
 
 	std::string ToUtf8(const std::wstring &Input)
 	{
-#if defined(CONF_FAMILY_WINDOWS)
 		if(Input.empty())
 			return {};
 		const int Length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, Input.data(), (int)Input.size(), nullptr, 0, nullptr, nullptr);
@@ -120,9 +115,6 @@ namespace
 		if(WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, Input.data(), (int)Input.size(), Output.data(), Length, nullptr, nullptr) != Length)
 			return {};
 		return Output;
-#else
-		return {Input.begin(), Input.end()};
-#endif
 	}
 
 	bool SameRequest(const SRequest &A, const SRequest &B)
@@ -134,6 +126,7 @@ namespace
 			A.m_SourceAppId == B.m_SourceAppId &&
 			A.m_Title == B.m_Title && A.m_Artist == B.m_Artist;
 	}
+#endif
 
 #if defined(CONF_FAMILY_WINDOWS)
 	using Microsoft::WRL::ComPtr;
