@@ -56,6 +56,7 @@ void BuildReleasesUrl(char *pBuf, int BufSize)
 	str_format(pBuf, BufSize, "%s%ct=%lld", pSource, str_find(pSource, "?") ? '&' : '?', (long long)time_timestamp());
 }
 
+#if defined(CONF_FAMILY_WINDOWS)
 bool StrEndsWithNoCase(const char *pStr, const char *pSuffix)
 {
 	if(!pStr || !pSuffix)
@@ -64,6 +65,7 @@ bool StrEndsWithNoCase(const char *pStr, const char *pSuffix)
 	const int SuffixLen = str_length(pSuffix);
 	return SuffixLen <= StrLen && str_comp_nocase(pStr + StrLen - SuffixLen, pSuffix) == 0;
 }
+#endif
 
 int ScoreArchiveAsset(const char *pAssetName)
 {
@@ -141,11 +143,11 @@ bool ParseReleaseVersion(const json_value *pJson, char *pVersion, int VersionSiz
 bool ParseLatestRelease(json_value *pJson, char *pVersion, int VersionSize, char *pArchiveName, int ArchiveNameSize, char *pArchiveUrl, int ArchiveUrlSize, char *pArchiveDigest, int ArchiveDigestSize, bool *pValidResponse, bool *pHasPlatformAsset)
 {
 	auto IsReleaseObject = [](const json_value *pRelease) {
-		const char *pVersion = pRelease && pRelease->type == json_object ? json_string_get(json_object_get(pRelease, "tag_name")) : nullptr;
-		if(!pVersion && pRelease && pRelease->type == json_object)
-			pVersion = json_string_get(json_object_get(pRelease, "name"));
+		const char *pTagName = pRelease && pRelease->type == json_object ? json_string_get(json_object_get(pRelease, "tag_name")) : nullptr;
+		if(!pTagName && pRelease && pRelease->type == json_object)
+			pTagName = json_string_get(json_object_get(pRelease, "name"));
 		const json_value *pAssets = pRelease && pRelease->type == json_object ? json_object_get(pRelease, "assets") : nullptr;
-		return pVersion && pAssets && pAssets->type == json_array;
+		return pTagName && pAssets && pAssets->type == json_array;
 	};
 	*pValidResponse = false;
 	*pHasPlatformAsset = false;
@@ -223,6 +225,7 @@ void StripFilename(char *pPath)
 	pPath[0] = '\0';
 }
 
+#if defined(CONF_FAMILY_WINDOWS)
 const char *Filename(const char *pPath)
 {
 	const char *pFilename = pPath;
@@ -244,6 +247,7 @@ bool IsLegacyPortableDirectory(const char *pDirectory)
 		str_comp_nocase_num(pName, pPrefix, str_length(pPrefix)) == 0 &&
 		StrEndsWithNoCase(pName, pSuffix);
 }
+#endif
 } // namespace
 
 CUpdater::CUpdater()
