@@ -149,8 +149,14 @@ def main() -> int:
 			shutil.copy2(source, destination)
 			copy_license(source, root, soname)
 			bundled.append(soname)
-		set_relative_runpath(destination)
-		queue.extend((name, child) for name, child in dependencies(destination) if is_packaged_library(name))
+		# Resolve the full closure while the library still has its system RUNPATH.
+		# Replacing RUNPATH first can hide private dependencies in subdirectories,
+		# such as libpulsecommon under /usr/lib/.../pulseaudio.
+		queue.extend((name, child) for name, child in dependencies(source) if is_packaged_library(name))
+
+	for library in root.iterdir():
+		if library.is_file() and library.name in visited:
+			set_relative_runpath(library)
 
 	write_runtime_notes(root)
 	for binary in elf_files(root):
