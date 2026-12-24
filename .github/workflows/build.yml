@@ -20,51 +20,36 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' && !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
+  prepare-cmake-matrix:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+    - name: Select requested platforms
+      id: select
+      env:
+        TARGET_ONLY: ${{ inputs.target_only }}
+      run: |
+        matrix='{"include":[
+          {"name":"ubuntu-latest-fancy","os":"ubuntu-latest","cmake-args":"-G Ninja","cmake-args-release":"-DIPO=ON","cmake-init-env":"CXXFLAGS=-Werror","package-file":"*-linux_x86_64.tar.xz"},
+          {"name":"macOS-latest","os":"macOS-latest","cmake-args":"-G Ninja","cmake-args-release":"-DIPO=ON","cmake-init-env":"CXXFLAGS=-Werror","package-file":"*-macos.dmg"},
+          {"name":"windows-latest","os":"windows-latest","cmake-args":"-A x64 -DEXCEPTION_HANDLING=ON -DVULKAN=ON","cmake-init-env":"CXXFLAGS=/WX LDFLAGS=/WX","package-file":"*-win64.zip","executable-suffix":".exe"},
+          {"name":"ubuntu-22.04","os":"ubuntu-22.04","cmake-path":"/usr/bin/","cmake-args":"-G \"Unix Makefiles\" -DTEST_MYSQL=ON -DPRECOMPILE_HEADERS=OFF","cmake-args-release":"-DIPO=ON","cmake-init-env":"CXXFLAGS=-Werror","gtest-env":"GTEST_FILTER=-*SQLite*","package-file":"*-linux_x86_64.tar.xz"},
+          {"name":"windows-latest-mingw","os":"windows-latest","cmake-args":"-G Ninja -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DEXCEPTION_HANDLING=ON -DCMAKE_RC_COMPILER=windres -DCMAKE_AR=ar -DVULKAN=ON","cmake-init-env":"CXXFLAGS=-Werror LDFLAGS=-Werror","package-file":"*-win64.zip","executable-suffix":".exe","workaround-issue10203-run-after-configure":"rm libwinpthread-1.dll"}
+        ]}'
+        if [[ "$TARGET_ONLY" == "true" ]]; then
+          matrix="$(jq -c '{include: [.include[] | select(.name == "windows-latest" or .name == "ubuntu-22.04")]}' <<< "$matrix")"
+        fi
+        echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
   build-cmake:
-    if: ${{ !inputs.target_only || matrix.name == 'windows-latest' || matrix.name == 'ubuntu-22.04' }}
+    needs: prepare-cmake-matrix
     runs-on: ${{ matrix.os }}
     env:
       CARGO_HTTP_MULTIPLEXING: false
     strategy:
       fail-fast: false
-      matrix:
-        name: [ubuntu-latest-fancy, macOS-latest, windows-latest, ubuntu-22.04, windows-latest-mingw]
-        include:
-        - name: ubuntu-latest-fancy
-          os: ubuntu-latest
-          cmake-args: -G Ninja
-          cmake-args-release: -DIPO=ON
-          cmake-init-env: CXXFLAGS=-Werror
-          package-file: "*-linux_x86_64.tar.xz"
-        - name: ubuntu-22.04
-          os: ubuntu-22.04
-          cmake-path: /usr/bin/
-          cmake-args: -G "Unix Makefiles" -DTEST_MYSQL=ON -DPRECOMPILE_HEADERS=OFF
-          cmake-args-release: -DIPO=ON
-          cmake-init-env: CXXFLAGS=-Werror
-          gtest-env: GTEST_FILTER=-*SQLite*
-          package-file: "*-linux_x86_64.tar.xz"
-        - name: macOS-latest
-          os: macOS-latest
-          cmake-args: -G Ninja
-          cmake-args-release: -DIPO=ON
-          cmake-init-env: CXXFLAGS=-Werror
-          package-file: "*-macos.dmg"
-        - name: windows-latest
-          os: windows-latest
-          cmake-args: -A x64 -DEXCEPTION_HANDLING=ON -DVULKAN=ON
-          cmake-init-env: CXXFLAGS=/WX LDFLAGS=/WX
-          package-file: "*-win64.zip"
-          executable-suffix: .exe
-        - name: windows-latest-mingw
-          os: windows-latest
-          cmake-args: -G Ninja -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DEXCEPTION_HANDLING=ON -DCMAKE_RC_COMPILER=windres -DCMAKE_AR=ar -DVULKAN=ON
-          cmake-init-env: CXXFLAGS=-Werror LDFLAGS=-Werror
-          package-file: "*-win64.zip"
-          executable-suffix: .exe
-          # Delete outdated libwinpthread-1.dll after configuring to workaround https://github.com/ddnet/ddnet/issues/10203 when using MinGW.
-          # Adding this condition into the individual steps is not possible without using bash shell consistently, which does not work for windows-latest.
-          workaround-issue10203-run-after-configure: rm libwinpthread-1.dll
+      matrix: ${{ fromJSON(needs.prepare-cmake-matrix.outputs.matrix) }}
 
     steps:
     - uses: actions/checkout@v5
