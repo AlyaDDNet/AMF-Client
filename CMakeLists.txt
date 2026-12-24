@@ -2650,6 +2650,12 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
       src/game/client/components/tclient/impact/impact_system.cpp
       PROPERTIES COMPILE_OPTIONS "-Wno-error=empty-body;-Wno-error=unused-variable;-Wno-error=unused-but-set-variable;-Wno-error=unused-function"
     )
+
+    # The client-info version paragraph is a printf-style translation template.
+    set_source_files_properties(
+      src/game/client/components/tclient/menus_tclient.cpp
+      PROPERTIES COMPILE_OPTIONS "-Wno-error=format-nonliteral"
+    )
   endif()
 endif()
 

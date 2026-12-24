@@ -1091,8 +1091,8 @@ void CMenus::RenderAmfRunCompletionToast()
 	const float ScreenHeight = 300.0f;
 	const float ScreenWidth = ScreenHeight * Graphics()->ScreenAspect();
 	constexpr float Height = 10.0f;
-	constexpr float Margin = 9.0f;
-	const float TargetX = ScreenWidth - Margin - Width;
+	constexpr float ToastMargin = 9.0f;
+	const float TargetX = ScreenWidth - ToastMargin - Width;
 	float X = TargetX;
 	float Alpha = 1.0f;
 	if(Smooth && Elapsed < EntryDuration)
@@ -1106,7 +1106,7 @@ void CMenus::RenderAmfRunCompletionToast()
 	{
 		const float T = std::clamp((Elapsed - ExitStart) / ExitDuration, 0.0f, 1.0f);
 		const float Ease = T * T * (3.0f - 2.0f * T);
-		X += Ease * (Width + Margin);
+		X += Ease * (Width + ToastMargin);
 		Alpha = 1.0f - Ease;
 	}
 
@@ -1388,11 +1388,11 @@ void CMenus::RenderAmfRunStatistics(CUIRect MainView)
 			Preferred = std::max(Minimum, Preferred - 0.5f);
 		return Preferred;
 	};
-	auto RenderRatingValue = [&](CUIRect Rect, bool Available, double ExactRating, const std::string &DisplayValue, float FontSize) {
+	auto RenderRatingValue = [&](CUIRect Rect, bool Available, double ExactRating, const std::string &DisplayValue, float RatingFontSize) {
 		const AmfImpact::SRatingFrameStyle Style = AmfImpact::GetRatingFrameStyle(Available, ExactRating);
 		SLabelProperties TextProps;
 		TextProps.SetColor(Style.m_Text);
-		Ui()->DoLabel(&Rect, DisplayValue.c_str(), FontSize, TEXTALIGN_MC, TextProps);
+		Ui()->DoLabel(&Rect, DisplayValue.c_str(), RatingFontSize, TEXTALIGN_MC, TextProps);
 	};
 	auto RenderMetricValueWell = [&](CUIRect Rect) {
 		const AmfImpact::SRatingFrameStyle Style = AmfImpact::GetRatingFrameStyle(false, 0.0);
@@ -1402,18 +1402,18 @@ void CMenus::RenderAmfRunStatistics(CUIRect MainView)
 		Rect.Margin(BorderWidth, &Rect);
 		Rect.Draw(Style.m_Background, IGraphics::CORNER_ALL, Radius - BorderWidth);
 	};
-	auto MakeCenteredTextHitRect = [&](const CUIRect &Area, const std::string &Text, float FontSize) {
-		const float Width = std::min(Area.w, TextRender()->TextWidth(FontSize, Text.c_str()) + 2.0f);
-		const float Height = std::min(Area.h, FontSize + 2.0f);
+	auto MakeCenteredTextHitRect = [&](const CUIRect &Area, const std::string &Text, float TextFontSize) {
+		const float Width = std::min(Area.w, TextRender()->TextWidth(TextFontSize, Text.c_str()) + 2.0f);
+		const float Height = std::min(Area.h, TextFontSize + 2.0f);
 		return CUIRect(Area.Center().x - Width * 0.5f, Area.Center().y - Height * 0.5f, Width, Height);
 	};
-	auto MakeRatingTextHitRect = [&](const CUIRect &Area, const std::string &Text, float FontSize) {
+	auto MakeRatingTextHitRect = [&](const CUIRect &Area, const std::string &Text, float TextFontSize) {
 		float TextHeight = 0.0f;
 		float CharacterHeight = 0.0f;
 		STextSizeProperties TextSizeProps;
 		TextSizeProps.m_pHeight = &TextHeight;
 		TextSizeProps.m_pMaxCharacterHeightInLine = &CharacterHeight;
-		const float TextWidth = TextRender()->TextWidth(FontSize, Text.c_str(), -1, -1.0f, 0, TextSizeProps);
+		const float TextWidth = TextRender()->TextWidth(TextFontSize, Text.c_str(), -1, -1.0f, 0, TextSizeProps);
 		return AmfImpact::MakeRatingTooltipHitRect(Area, TextWidth, CharacterHeight);
 	};
 	auto RegisterStatisticTooltip = [&](const void *pId, const CUIRect &NumberRect, std::vector<STooltipColoredLine> &vLines, const auto &vSourceText) {
@@ -1501,19 +1501,19 @@ void CMenus::RenderAmfRunStatistics(CUIRect MainView)
 		// intentionally wider column, while numeric columns share predictable
 		// centered cells instead of retaining gaps from the old 11-column layout.
 		constexpr std::array<float, 8> aColumnWeights = {0.24f, 0.10f, 0.11f, 0.10f, 0.10f, 0.10f, 0.10f, 0.15f};
-		CUIRect Header, Remaining;
+		CUIRect TableHeader, Remaining;
 		const float HeaderHeight = DashboardStyle ? 30.0f : 26.0f;
-		Table.HSplitTop(HeaderHeight, &Header, &Table);
+		Table.HSplitTop(HeaderHeight, &TableHeader, &Table);
 		if(DashboardStyle)
-			DrawAmfGlassPanel(Header, ColorRGBA(0.075f, 0.15f, 0.26f, 0.86f), ColorRGBA(0.29f, 0.53f, 0.88f, 0.48f), 4.0f);
+			DrawAmfGlassPanel(TableHeader, ColorRGBA(0.075f, 0.15f, 0.26f, 0.86f), ColorRGBA(0.29f, 0.53f, 0.88f, 0.48f), 4.0f);
 		else
-			Header.Draw(ColorRGBA(0.14f, 0.24f, 0.38f, 0.42f), IGraphics::CORNER_ALL, 4.0f);
-		Header.Margin(4.0f, &Header);
-		Remaining = Header;
+			TableHeader.Draw(ColorRGBA(0.14f, 0.24f, 0.38f, 0.42f), IGraphics::CORNER_ALL, 4.0f);
+		TableHeader.Margin(4.0f, &TableHeader);
+		Remaining = TableHeader;
 		for(size_t Column = 0; Column < apHeaders.size(); ++Column)
 		{
 			CUIRect Cell;
-			const float ColumnWidth = Column + 1 == apHeaders.size() ? Remaining.w : Header.w * aColumnWeights[Column];
+			const float ColumnWidth = Column + 1 == apHeaders.size() ? Remaining.w : TableHeader.w * aColumnWeights[Column];
 			Remaining.VSplitLeft(ColumnWidth, &Cell, &Remaining);
 			if(DashboardStyle && Column == 0)
 				Cell.VSplitLeft(28.0f, nullptr, &Cell);
@@ -2150,13 +2150,13 @@ void CMenus::RenderAmfRunStatistics(CUIRect MainView)
 				Divider.Draw(ColorRGBA(0.35f, 0.52f, 0.78f, 0.25f), IGraphics::CORNER_NONE, 0.0f);
 				PendingCard.HSplitTop(2.0f, nullptr, &PendingCard);
 				PendingCard.HSplitTop(14.0f, &PendingMeta, &PendingCard);
-				char aDetails[256], aDuration[64];
-				str_time(ImpactSnapshotDurationCentiseconds(*pPending), ETimeFormat::DAYS, aDuration, sizeof(aDuration));
+				char aDetails[256], aPendingDuration[64];
+				str_time(ImpactSnapshotDurationCentiseconds(*pPending), ETimeFormat::DAYS, aPendingDuration, sizeof(aPendingDuration));
 				// Format the countdown separately so translated singular/plural strings remain localizable.
 				char aCountdown[64];
 				const int SecondsLeft = GameClient()->m_ImpactSystem.PendingSaveSecondsRemaining(RunId);
 				str_format(aCountdown, sizeof(aCountdown), SecondsLeft == 1 ? TCLocalize("1 second remaining", "AMF Client") : TCLocalize("%d seconds remaining", "AMF Client"), SecondsLeft);
-				str_format(aDetails, sizeof(aDetails), "%s · %s", aDuration, aCountdown);
+				str_format(aDetails, sizeof(aDetails), "%s · %s", aPendingDuration, aCountdown);
 				Ui()->DoLabel(&PendingMeta, aDetails, 9.5f, TEXTALIGN_ML);
 				PendingCard.HSplitTop(2.0f, nullptr, &PendingCard);
 				PendingButtons = PendingCard;
@@ -4128,12 +4128,12 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 
 		// Both module-local buttons use the same activation path; their owning
 		// card decides where the row is placed.
-		auto RenderModuleHudEditorButton = [&](CUIRect &HudEditorButton, CButtonContainer *pButtonContainer) {
+		auto RenderModuleHudEditorButton = [&](CUIRect &ButtonRect, CButtonContainer *pButtonContainer) {
 			if(DoButtonLineSize_Menu(
 				pButtonContainer,
 				TCLocalize("HUD Editor", "AMF Client"),
 				0,
-				&HudEditorButton,
+				&ButtonRect,
 				LineSize,
 				false,
 				nullptr,
@@ -4146,7 +4146,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			}
 			Ui()->DoToolTip(
 				pButtonContainer,
-				&HudEditorButton,
+				&ButtonRect,
 				CanOpenHudEditor ? TCLocalize("Drag, scale, reset and save the position of AMF HUD elements.", "AMF Client") : TCLocalize("Connect to a server first to open the HUD Editor.", "AMF Client"));
 		};
 
@@ -4606,9 +4606,9 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			auto DoMusicPlayerDropDown = [&](const char *pLabel, int &Value, const char **ppNames, int NumNames, CUi::SDropDownState &State, CScrollRegion &ScrollRegion) {
 				MusicPlayerContent.HSplitTop(MarginExtraSmall, nullptr, &MusicPlayerContent);
 				MusicPlayerContent.HSplitTop(LineSize, &Button, &MusicPlayerContent);
-				CUIRect Label, Select;
-				Button.VSplitLeft(std::min(150.0f, Button.w * 0.45f), &Label, &Select);
-				Ui()->DoLabel(&Label, pLabel, 12.0f, TEXTALIGN_ML);
+				CUIRect MusicPlayerLabel, Select;
+				Button.VSplitLeft(std::min(150.0f, Button.w * 0.45f), &MusicPlayerLabel, &Select);
+				Ui()->DoLabel(&MusicPlayerLabel, pLabel, 12.0f, TEXTALIGN_ML);
 				State.m_SelectionPopupContext.m_pScrollRegion = &ScrollRegion;
 				Value = Ui()->DoDropDown(&Select, std::clamp(Value, 0, NumNames - 1), ppNames, NumNames, State);
 			};
