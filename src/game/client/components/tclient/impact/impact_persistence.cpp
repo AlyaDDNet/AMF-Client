@@ -2512,7 +2512,6 @@ namespace AmfImpact
 			return false;
 		}
 		bool Succeeded = CopyIoRange(Source, Destination, RangeStart);
-		const bool PrefixCopied = Succeeded;
 		if(Succeeded && !Insertion.empty())
 			Succeeded = io_write(Destination, Insertion.data(), static_cast<unsigned>(Insertion.size())) == Insertion.size();
 		if(Succeeded && io_seek(Source, static_cast<int64_t>(RangeEnd), EIoSeekOrigin::START) != 0)
