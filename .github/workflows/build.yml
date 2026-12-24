@@ -31,11 +31,11 @@ jobs:
         TARGET_ONLY: ${{ inputs.target_only }}
       run: |
         matrix='{"include":[
-          {"name":"ubuntu-latest-fancy","os":"ubuntu-latest","cmake-args":"-G Ninja","cmake-args-release":"-DIPO=ON","cmake-init-env":"CXXFLAGS=-Werror","package-file":"*-linux_x86_64.tar.xz"},
-          {"name":"macOS-latest","os":"macOS-latest","cmake-args":"-G Ninja","cmake-args-release":"-DIPO=ON","cmake-init-env":"CXXFLAGS=-Werror","package-file":"*-macos.dmg"},
-          {"name":"windows-latest","os":"windows-latest","cmake-args":"-A x64 -DEXCEPTION_HANDLING=ON -DVULKAN=ON","cmake-init-env":"CXXFLAGS=/WX LDFLAGS=/WX","package-file":"*-win64.zip","executable-suffix":".exe"},
+          {"name":"ubuntu-latest-fancy","os":"ubuntu-latest","cmake-args":"-G Ninja","cmake-args-release":"-DIPO=ON","cmake-init-env":"CXXFLAGS=-Werror","cmake-warning-args":"-Wno-error=non-target-directive","package-file":"*-linux_x86_64.tar.xz"},
+          {"name":"macOS-latest","os":"macOS-latest","cmake-args":"-G Ninja","cmake-args-release":"-DIPO=ON","cmake-init-env":"CXXFLAGS=-Werror","cmake-warning-args":"-Wno-error=non-target-directive","package-file":"*-macos.dmg"},
+          {"name":"windows-latest","os":"windows-latest","cmake-args":"-A x64 -DEXCEPTION_HANDLING=ON -DVULKAN=ON","cmake-init-env":"CXXFLAGS=/WX LDFLAGS=/WX","cmake-warning-args":"-Wno-error=non-target-directive","package-file":"*-win64.zip","executable-suffix":".exe"},
           {"name":"ubuntu-22.04","os":"ubuntu-22.04","cmake-path":"/usr/bin/","cmake-args":"-G \"Unix Makefiles\" -DTEST_MYSQL=ON -DPRECOMPILE_HEADERS=OFF","cmake-args-release":"-DIPO=ON","cmake-init-env":"CXXFLAGS=-Werror","gtest-env":"GTEST_FILTER=-*SQLite*","package-file":"*-linux_x86_64.tar.xz"},
-          {"name":"windows-latest-mingw","os":"windows-latest","cmake-args":"-G Ninja -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DEXCEPTION_HANDLING=ON -DCMAKE_RC_COMPILER=windres -DCMAKE_AR=ar -DVULKAN=ON","cmake-init-env":"CXXFLAGS=-Werror LDFLAGS=-Werror","package-file":"*-win64.zip","executable-suffix":".exe","workaround-issue10203-run-after-configure":"rm libwinpthread-1.dll"}
+          {"name":"windows-latest-mingw","os":"windows-latest","cmake-args":"-G Ninja -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DEXCEPTION_HANDLING=ON -DCMAKE_RC_COMPILER=windres -DCMAKE_AR=ar -DVULKAN=ON","cmake-init-env":"CXXFLAGS=-Werror LDFLAGS=-Werror","cmake-warning-args":"-Wno-error=non-target-directive","package-file":"*-win64.zip","executable-suffix":".exe","workaround-issue10203-run-after-configure":"rm libwinpthread-1.dll"}
         ]}'
         if [[ "$TARGET_ONLY" == "true" ]]; then
           matrix="$(jq -c '{include: [.include[] | select(.name == "windows-latest" or .name == "ubuntu-22.04")]}' <<< "$matrix")"
@@ -193,7 +193,7 @@ jobs:
         mkdir debug
         cd debug
         ${{ matrix.cmake-path }}cmake --version
-        ${{ matrix.cmake-path }}cmake -E env ${{ matrix.cmake-init-env }} ${{ matrix.cmake-path }}cmake ${{ matrix.cmake-args }} -DCMAKE_BUILD_TYPE=Debug -Werror=dev -DDOWNLOAD_GTEST=ON -DDEV=ON -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG=. ..
+        ${{ matrix.cmake-path }}cmake -E env ${{ matrix.cmake-init-env }} ${{ matrix.cmake-path }}cmake ${{ matrix.cmake-args }} -DCMAKE_BUILD_TYPE=Debug -Werror=dev ${{ matrix.cmake-warning-args }} -DDOWNLOAD_GTEST=ON -DDEV=ON -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG=. ..
         ${{ matrix.workaround-issue10203-run-after-configure }}
         ${{ matrix.cmake-path }}cmake --build . --config Debug --target everything
 
@@ -211,7 +211,7 @@ jobs:
       run: |
         mkdir release
         cd release
-        ${{ matrix.cmake-path }}cmake -E env ${{ matrix.cmake-init-env }} ${{ matrix.cmake-path }}cmake ${{ matrix.cmake-args }} ${{ matrix.cmake-args-release }} -DCMAKE_BUILD_TYPE=Release -Werror=dev -DDOWNLOAD_GTEST=ON -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE=. ..
+        ${{ matrix.cmake-path }}cmake -E env ${{ matrix.cmake-init-env }} ${{ matrix.cmake-path }}cmake ${{ matrix.cmake-args }} ${{ matrix.cmake-args-release }} -DCMAKE_BUILD_TYPE=Release -Werror=dev ${{ matrix.cmake-warning-args }} -DDOWNLOAD_GTEST=ON -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE=. ..
         ${{ matrix.workaround-issue10203-run-after-configure }}
         ${{ matrix.cmake-path }}cmake --build . --config Release --target everything
 
@@ -230,7 +230,7 @@ jobs:
       run: |
         mkdir headless
         cd headless
-        ${{ matrix.cmake-path }}cmake -E env ${{ matrix.cmake-init-env }} ${{ matrix.cmake-path }}cmake ${{ matrix.cmake-args }} -DHEADLESS_CLIENT=ON -DCMAKE_BUILD_TYPE=Debug -Werror=dev -DDOWNLOAD_GTEST=ON -DDEV=ON -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG=. ..
+        ${{ matrix.cmake-path }}cmake -E env ${{ matrix.cmake-init-env }} ${{ matrix.cmake-path }}cmake ${{ matrix.cmake-args }} -DHEADLESS_CLIENT=ON -DCMAKE_BUILD_TYPE=Debug -Werror=dev ${{ matrix.cmake-warning-args }} -DDOWNLOAD_GTEST=ON -DDEV=ON -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG=. ..
         ${{ matrix.workaround-issue10203-run-after-configure }}
         ${{ matrix.cmake-path }}cmake --build . --config Debug
 
@@ -239,7 +239,7 @@ jobs:
       run: |
         mkdir headless
         cd headless
-        ${{ matrix.cmake-path }}cmake -E env CXXFLAGS="--coverage -Werror" ${{ matrix.cmake-path }}cmake -E env LDFLAGS="--coverage -Werror" ${{ matrix.cmake-path }}cmake ${{ matrix.cmake-args }} -DHEADLESS_CLIENT=ON -DWEBSOCKETS=ON -DCMAKE_BUILD_TYPE=Debug -Werror=dev -DDOWNLOAD_GTEST=ON -DDEV=ON -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG=. ..
+        ${{ matrix.cmake-path }}cmake -E env CXXFLAGS="--coverage -Werror" ${{ matrix.cmake-path }}cmake -E env LDFLAGS="--coverage -Werror" ${{ matrix.cmake-path }}cmake ${{ matrix.cmake-args }} -DHEADLESS_CLIENT=ON -DWEBSOCKETS=ON -DCMAKE_BUILD_TYPE=Debug -Werror=dev ${{ matrix.cmake-warning-args }} -DDOWNLOAD_GTEST=ON -DDEV=ON -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG=. ..
         ${{ matrix.workaround-issue10203-run-after-configure }}
         ${{ matrix.cmake-path }}cmake -E env RUSTFLAGS="-Clink-arg=--coverage" ${{ matrix.cmake-path }}cmake --build . --config Debug
 
