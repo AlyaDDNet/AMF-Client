@@ -433,13 +433,13 @@ void CMenus::RenderAmfBestFeatureVisuals(CUIRect &LeftColumn, CUIRect &RightColu
 			AddCheck(Details, &g_Config.m_AmfImprovedUiTabs, "Better tab option");
 			if(g_Config.m_AmfImprovedUiTabs)
 			{
-				CUIRect Row, Left, Right;
+				CUIRect Row, TabLeft, TabRight;
 				Details.HSplitTop(LINE_HEIGHT, &Row, &Details);
-				Row.VSplitMid(&Left, &Right, 2.0f);
+				Row.VSplitMid(&TabLeft, &TabRight, 2.0f);
 				static CButtonContainer s_Left, s_Right;
-				if(DoButton_Menu(&s_Left, TCLocalize("Left", "AMF Client"), g_Config.m_AmfImprovedUiTabSide == 0, &Left, BUTTONFLAG_LEFT, nullptr, IGraphics::CORNER_L))
+				if(DoButton_Menu(&s_Left, TCLocalize("Left", "AMF Client"), g_Config.m_AmfImprovedUiTabSide == 0, &TabLeft, BUTTONFLAG_LEFT, nullptr, IGraphics::CORNER_L))
 					g_Config.m_AmfImprovedUiTabSide = 0;
-				if(DoButton_Menu(&s_Right, TCLocalize("Right", "AMF Client"), g_Config.m_AmfImprovedUiTabSide == 1, &Right, BUTTONFLAG_LEFT, nullptr, IGraphics::CORNER_R))
+				if(DoButton_Menu(&s_Right, TCLocalize("Right", "AMF Client"), g_Config.m_AmfImprovedUiTabSide == 1, &TabRight, BUTTONFLAG_LEFT, nullptr, IGraphics::CORNER_R))
 					g_Config.m_AmfImprovedUiTabSide = 1;
 				Details.HSplitTop(GAP, nullptr, &Details);
 			}
@@ -787,7 +787,6 @@ void CMenus::RenderAmfBestFeatureVisuals(CUIRect &LeftColumn, CUIRect &RightColu
 		const float DetailsHeight = (AirJumpProgress + HammerProgress + 3.0f * EnergyProgress) * ROW_HEIGHT;
 		CUIRect ResetRect;
 		CUIRect Body = BeginCard(Left, "Custom Effects", 5.0f * ROW_HEIGHT + DetailsHeight, &ResetRect);
-		static CButtonContainer s_AirJump, s_AirJumpParticles, s_Hammer, s_HammerParticles, s_Tether, s_Box, s_Energy, s_Aura, s_Burst;
 		static CButtonContainer s_HookEffectsReset;
 		AddResetButton(ResetRect, &s_HookEffectsReset, ResetHookEffects);
 		AddCheck(Body, &g_Config.m_AmfAirJump, "Air jump ring");
