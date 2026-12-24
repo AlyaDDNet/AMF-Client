@@ -63,7 +63,7 @@ bool ReadBestClientSoundPack(IStorage *pStorage, char *pPack, size_t PackSize)
 			while(pEnd > pValue && (pEnd[-1] == ' ' || pEnd[-1] == '\t' || pEnd[-1] == '\r'))
 				*--pEnd = '\0';
 		}
-		if(IsSafeSoundPackName(pValue) && str_length(pValue) < PackSize)
+		if(IsSafeSoundPackName(pValue) && static_cast<size_t>(str_length(pValue)) < PackSize)
 			str_copy(pPack, pValue, PackSize);
 	}
 	if(pPack[0] != '\0')
