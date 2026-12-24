@@ -15,7 +15,7 @@ on:
         default: false
         type: boolean
       packages_only:
-        description: Build only Windows and Linux Release portable packages
+        description: Build requested Release packages only, skipping Debug and tests
         required: false
         default: false
         type: boolean
@@ -38,8 +38,8 @@ jobs:
         matrix='{"include":[
           {"name":"ubuntu-latest-fancy","os":"ubuntu-latest","cmake-args":"-G Ninja","cmake-args-release":"-DIPO=ON","cmake-init-env":"CXXFLAGS=-Werror","cmake-warning-args":"-Wno-error=non-target-directive","package-file":"*-linux_x86_64.tar.xz"},
           {"name":"macOS-latest","os":"macOS-latest","cmake-args":"-G Ninja","cmake-args-release":"-DIPO=ON","cmake-init-env":"CXXFLAGS=-Werror","cmake-warning-args":"-Wno-error=non-target-directive","package-file":"*-macos.dmg"},
-          {"name":"windows-latest","os":"windows-latest","cmake-args":"-A x64 -DEXCEPTION_HANDLING=ON -DVULKAN=ON","cmake-args-package":"-A x64 -DEXCEPTION_HANDLING=ON -DVULKAN=ON","cmake-init-env":"CXXFLAGS=/WX LDFLAGS=/WX","cmake-warning-args":"-Wno-error=non-target-directive","package-file":"*-win64.zip","executable-suffix":".exe"},
-          {"name":"ubuntu-22.04","os":"ubuntu-22.04","cmake-path":"/usr/bin/","cmake-args":"-G \"Unix Makefiles\" -DTEST_MYSQL=ON -DPRECOMPILE_HEADERS=OFF -DAMF_BUILD_RELOCATABLE_PORTABLE=ON","cmake-args-package":"-G \"Unix Makefiles\" -DPRECOMPILE_HEADERS=OFF -DAMF_BUILD_RELOCATABLE_PORTABLE=ON","cmake-args-release":"-DIPO=ON","cmake-init-env":"CXXFLAGS=-Werror","gtest-env":"GTEST_FILTER=-*SQLite*","package-file":"*-linux_x86_64.tar.xz"},
+          {"name":"windows-latest","os":"windows-latest","cmake-args":"-A x64 -DEXCEPTION_HANDLING=ON -DVULKAN=ON","cmake-args-package":"-A x64 -DEXCEPTION_HANDLING=ON -DVULKAN=ON","package-target-package":"package_default","package-file-package":"AMFClient-2.1.0-Nova-Portable.zip","cmake-init-env":"CXXFLAGS=/WX LDFLAGS=/WX","cmake-warning-args":"-Wno-error=non-target-directive","package-file":"*-win64.zip","executable-suffix":".exe"},
+          {"name":"ubuntu-22.04","os":"ubuntu-22.04","cmake-path":"/usr/bin/","cmake-args":"-G \"Unix Makefiles\" -DTEST_MYSQL=ON -DPRECOMPILE_HEADERS=OFF -DAMF_BUILD_RELOCATABLE_PORTABLE=ON","cmake-args-package":"-G \"Unix Makefiles\" -DPRECOMPILE_HEADERS=OFF -DAMF_BUILD_RELOCATABLE_PORTABLE=ON","package-target-package":"package_tar_gz","package-file-package":"AMFClient-2.1.0-linux_x86_64.tar.gz","cmake-args-release":"-DIPO=ON","cmake-init-env":"CXXFLAGS=-Werror","gtest-env":"GTEST_FILTER=-*SQLite*","package-file":"*-linux_x86_64.tar.xz"},
           {"name":"windows-latest-mingw","os":"windows-latest","cmake-args":"-G Ninja -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DEXCEPTION_HANDLING=ON -DCMAKE_RC_COMPILER=windres -DCMAKE_AR=ar -DVULKAN=ON","cmake-init-env":"CXXFLAGS=-Werror LDFLAGS=-Werror","cmake-warning-args":"-Wno-error=non-target-directive","package-file":"*-win64.zip","executable-suffix":".exe","workaround-issue10203-run-after-configure":"rm libwinpthread-1.dll"}
         ]}'
         if [[ "$TARGET_ONLY" == "true" ]]; then
@@ -351,9 +351,9 @@ jobs:
     - name: Package
       run: |
         cd release
-        ${{ matrix.cmake-path }}cmake --build . --config Release --target package_default
+        ${{ matrix.cmake-path }}cmake --build . --config Release --target ${{ inputs.packages_only && matrix.package-target-package || 'package_default' }}
         mkdir artifacts
-        mv ${{ matrix.package-file }} artifacts
+        mv ${{ inputs.packages_only && matrix.package-file-package || matrix.package-file }} artifacts
 
     - name: Upload Artifacts
       uses: actions/upload-artifact@v6
@@ -362,7 +362,6 @@ jobs:
         path: release/artifacts
 
   build-android:
-    if: ${{ !inputs.packages_only }}
     runs-on: ubuntu-24.04
     env:
       CARGO_HTTP_MULTIPLEXING: false
@@ -404,6 +403,7 @@ jobs:
               ./
 
     - name: Build Android app
+      if: ${{ !inputs.packages_only }}
       env:
         TW_KEY_NAME: /home/runner/DDNet.jks
         TW_KEY_ALIAS: DDNet-Key
@@ -416,6 +416,32 @@ jobs:
         bash scripts/android/cmake_android.sh all AMFClient org.ddnet.client Release build-android
         mkdir artifacts
         mv build-android/AMFClient.apk artifacts
+
+    - name: Build permanently signed Android app
+      if: ${{ inputs.packages_only }}
+      env:
+        AMF_ANDROID_KEYSTORE_BASE64: ${{ secrets.AMF_ANDROID_KEYSTORE_BASE64 }}
+        TW_KEY_PW: ${{ secrets.AMF_ANDROID_KEYSTORE_PASSWORD }}
+        TW_KEY_KEY_PW: ${{ secrets.AMF_ANDROID_KEY_PASSWORD }}
+        TW_KEY_ALIAS: ${{ secrets.AMF_ANDROID_KEY_ALIAS }}
+      run: |
+        set +x
+        set -euo pipefail
+        umask 077
+        test -n "$AMF_ANDROID_KEYSTORE_BASE64"
+        test -n "$TW_KEY_PW"
+        test -n "$TW_KEY_KEY_PW"
+        test -n "$TW_KEY_ALIAS"
+        export TW_KEY_NAME="$RUNNER_TEMP/AMFClient-Android-Release.jks"
+        printf '%s' "$AMF_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$TW_KEY_NAME"
+        keytool -list -keystore "$TW_KEY_NAME" -storetype JKS -alias "$TW_KEY_ALIAS" -storepass:env TW_KEY_PW >/dev/null
+        unset AMF_ANDROID_KEYSTORE_BASE64
+        export ANDROID_HOME="/home/runner/Android/Sdk"
+        unset ANDROID_SDK_ROOT
+        export PATH=/home/runner/cmake/bin:$PATH
+        bash scripts/android/cmake_android.sh all AMFClient org.amfclient.nova Release build-android
+        mkdir -p artifacts
+        cp build-android/AMFClient.apk artifacts/AMFClient-2.1.0-Nova-Android.apk
 
     - name: Upload Artifacts
       uses: actions/upload-artifact@v6
