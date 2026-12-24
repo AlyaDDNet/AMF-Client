@@ -3657,17 +3657,24 @@ if(CLIENT)
     list(APPEND TARGETS_OWN amfclient-priority-restore)
     list(APPEND TARGETS_LINK amfclient-priority-restore)
   elseif(TARGET_OS STREQUAL "linux")
+    if(CRYPTO_FOUND)
+      set(AMF_UPDATER_HASH_SOURCE src/base/hash_openssl.cpp)
+      set(AMF_UPDATER_HASH_LIBRARIES ${CRYPTO_LIBRARIES})
+    else()
+      set(AMF_UPDATER_HASH_SOURCE src/base/hash_libtomcrypt.cpp)
+      set(AMF_UPDATER_HASH_LIBRARIES)
+    endif()
     # Reuse the shared updater's release selection and SHA-256 policy. The
     # Linux helper only applies a verified portable tarball transactionally.
     add_executable(amfclient-updater
       src/tools/amfclient_updater_linux.cpp
-      src/base/hash_libtomcrypt.cpp
+      ${AMF_UPDATER_HASH_SOURCE}
       ${ZLIB_DEP}
     )
     target_include_directories(amfclient-updater PRIVATE "${PROJECT_SOURCE_DIR}/src" ${ZLIB_INCLUDE_DIRS})
     target_compile_features(amfclient-updater PRIVATE cxx_std_20)
     set_target_properties(amfclient-updater PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
-    target_link_libraries(amfclient-updater ${ZLIB_LIBRARIES} ${CMAKE_THREAD_LIBS_INIT})
+    target_link_libraries(amfclient-updater ${AMF_UPDATER_HASH_LIBRARIES} ${ZLIB_LIBRARIES} ${CMAKE_THREAD_LIBS_INIT})
     set_property(TARGET amfclient-updater PROPERTY OUTPUT_NAME "amfclient-updater-v2")
     list(APPEND TARGETS_OWN amfclient-updater)
     list(APPEND TARGETS_LINK amfclient-updater)
