@@ -2615,7 +2615,7 @@ namespace AmfImpact
 		char StateKey[1536];
 		str_format(StateKey, sizeof(StateKey), "%s|%llu|%llu|%d|%u|%llu|%lld|%lld|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%lld|%lld|%lld|%lld|%lld|%d|%d|%d|%d|%d|%d|%lld|%lld|%d|%s",
 			Debug.m_DebugLabel.c_str(), static_cast<unsigned long long>(Debug.m_EpisodeId), static_cast<unsigned long long>(Debug.m_RelatedRecoveryEpisodeId),
-			TargetId, Debug.m_Target.m_SlotGeneration, static_cast<unsigned long long>(TargetCurrent.m_SnapshotSequence), TargetObjectTick, RawTickGap,
+			TargetId, Debug.m_Target.m_SlotGeneration, static_cast<unsigned long long>(TargetCurrent.m_SnapshotSequence), static_cast<long long>(TargetObjectTick), static_cast<long long>(RawTickGap),
 			TargetRawAuthoritative ? 1 : 0, TargetX, TargetY, TargetVelX, TargetVelY, TargetFrozen ? 1 : 0, TargetDeepFrozen ? 1 : 0,
 			TargetLiveFrozen ? 1 : 0, TargetAlive ? 1 : 0, TargetPresent ? 1 : 0, Debug.m_HookState, Debug.m_HookedPlayer,
 			Debug.m_HookEvidence ? 1 : 0, Debug.m_HammerTargetEvidenceKnown ? 1 : 0, Debug.m_HammerEvidence ? 1 : 0,

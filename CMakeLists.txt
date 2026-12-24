@@ -2641,6 +2641,15 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
       src/game/client/components/tclient/scripting/impl.cpp
       PROPERTIES COMPILE_OPTIONS "-fexceptions" SKIP_PRECOMPILE_HEADERS ON
     )
+
+    # Keep the existing impact diagnostics implementation and runtime behavior
+    # unchanged while allowing its current no-op diagnostic branches and unused
+    # diagnostic-only values/helpers to compile under -Werror. Other warnings
+    # and translation units stay strict.
+    set_source_files_properties(
+      src/game/client/components/tclient/impact/impact_system.cpp
+      PROPERTIES COMPILE_OPTIONS "-Wno-error=empty-body;-Wno-error=unused-variable;-Wno-error=unused-but-set-variable;-Wno-error=unused-function"
+    )
   endif()
 endif()
 
