@@ -3248,6 +3248,12 @@ if(CLIENT)
     ui_scrollregion.h
     # tidy-alphabetical-end
   )
+  # Keep the complete source manifest above, but exclude alternate UI
+  # implementations that duplicate the active AMF asset and tooltip code.
+  list(REMOVE_ITEM GAME_CLIENT
+    "${PROJECT_SOURCE_DIR}/src/game/client/components/menus_settings_assets.cpp"
+    "${PROJECT_SOURCE_DIR}/src/game/client/components/tooltips.cpp"
+  )
   set_src(GAME_EDITOR GLOB_RECURSE src/game/editor
     # tidy-alphabetical-start
     auto_map.cpp
