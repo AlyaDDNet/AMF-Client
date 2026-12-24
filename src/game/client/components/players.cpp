@@ -885,17 +885,17 @@ void CPlayers::RenderPlayer(
 				}
 				case 2:
 				{
-					float Recoil = 0.0f;
+					float HammerRecoil = 0.0f;
 					const float a = AttackTicksPassed / 5.0f;
 					if(a < 1.0f)
-						Recoil = std::sin(a * pi);
-					WeaponPosition = Position - Direction * (Recoil * 10.0f - 5.0f);
+						HammerRecoil = std::sin(a * pi);
+					WeaponPosition = Position - Direction * (HammerRecoil * 10.0f - 5.0f);
 					if(IsSit)
 						WeaponPosition.y += 3.0f;
 					Graphics()->QuadsSetRotation(Angle + 2.0f * pi);
 					Graphics()->RenderQuadContainerAsSprite(m_WeaponEmoteQuadContainerIndex, QuadOffset, WeaponPosition.x, WeaponPosition.y);
 					RenderHand(&RenderInfo,
-						Position + Direction * g_pData->m_Weapons.m_aId[WEAPON_GUN].m_Offsetx - Direction * Recoil * 10.0f + vec2(0.0f, g_pData->m_Weapons.m_aId[WEAPON_GUN].m_Offsety),
+						Position + Direction * g_pData->m_Weapons.m_aId[WEAPON_GUN].m_Offsetx - Direction * HammerRecoil * 10.0f + vec2(0.0f, g_pData->m_Weapons.m_aId[WEAPON_GUN].m_Offsety),
 						Direction, -3.0f * pi / 4.0f, vec2(-15.0f, 4.0f), Alpha);
 					break;
 				}
