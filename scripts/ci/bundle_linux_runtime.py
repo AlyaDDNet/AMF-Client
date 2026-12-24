@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Bundle the redistributable Linux runtime closure into a portable package."""
+
+from __future__ import annotations
+
+import argparse
+import re
+import shutil
+import subprocess
+from collections import deque
+from pathlib import Path
+
+
+DEPENDENCY = re.compile(r"^\s*(\S+)\s+=>\s+(\S+)")
+SYSTEM_LIBRARY = re.compile(
+	r"^(?:linux-vdso|ld-linux|libc\.so|libm(?:vec)?\.so|libpthread\.so|libdl\.so|"
+	r"librt\.so|libresolv\.so|libnss_|libutil\.so|libanl\.so|libthread_db\.so)"
+)
+GRAPHICS_SYSTEM_LIBRARY = re.compile(
+	r"^(?:libGL(?:\.so|X|dispatch)|libEGL|libOpenGL|libvulkan|libdrm|libgbm|libnvidia|libcuda)(?:[._-]|$)"
+)
+
+
+def run(args: list[str]) -> str:
+	result = subprocess.run(args, check=True, text=True, capture_output=True)
+	return result.stdout
+
+
+def dependencies(path: Path) -> list[tuple[str, Path]]:
+	output = run(["ldd", str(path)])
+	if "not found" in output:
+		raise RuntimeError(f"Unresolved dependency while inspecting {path}: {output.strip()}")
+	result = []
+	for line in output.splitlines():
+		match = DEPENDENCY.match(line)
+		if match and match.group(2).startswith("/"):
+			result.append((match.group(1), Path(match.group(2))))
+	return result
+
+
+def is_packaged_library(soname: str) -> bool:
+	return not SYSTEM_LIBRARY.match(soname) and not GRAPHICS_SYSTEM_LIBRARY.match(soname)
+
+
+def elf_files(root: Path) -> list[Path]:
+	result = []
+	for path in sorted(root.rglob("*")):
+		if not path.is_file():
+			continue
+		try:
+			with path.open("rb") as file:
+				if file.read(4) == b"\x7fELF":
+					result.append(path)
+		except OSError as error:
+			raise RuntimeError(f"Cannot inspect packaged file {path}: {error}") from error
+	return result
+
+
+def copy_license(source: Path, destination: Path, soname: str) -> None:
+	packages: list[str] = []
+	for path in dict.fromkeys((str(source), str(source.resolve()))):
+		owners = subprocess.run(["dpkg-query", "-S", path], text=True, capture_output=True)
+		if owners.returncode != 0:
+			continue
+		for line in owners.stdout.splitlines():
+			package, separator, _ = line.partition(": ")
+			if separator:
+				package = package.split(":", 1)[0]
+				if package and package not in packages:
+					packages.append(package)
+
+	for package in packages:
+		license_file = Path("/usr/share/doc") / package / "copyright"
+		if license_file.is_file():
+			license_dir = destination / "licenses" / "linux-runtime"
+			license_dir.mkdir(parents=True, exist_ok=True)
+			shutil.copy2(license_file, license_dir / f"{soname}.copyright")
+			return
+
+	if not packages:
+		raise RuntimeError(f"No package license owner found for bundled library {soname}")
+	raise RuntimeError(f"No distro copyright notice found for bundled library {soname} (owners: {', '.join(packages)})")
+
+
+def set_relative_runpath(path: Path) -> None:
+	run(["patchelf", "--set-rpath", "$ORIGIN", str(path)])
+	value = run(["patchelf", "--print-rpath", str(path)]).strip()
+	if value != "$ORIGIN":
+		raise RuntimeError(f"Unexpected RPATH/RUNPATH on {path.name}: {value!r}")
+
+
+def refresh_distribution_manifest(root: Path) -> None:
+	manifest = root / "amf_distribution_manifest.txt"
+	if not manifest.is_file():
+		raise RuntimeError("Portable package has no distribution manifest")
+	files = sorted(
+		path.relative_to(root).as_posix()
+		for path in root.rglob("*")
+		if path.is_file() and path != manifest
+	)
+	manifest.write_text(
+		"# AMF Client distribution manifest v1\n" + "".join(f"{name}\n" for name in files),
+		encoding="utf-8",
+	)
+
+
+def write_runtime_notes(root: Path) -> None:
+	(root / "README-linux-runtime.txt").write_text(
+		"AMF Client 2.1 Nova Linux x86_64 Portable\n\n"
+		"Run DDNet from this directory. The archive contains SDL2, GLEW, FFmpeg, "
+		"and the redistributable runtime-library closure used by the client, server, "
+		"and Updater V2. Bundled shared libraries use a relative $ORIGIN RUNPATH.\n\n"
+		"System requirements are x86_64 Linux with glibc 2.35 or newer, an active "
+		"X11 or Wayland display session, and the distribution's OpenGL or Vulkan "
+		"loader and GPU driver. GPU drivers, glibc, the display server, and audio "
+		"services are supplied by the operating system and are not included. If a "
+		"system component is missing, the dynamic loader reports its shared-library "
+		"name before the client starts. Runtime-library copyright notices are in "
+		"licenses/linux-runtime/.\n",
+		encoding="utf-8",
+	)
+
+
+def main() -> int:
+	parser = argparse.ArgumentParser()
+	parser.add_argument("--root", type=Path, required=True, help="Extracted Linux portable package root")
+	args = parser.parse_args()
+	root = args.root.resolve(strict=True)
+	initial_elfs = elf_files(root)
+	if not initial_elfs:
+		raise SystemExit("Portable package contains no ELF files")
+
+	queue: deque[tuple[str, Path]] = deque()
+	for binary in initial_elfs:
+		direct = dependencies(binary)
+		if direct:
+			set_relative_runpath(binary)
+		queue.extend((name, source) for name, source in direct if is_packaged_library(name))
+
+	visited: set[str] = set()
+	bundled: list[str] = []
+	while queue:
+		soname, source = queue.popleft()
+		if soname in visited or not is_packaged_library(soname):
+			continue
+		visited.add(soname)
+		destination = root / soname
+		if not destination.exists():
+			shutil.copy2(source, destination)
+			copy_license(source, root, soname)
+			bundled.append(soname)
+		set_relative_runpath(destination)
+		queue.extend((name, child) for name, child in dependencies(destination) if is_packaged_library(name))
+
+	write_runtime_notes(root)
+	for binary in elf_files(root):
+		for soname, resolved in dependencies(binary):
+			if is_packaged_library(soname) and root not in resolved.resolve().parents:
+				raise RuntimeError(f"{binary.name} resolves {soname} outside the portable package: {resolved}")
+
+	refresh_distribution_manifest(root)
+	print(f"Bundled {len(bundled)} redistributable shared libraries for {len(initial_elfs)} packaged ELF files")
+	print("Kept glibc, OpenGL/Vulkan loaders, GPU drivers, display server, and audio services as system components")
+	return 0
+
+
+if __name__ == "__main__":
+	raise SystemExit(main())

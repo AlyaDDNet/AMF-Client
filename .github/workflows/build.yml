@@ -76,6 +76,8 @@ jobs:
 
     - name: Prepare Linux
       if: contains(matrix.os, 'ubuntu')
+      env:
+        PACKAGES_ONLY: ${{ inputs.packages_only }}
       run: |
         sudo apt-get update -y
         # mount: /var/lib/grub/esp: special device /dev/disk/by-id/scsi-... does not exist.
@@ -102,6 +104,9 @@ jobs:
           valgrind
           # tidy-alphabetical-end
         )
+        if [[ "$PACKAGES_ONLY" == "true" ]]; then
+          packages+=(dpkg-dev libdbus-1-dev libpulse-dev libva-dev libvdpau-dev patchelf)
+        fi
         sudo apt-get install -y "${packages[@]}"
 
     - name: Prepare Linux (non-fancy)
@@ -367,6 +372,34 @@ jobs:
         ${{ matrix.cmake-path }}cmake --build . --config Release --target ${{ inputs.packages_only && matrix.package-target-package || 'package_default' }}
         mkdir artifacts
         mv ${{ inputs.packages_only && matrix.package-file-package || matrix.package-file }} artifacts
+
+    - name: Bundle and test portable Linux runtime
+      if: ${{ inputs.packages_only && matrix.os == 'ubuntu-22.04' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        package="$GITHUB_WORKSPACE/release/artifacts/AMFClient-2.1.0-linux_x86_64.tar.gz"
+        stage="$(mktemp -d "$RUNNER_TEMP/amf-linux-package-XXXXXX")"
+        tar -xzf "$package" -C "$stage"
+        root="$(find "$stage" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+        test -n "$root"
+        python3 scripts/ci/bundle_linux_runtime.py --root "$root"
+        python3 scripts/ci/check_distribution_package.py --platform linux --root "$root"
+        python3 scripts/ci/test_linux_updater.py --updater "$root/amfclient-updater-v2"
+        python3 scripts/ci/check_linux_elf.py --root "$root"
+        while read -r distro image; do
+          test -n "$distro"
+          bash scripts/ci/test_linux_distro_runtime.sh "$distro" "$image" "$root" "$RUNNER_TEMP/runtime-$distro"
+        done <<'EOF'
+        ubuntu22 ubuntu:22.04
+        ubuntu24 ubuntu:24.04
+        debian debian:stable-slim
+        fedora fedora:latest
+        arch archlinux:latest
+        EOF
+        parent="$(dirname "$root")"
+        name="$(basename "$root")"
+        tar -czf "$package" -C "$parent" "$name"
 
     - name: Upload Artifacts
       uses: actions/upload-artifact@v6

@@ -20,21 +20,25 @@ trap '\''status=$?; printf "Runtime setup failed (exit %s): %s\\n" "$status" "$B
 case "$AMF_TEST_DISTRO" in
 	arch)
 		pacman -Syu --noconfirm
-		pacman -S --noconfirm --needed alsa-lib apparmor dbus glib2 libnotify libpulse libx11 libxau libxcb libxdmcp libxcursor libxext libxfixes libxi libxinerama libxkbcommon libxrandr libxrender libxss libxxf86vm libdrm libglvnd wayland mesa vulkan-icd-loader curl sdl2 libdecor libjpeg-turbo python binutils xorg-server-xvfb xorg-xauth
+		pacman -S --noconfirm --needed binutils libdrm libglvnd mesa python vulkan-icd-loader xorg-server-xvfb xorg-xauth
 		;;
-	ubuntu|debian)
+	ubuntu22)
 		apt-get update
-		DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends binutils python3 xvfb xauth libasound2t64 libapparmor1 libcurl4t64 libdbus-1-3 libglib2.0-0t64 libnotify4 libsdl2-2.0-0 libvulkan1 libgl1 libglx0 libegl1 libgl1-mesa-dri libpulse0 libx11-6 libx11-xcb1 libxau6 libxcb1 libxcb-render0 libxdmcp6 libxcursor1 libxext6 libxfixes3 libxi6 libxinerama1 libxrandr2 libxrender1 libxss1 libxxf86vm1 libxkbcommon0 libwayland-client0 libwayland-cursor0 libwayland-egl1 libwayland-server0 libdrm2 libgbm1 libdecor-0-0
+		DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends binutils python3 xvfb xauth libvulkan1 libgl1 libglx0 libegl1 libgl1-mesa-dri libdrm2 libgbm1
+		;;
+	ubuntu24|debian)
+		apt-get update
+		DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends binutils python3 xvfb xauth libvulkan1 libgl1 libglx0 libegl1 libgl1-mesa-dri libdrm2 libgbm1
 		;;
 	fedora)
-		dnf install -y binutils python3 xorg-x11-server-Xvfb xorg-x11-xauth alsa-lib libcurl dbus-libs glib2 libnotify SDL2 vulkan-loader libglvnd mesa-libEGL mesa-libGL mesa-dri-drivers pulseaudio-libs libX11 libX11-xcb libXau libxcb libXcursor libXext libXfixes libXi libXinerama libXrandr libXrender libXScrnSaver libXxf86vm libxkbcommon libwayland-client libdrm mesa-libgbm libdecor libjpeg-turbo
+		dnf install -y binutils python3 xorg-x11-server-Xvfb xorg-x11-xauth vulkan-loader libglvnd mesa-libEGL mesa-libGL mesa-dri-drivers libdrm mesa-libgbm
 		;;
 	*) echo "Unknown distro id: $AMF_TEST_DISTRO" >&2; exit 2 ;;
 esac
 
 case "$AMF_TEST_DISTRO" in
 	arch) pacman -Q > /evidence/runtime-packages.txt ;;
-	ubuntu|debian) dpkg-query -W > /evidence/runtime-packages.txt ;;
+	ubuntu22|ubuntu24|debian) dpkg-query -W > /evidence/runtime-packages.txt ;;
 	fedora) rpm -qa --qf="%{NAME} %{VERSION}-%{RELEASE}\n" | sort > /evidence/runtime-packages.txt ;;
 esac
 python3 /repo/scripts/ci/check_linux_elf.py --root /opt/amf --report /evidence/elf-audit.txt
