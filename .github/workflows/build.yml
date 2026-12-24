@@ -24,6 +24,11 @@ on:
         required: false
         default: false
         type: boolean
+      android_only:
+        description: Build only the Android Release APK
+        required: false
+        default: false
+        type: boolean
       source_sha:
         description: Optional source commit to package
         required: false
@@ -60,6 +65,7 @@ jobs:
         echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   build-cmake:
+    if: ${{ !inputs.android_only }}
     needs: prepare-cmake-matrix
     runs-on: ${{ matrix.os }}
     env:
@@ -408,7 +414,7 @@ jobs:
         path: release/artifacts
 
   build-android:
-    if: ${{ !inputs.linux_only }}
+    if: ${{ inputs.android_only || !inputs.linux_only }}
     runs-on: ubuntu-24.04
     env:
       CARGO_HTTP_MULTIPLEXING: false
@@ -497,7 +503,7 @@ jobs:
         path: artifacts
 
   build-emscripten:
-    if: ${{ !inputs.target_only }}
+    if: ${{ !inputs.target_only && !inputs.android_only }}
     runs-on: ubuntu-24.04
     env:
       CARGO_HTTP_MULTIPLEXING: false
@@ -564,7 +570,7 @@ jobs:
         path: artifacts
 
   build-ios:
-    if: ${{ !inputs.target_only }}
+    if: ${{ !inputs.target_only && !inputs.android_only }}
     runs-on: macos-26
     env:
       CARGO_HTTP_MULTIPLEXING: false

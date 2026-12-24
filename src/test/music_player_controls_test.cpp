@@ -11,6 +11,31 @@
 
 using namespace AmfMusicPlayerControls;
 
+TEST(MusicPlayerControls, AndroidTouchHoldOpensOnceAndNeverBecomesATap)
+{
+	STouchHoldState State{true, false, true, 1'000'000'000};
+	EXPECT_EQ(UpdateTouchHold(State, true, true, 1'999'000'000), ETouchHoldResult::WAITING);
+	EXPECT_EQ(UpdateTouchHold(State, true, true, 2'000'000'000), ETouchHoldResult::OPEN);
+	EXPECT_EQ(UpdateTouchHold(State, true, true, 2'500'000'000), ETouchHoldResult::WAITING);
+	EXPECT_EQ(UpdateTouchHold(State, false, true, 2'500'000'001), ETouchHoldResult::CANCELLED);
+	EXPECT_FALSE(State.m_Active);
+}
+
+TEST(MusicPlayerControls, AndroidTouchTapRequiresReleaseInsideBeforeThreshold)
+{
+	STouchHoldState Tap{true, false, true, 5'000'000'000};
+	EXPECT_EQ(UpdateTouchHold(Tap, true, true, 5'500'000'000), ETouchHoldResult::WAITING);
+	EXPECT_EQ(UpdateTouchHold(Tap, false, true, 5'600'000'000), ETouchHoldResult::SHORT_TAP);
+
+	STouchHoldState MovedOut{true, false, true, 10'000'000'000};
+	EXPECT_EQ(UpdateTouchHold(MovedOut, true, false, 10'500'000'000), ETouchHoldResult::WAITING);
+	EXPECT_EQ(UpdateTouchHold(MovedOut, false, false, 10'600'000'000), ETouchHoldResult::CANCELLED);
+
+	STouchHoldState HeldOut{true, false, true, 15'000'000'000};
+	EXPECT_EQ(UpdateTouchHold(HeldOut, true, false, 16'000'000'000), ETouchHoldResult::WAITING);
+	EXPECT_EQ(UpdateTouchHold(HeldOut, false, false, 16'100'000'000), ETouchHoldResult::CANCELLED);
+}
+
 TEST(MusicPlayerLyricsClock, DistinguishesPausedTimelineDriftFromPausedSeek)
 {
 	EXPECT_TRUE(AmfMusicLyricsClockPolicy::SnapshotAdvancedDuringPause(53000, 50000, 0, 3000));

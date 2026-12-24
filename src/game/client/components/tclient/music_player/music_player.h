@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 class CMusicPlayer : public CComponent
 {
@@ -38,6 +39,7 @@ public:
 	void OnReset() override;
 	void OnUpdate() override;
 	void OnRender() override;
+	bool OnTouchState(std::vector<IInput::CTouchFingerState> &vTouchFingerStates) override;
 	void OnShutdown() override;
 	void OnWindowResize() override;
 

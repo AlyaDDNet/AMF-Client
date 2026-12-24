@@ -348,6 +348,9 @@ void CGameClient::OnConsoleInit()
 					      &m_AdminPanel,
 						  &m_Menus,
 						  &m_Controls,
+#if defined(CONF_PLATFORM_ANDROID)
+						  &m_MusicPlayer,
+#endif
 						  &m_TouchControls,
 						  &m_Binds});
 

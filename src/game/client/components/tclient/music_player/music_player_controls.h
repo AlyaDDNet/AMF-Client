@@ -59,6 +59,51 @@ namespace AmfMusicPlayerControls
 		return PhysicalMouseDown || UiMouseDown;
 	}
 
+	enum class ETouchHoldResult
+	{
+		WAITING,
+		OPEN,
+		SHORT_TAP,
+		CANCELLED,
+	};
+
+	struct STouchHoldState
+	{
+		bool m_Active = false;
+		bool m_Triggered = false;
+		bool m_StayedInside = true;
+		int64_t m_PressTimeNanos = 0;
+	};
+
+	inline ETouchHoldResult UpdateTouchHold(STouchHoldState &State, bool FingerPresent, bool Inside, int64_t NowNanos)
+	{
+		if(!State.m_Active)
+			return ETouchHoldResult::CANCELLED;
+		if(!Inside)
+			State.m_StayedInside = false;
+
+		const int64_t HeldNanos = std::max<int64_t>(0, NowNanos - State.m_PressTimeNanos);
+		constexpr int64_t LONG_PRESS_NANOS = 1'000'000'000;
+		if(State.m_Triggered)
+		{
+			if(FingerPresent)
+				return ETouchHoldResult::WAITING;
+			State = STouchHoldState{};
+			return ETouchHoldResult::CANCELLED;
+		}
+		if(State.m_StayedInside && HeldNanos >= LONG_PRESS_NANOS)
+		{
+			State.m_Triggered = true;
+			return ETouchHoldResult::OPEN;
+		}
+		if(FingerPresent)
+			return ETouchHoldResult::WAITING;
+
+		const bool IsShortTap = State.m_StayedInside && HeldNanos < LONG_PRESS_NANOS;
+		State = STouchHoldState{};
+		return IsShortTap ? ETouchHoldResult::SHORT_TAP : ETouchHoldResult::CANCELLED;
+	}
+
 	struct SSliderDragState
 	{
 		bool m_Active = false;

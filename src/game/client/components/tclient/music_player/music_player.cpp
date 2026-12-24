@@ -5253,6 +5253,38 @@ public:
 	bool m_HasRenderedViewRect = false;
 	CUIRect m_RenderedLyricsTimerTabRect;
 	bool m_HasRenderedLyricsTimerTabRect = false;
+#if defined(CONF_PLATFORM_ANDROID)
+	enum class ETouchGesture
+	{
+		NONE,
+		OPEN_PLAYER,
+		PLAYER_CONTROLS,
+	};
+	std::vector<IInput::CTouchFinger> m_vObservedTouchFingers;
+	std::optional<IInput::CTouchFinger> m_TouchGestureFinger;
+	AmfMusicPlayerControls::STouchHoldState m_TouchHoldState;
+	ETouchGesture m_TouchGesture = ETouchGesture::NONE;
+	CUIRect m_TouchGestureStartRect;
+	vec2 m_TouchCursorHudPos{};
+	bool m_TouchExpanded = false;
+	bool m_TouchCursorAvailable = false;
+	bool m_TouchMousePressed = false;
+	bool m_TouchMouseDown = false;
+
+	void ResetTouchState()
+	{
+		m_vObservedTouchFingers.clear();
+		m_TouchGestureFinger.reset();
+		m_TouchHoldState = AmfMusicPlayerControls::STouchHoldState{};
+		m_TouchGesture = ETouchGesture::NONE;
+		m_TouchGestureStartRect = CUIRect();
+		m_TouchCursorHudPos = vec2(0.0f, 0.0f);
+		m_TouchExpanded = false;
+		m_TouchCursorAvailable = false;
+		m_TouchMousePressed = false;
+		m_TouchMouseDown = false;
+	}
+#endif
 	SMusicPlayerPalette m_Palette = DefaultMusicPlayerPalette();
 	ColorRGBA m_Accent = DefaultMusicPlayerAccent();
 	SArtworkColorAnalysis m_LastArtAnalysis;
@@ -5334,6 +5366,9 @@ public:
 		m_HoverAnim = 0.0f;
 		m_HasRenderedViewRect = false;
 		m_HasRenderedLyricsTimerTabRect = false;
+#if defined(CONF_PLATFORM_ANDROID)
+		ResetTouchState();
+#endif
 		m_VisualPositionMs = 0.0f;
 		m_VisualTrackKey.clear();
 		if(m_pLevelThread)
@@ -6358,7 +6393,11 @@ public:
 		}
 
 		const bool HudEditorActive = pOwner->GameClient()->m_AmfHudEditor.IsActive();
-		const SMusicPlayerCursor Cursor = HudEditorActive ? SMusicPlayerCursor{} : GetMusicPlayerCursor(pOwner->GameClient(), pOwner->Graphics(), pOwner->Input(), pOwner->Ui(), Width, Height);
+		SMusicPlayerCursor Cursor = HudEditorActive ? SMusicPlayerCursor{} : GetMusicPlayerCursor(pOwner->GameClient(), pOwner->Graphics(), pOwner->Input(), pOwner->Ui(), Width, Height);
+#if defined(CONF_PLATFORM_ANDROID)
+		if(m_TouchCursorAvailable && !HudEditorActive)
+			Cursor = {true, m_TouchCursorHudPos};
+#endif
 		const bool SliderDragging = m_SeekDragging || m_SourceVolumeDragging;
 		const bool FreezeNonChatLayout = !Cursor.m_Available && !SliderDragging && !HudEditorActive &&
 						 (pOwner->GameClient()->m_GameConsole.IsActive() || pOwner->GameClient()->m_Menus.IsActive());
@@ -6415,7 +6454,19 @@ public:
 			m_CompactTextSlotWidthAnim = CompactTextSlotWidth;
 		if(!FreezeNonChatLayout && !HudEditorActive)
 		{
-			const float TargetExpand = HoverCandidate ? 1.0f : 0.0f;
+			const bool TouchTapPending =
+#if defined(CONF_PLATFORM_ANDROID)
+				m_TouchMousePressed && !m_TouchExpanded;
+#else
+				false;
+#endif
+			const bool TouchExpanded =
+#if defined(CONF_PLATFORM_ANDROID)
+				m_TouchExpanded;
+#else
+				false;
+#endif
+			const float TargetExpand = TouchExpanded || (HoverCandidate && !TouchTapPending) ? 1.0f : 0.0f;
 			const float TargetGlow = HoverCandidate ? 1.0f : 0.0f;
 			if(g_Config.m_AmfSmoothHud)
 			{
@@ -6499,9 +6550,155 @@ void CMusicPlayer::OnReset()
 {
 	InvalidateMusicPlayerTextWidthCache();
 	EnsureImpl();
+#if defined(CONF_PLATFORM_ANDROID)
+	m_pImpl->ResetTouchState();
+#endif
 	// Game/snapshot lifecycle resets must not reset the independent Windows
 	// Media Session timeline. The provider owns the authoritative track and
 	// position; OnShutdown() remains the full teardown path.
+}
+
+bool CMusicPlayer::OnTouchState(std::vector<IInput::CTouchFingerState> &vTouchFingerStates)
+{
+#if !defined(CONF_PLATFORM_ANDROID)
+	(void)vTouchFingerStates;
+	return false;
+#else
+	if(!g_Config.m_ClTouchControls || !g_Config.m_AmfMusicPlayer ||
+		(Client()->State() != IClient::STATE_ONLINE && Client()->State() != IClient::STATE_DEMOPLAYBACK) ||
+		GameClient()->m_Menus.IsActive() || GameClient()->m_Chat.IsActive() || GameClient()->m_GameConsole.IsActive() ||
+		GameClient()->m_Emoticon.IsActive() || GameClient()->m_Spectator.IsActive() || GameClient()->m_AmfHudEditor.IsActive() ||
+		!m_pImpl || !m_pImpl->m_HudVisibleTarget || !m_pImpl->m_HasRenderedViewRect)
+	{
+		if(m_pImpl)
+			m_pImpl->ResetTouchState();
+		return false;
+	}
+
+	const float HudWidth = MusicPlayerHudWidth(GameClient(), Graphics(), Client());
+	auto ToHudPosition = [HudWidth](const vec2 &Position) {
+		return Position * vec2(HudWidth, HudLayout::CANVAS_HEIGHT);
+	};
+	auto FindTouch = [&](const IInput::CTouchFinger &Finger) {
+		return std::find_if(vTouchFingerStates.begin(), vTouchFingerStates.end(), [&](const IInput::CTouchFingerState &State) {
+			return State.m_Finger == Finger;
+		});
+	};
+
+	std::vector<IInput::CTouchFinger> CurrentFingers;
+	CurrentFingers.reserve(vTouchFingerStates.size());
+	for(const IInput::CTouchFingerState &State : vTouchFingerStates)
+		CurrentFingers.push_back(State.m_Finger);
+
+	const int64_t NowNanos = time_get_nanoseconds().count();
+	if(m_pImpl->m_TouchGesture != CImpl::ETouchGesture::NONE && m_pImpl->m_TouchGestureFinger.has_value())
+	{
+		const auto ActiveTouch = FindTouch(*m_pImpl->m_TouchGestureFinger);
+		if(ActiveTouch == vTouchFingerStates.end())
+		{
+			if(m_pImpl->m_TouchGesture == CImpl::ETouchGesture::OPEN_PLAYER)
+			{
+				const bool Inside = IsPointInsideRect(m_pImpl->m_TouchGestureStartRect,
+					m_pImpl->m_TouchCursorHudPos);
+				const auto Result = AmfMusicPlayerControls::UpdateTouchHold(
+					m_pImpl->m_TouchHoldState, false, Inside, NowNanos);
+				if(Result == AmfMusicPlayerControls::ETouchHoldResult::OPEN)
+				{
+					m_pImpl->m_TouchExpanded = true;
+					AmfMusicPlayerControls::UpdateTouchHold(m_pImpl->m_TouchHoldState, false, Inside, NowNanos);
+				}
+				else if(Result == AmfMusicPlayerControls::ETouchHoldResult::SHORT_TAP)
+				{
+					m_pImpl->m_TouchCursorAvailable = true;
+					m_pImpl->m_TouchMousePressed = true;
+					m_pImpl->m_TouchMouseDown = false;
+				}
+			}
+			else if(m_pImpl->m_TouchGesture == CImpl::ETouchGesture::PLAYER_CONTROLS)
+			{
+				// Keep the release position for one render pass so the existing seek and
+				// volume drag state machines can finish normally.
+				m_pImpl->m_TouchCursorAvailable = true;
+				m_pImpl->m_TouchMouseDown = false;
+			}
+			m_pImpl->m_TouchGesture = CImpl::ETouchGesture::NONE;
+			m_pImpl->m_TouchGestureFinger.reset();
+			m_pImpl->m_TouchHoldState = AmfMusicPlayerControls::STouchHoldState{};
+		}
+		else
+		{
+			m_pImpl->m_TouchCursorHudPos = ToHudPosition(ActiveTouch->m_Position);
+			if(m_pImpl->m_TouchGesture == CImpl::ETouchGesture::OPEN_PLAYER)
+			{
+				const bool Inside = IsPointInsideRect(m_pImpl->m_TouchGestureStartRect,
+					m_pImpl->m_TouchCursorHudPos);
+				const auto Result = AmfMusicPlayerControls::UpdateTouchHold(
+					m_pImpl->m_TouchHoldState, true, Inside, NowNanos);
+				if(Result == AmfMusicPlayerControls::ETouchHoldResult::OPEN)
+					m_pImpl->m_TouchExpanded = true;
+				m_pImpl->m_TouchCursorAvailable = false;
+				m_pImpl->m_TouchMousePressed = false;
+				m_pImpl->m_TouchMouseDown = false;
+			}
+			else
+			{
+				m_pImpl->m_TouchCursorAvailable = true;
+				m_pImpl->m_TouchMouseDown = true;
+			}
+			vTouchFingerStates.erase(std::remove_if(vTouchFingerStates.begin(), vTouchFingerStates.end(), [&](const IInput::CTouchFingerState &State) {
+				return State.m_Finger == *m_pImpl->m_TouchGestureFinger;
+			}), vTouchFingerStates.end());
+		}
+	}
+
+	if(m_pImpl->m_TouchGesture == CImpl::ETouchGesture::NONE)
+	{
+		for(const IInput::CTouchFingerState &State : vTouchFingerStates)
+		{
+			if(std::find(m_pImpl->m_vObservedTouchFingers.begin(), m_pImpl->m_vObservedTouchFingers.end(), State.m_Finger) !=
+				m_pImpl->m_vObservedTouchFingers.end())
+				continue;
+
+			const vec2 HudPosition = ToHudPosition(State.m_Position);
+			const bool Inside = IsPointInsideRect(m_pImpl->m_RenderedViewRect, HudPosition);
+			if(m_pImpl->m_TouchExpanded && !Inside)
+			{
+				// A new touch outside the expanded panel closes it and remains available
+				// to the normal game touch controls.
+				m_pImpl->m_TouchExpanded = false;
+				continue;
+			}
+			if(!Inside)
+				continue;
+
+			m_pImpl->m_TouchGestureFinger = State.m_Finger;
+			m_pImpl->m_TouchCursorHudPos = HudPosition;
+			m_pImpl->m_TouchGestureStartRect = m_pImpl->m_RenderedViewRect;
+			if(m_pImpl->m_TouchExpanded)
+			{
+				m_pImpl->m_TouchGesture = CImpl::ETouchGesture::PLAYER_CONTROLS;
+				m_pImpl->m_TouchCursorAvailable = true;
+				m_pImpl->m_TouchMousePressed = true;
+				m_pImpl->m_TouchMouseDown = true;
+			}
+			else
+			{
+				m_pImpl->m_TouchGesture = CImpl::ETouchGesture::OPEN_PLAYER;
+				m_pImpl->m_TouchHoldState = {true, false, true, State.m_PressTime.count()};
+				m_pImpl->m_TouchCursorAvailable = false;
+				m_pImpl->m_TouchMousePressed = false;
+				m_pImpl->m_TouchMouseDown = false;
+			}
+			vTouchFingerStates.erase(std::remove_if(vTouchFingerStates.begin(), vTouchFingerStates.end(), [&](const IInput::CTouchFingerState &TouchState) {
+				return TouchState.m_Finger == State.m_Finger;
+			}), vTouchFingerStates.end());
+			break;
+		}
+	}
+
+	m_pImpl->m_vObservedTouchFingers = std::move(CurrentFingers);
+	return false;
+#endif
 }
 
 void CMusicPlayer::OnShutdown()
@@ -6519,6 +6716,9 @@ void CMusicPlayer::OnWindowResize()
 	InvalidateMusicPlayerTextWidthCache();
 	if(!m_pImpl)
 		return;
+#if defined(CONF_PLATFORM_ANDROID)
+	m_pImpl->ResetTouchState();
+#endif
 	m_pImpl->ResetArtwork(Graphics());
 }
 
@@ -6911,7 +7111,11 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 	const vec2 WindowSize(std::max(1.0f, (float)Graphics()->WindowWidth()), std::max(1.0f, (float)Graphics()->WindowHeight()));
 	const float PixelWidth = Width / WindowSize.x;
 	const bool HudEditorActive = GameClient()->m_AmfHudEditor.IsActive();
-	const SMusicPlayerCursor Cursor = (ForcePreview || HudEditorActive) ? SMusicPlayerCursor{} : GetMusicPlayerCursor(GameClient(), Graphics(), Input(), Ui(), Width, Height);
+	SMusicPlayerCursor Cursor = (ForcePreview || HudEditorActive) ? SMusicPlayerCursor{} : GetMusicPlayerCursor(GameClient(), Graphics(), Input(), Ui(), Width, Height);
+#if defined(CONF_PLATFORM_ANDROID)
+	if(!ForcePreview && !HudEditorActive && m_pImpl->m_TouchCursorAvailable)
+		Cursor = {true, m_pImpl->m_TouchCursorHudPos};
+#endif
 	const float Visibility = ForcePreview ? 1.0f : m_pImpl->m_HudVisibility;
 
 	const float ExpandT = ForcePreview ? 0.0f : MusicPlayerExpansionProgress(m_pImpl->m_ExpandAnim);
@@ -7321,7 +7525,11 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 	const bool ControlsInteractive = PlayerInputAvailable &&
 		(RenderMiniLayout ? MiniControlsVisible : AmfMusicPlayerLayoutPolicy::FullSizeGroupVisible(ControlsT, FullSizeGeometry.m_TransportFits, true));
 	const bool MousePressed = AmfMusicPlayerControls::MouseButtonPressed(
-		Ui()->MouseButton(0), Ui()->LastMouseButton(0), Input()->KeyPress(KEY_MOUSE_1));
+		Ui()->MouseButton(0), Ui()->LastMouseButton(0), Input()->KeyPress(KEY_MOUSE_1)
+#if defined(CONF_PLATFORM_ANDROID)
+			|| m_pImpl->m_TouchMousePressed
+#endif
+		);
 	const bool Clicked = ControlsInteractive && MousePressed;
 	const bool PrevHovered = ControlsInteractive && Snapshot.m_CanPrev &&
 			(RenderMiniLayout ? IsPointInsideRect(PrevRect, Cursor.m_HudPos, 1.2f * Scale) : IsPointInsideRect(FromLayoutRect(FullSizeGeometry.m_PreviousHitbox), Cursor.m_HudPos));
@@ -7341,7 +7549,11 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 	CUIRect VolumeValueRect = FromLayoutRect(FullSizeGeometry.m_VolumeValue);
 	const bool VolumeInteractive = ShowVolume && FullSizeInputAvailable && Snapshot.m_CanSetVolume && VolumeBarRect.w > 0.0f;
 	const bool MouseDown = AmfMusicPlayerControls::MouseButtonHeld(
-		Input()->KeyIsPressed(KEY_MOUSE_1), Ui()->MouseButton(0));
+		Input()->KeyIsPressed(KEY_MOUSE_1), Ui()->MouseButton(0)
+#if defined(CONF_PLATFORM_ANDROID)
+			|| m_pImpl->m_TouchMouseDown
+#endif
+		);
 	const bool SeekIdentityMatches = !m_pImpl->m_SeekDragging ||
 		(Snapshot.m_Generation == m_pImpl->m_SeekGeneration && BuildSnapshotTrackKey(Snapshot) == m_pImpl->m_SeekTrackKey);
 	const bool SeekStateValid = m_pImpl->m_HudVisibleTarget && Visibility >= 0.98f && Snapshot.m_Valid &&
@@ -7715,4 +7927,12 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 	Graphics()->MapScreen(0.0f, 0.0f, Width, Height);
 	TextRender()->TextColor(TextRender()->DefaultTextColor());
 	TextRender()->SetFontPreset(EFontPreset::DEFAULT_FONT);
+#if defined(CONF_PLATFORM_ANDROID)
+	if(!ForcePreview)
+	{
+		m_pImpl->m_TouchCursorAvailable = false;
+		m_pImpl->m_TouchMousePressed = false;
+		m_pImpl->m_TouchMouseDown = false;
+	}
+#endif
 }
