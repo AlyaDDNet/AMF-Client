@@ -176,6 +176,7 @@ namespace
 		return CurrentLevel >= Level;
 	}
 
+#if BC_MUSICPLAYER_HAS_WINRT
 	[[gnu::format(printf, 4, 5)]]
 	static void MusicPlayerDebugLogAtLevel(int CurrentLevel, int Level, const char *pSubsystem, const char *pFmt, ...)
 	{
@@ -189,6 +190,7 @@ namespace
 		va_end(Args);
 		dbg_msg("music_player", "[%s] %s", pSubsystem, aMsg);
 	}
+#endif
 
 	[[gnu::format(printf, 3, 4)]]
 	static void MusicPlayerDebugLog(int Level, const char *pSubsystem, const char *pFmt, ...)
@@ -7112,10 +7114,7 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 	}
 	else if(RenderCover && ArtRect.w > 0.0f)
 	{
-		if(!Snapshot.m_Valid)
-			DrawNoMediaNote(Ui(), TextRender(), ArtRect, Visibility);
-		else
-			DrawNoMediaNote(Ui(), TextRender(), ArtRect, Visibility);
+		DrawNoMediaNote(Ui(), TextRender(), ArtRect, Visibility);
 	}
 	const bool ExactMiniHover = RenderMiniLayout && ExpandT < 0.001f;
 	const AmfMusicPlayerLayoutPolicy::SRect PlayerHoverBody{View.x, View.y, View.w, View.h};
