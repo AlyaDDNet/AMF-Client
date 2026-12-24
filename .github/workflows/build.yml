@@ -7,6 +7,13 @@ on:
       - beta/amf-2.1.0-nova-20261210
   pull_request:
   merge_group:
+  workflow_dispatch:
+    inputs:
+      target_only:
+        description: Build Windows x64, Linux x86_64, and Android only
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -14,6 +21,7 @@ concurrency:
 
 jobs:
   build-cmake:
+    if: ${{ !inputs.target_only || matrix.name == 'windows-latest' || matrix.name == 'ubuntu-22.04' }}
     runs-on: ${{ matrix.os }}
     env:
       CARGO_HTTP_MULTIPLEXING: false
@@ -83,6 +91,7 @@ jobs:
           libsqlite3-dev
           libswresample-dev
           libswscale-dev
+          libvulkan-dev
           libx264-dev
           ninja-build
           pkg-config
@@ -144,6 +153,29 @@ jobs:
         rustup target add x86_64-pc-windows-gnu
         rustup default stable-x86_64-pc-windows-gnu
         rustup set default-host x86_64-pc-windows-gnu
+
+    - name: Install verified Dr. MinGW crash handler
+      if: contains(matrix.os, 'windows')
+      shell: pwsh
+      run: |
+        $archive = Join-Path $env:RUNNER_TEMP 'drmingw-0.9.13-win64.7z'
+        Invoke-WebRequest -Uri 'https://github.com/jrfonseca/drmingw/releases/download/0.9.13/drmingw-0.9.13-win64.7z' -OutFile $archive
+        $digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($digest -ne 'a2404a2ae3e03386b579bdd98d2d38f1f6aecbf7167d907eeaff44f35097a0e0') { throw "Dr. MinGW archive SHA-256 mismatch: $digest" }
+        $extract = Join-Path $env:RUNNER_TEMP 'drmingw-0.9.13'
+        New-Item -ItemType Directory -Force $extract | Out-Null
+        & 7z.exe x $archive "-o$extract" -y | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Could not extract verified Dr. MinGW archive.' }
+        $exchndl = Get-ChildItem $extract -Recurse -File -Filter 'exchndl.dll' | Select-Object -First 1
+        if (-not $exchndl) { throw 'Dr. MinGW package has no exchndl.dll.' }
+        $source = $exchndl.Directory.FullName
+        $destination = Join-Path $PWD 'ddnet-libs/drmingw/windows/lib64'
+        New-Item -ItemType Directory -Force $destination | Out-Null
+        foreach ($name in @('exchndl.dll', 'dbgcore.dll', 'dbghelp.dll', 'mgwhelp.dll', 'symsrv.dll')) {
+          $file = Join-Path $source $name
+          if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Dr. MinGW package is missing $name." }
+          Copy-Item -LiteralPath $file -Destination $destination
+        }
 
     - name: Install Vulkan SDK
       uses: humbletim/install-vulkan-sdk@v1.2
@@ -395,6 +427,7 @@ jobs:
         path: artifacts
 
   build-emscripten:
+    if: ${{ !inputs.target_only }}
     runs-on: ubuntu-24.04
     env:
       CARGO_HTTP_MULTIPLEXING: false
@@ -461,6 +494,7 @@ jobs:
         path: artifacts
 
   build-ios:
+    if: ${{ !inputs.target_only }}
     runs-on: macos-26
     env:
       CARGO_HTTP_MULTIPLEXING: false

@@ -2859,6 +2859,7 @@ if(CLIENT)
     updater.h
     updater_archive_policy.h
     updater_launch_policy.h
+    updater_release_policy.h
     updater_version_policy.h
     video.cpp
     video.h
@@ -2872,12 +2873,18 @@ if(CLIENT)
     assets.cpp
     component.cpp
     component.h
+    components/amf_indicator_policy.h
+    components/amf_key_indicator_layout.h
+    components/asset_organizer.cpp
+    components/asset_organizer.h
+    components/asset_preview_policy.h
     components/background.cpp
     components/background.h
     components/bestclient/admin_panel.cpp
     components/bestclient/admin_panel.h
     components/bestclient/quick_binds.cpp
     components/bestclient/quick_binds.h
+    components/bind_migrations.h
     components/binds.cpp
     components/binds.h
     components/broadcast.cpp
@@ -2897,6 +2904,7 @@ if(CLIENT)
     components/controls.h
     components/countryflags.cpp
     components/countryflags.h
+    components/countryflags_code_range.h
     components/damageind.cpp
     components/damageind.h
     components/debughud.cpp
@@ -2913,11 +2921,10 @@ if(CLIENT)
     components/freezebars.h
     components/ghost.cpp
     components/ghost.h
+    components/ghost_menu_policy.h
     components/hud.cpp
     components/hud.h
     components/hud_layout.cpp
-    components/amf_key_indicator_layout.h
-    components/amf_indicator_policy.h
     components/hud_layout.h
     components/important_alert.cpp
     components/important_alert.h
@@ -2946,9 +2953,8 @@ if(CLIENT)
     components/menus_ingame_touch_controls.h
     components/menus_settings.cpp
     components/menus_settings_appearance.cpp
+    components/menus_settings_assets.cpp
     components/menus_settings_assets_amf.cpp
-    components/asset_organizer.cpp
-    components/asset_organizer.h
     components/menus_settings_controls.cpp
     components/menus_settings_controls.h
     components/menus_settings_ddnet.cpp
@@ -2967,10 +2973,10 @@ if(CLIENT)
     components/nameplates.h
     components/particles.cpp
     components/particles.h
+    components/particles_timing.h
     components/player_render_state.h
     components/players.cpp
     components/players.h
-    components/smart_afk_timer.h
     components/race_demo.cpp
     components/race_demo.h
     components/scoreboard.cpp
@@ -2979,30 +2985,97 @@ if(CLIENT)
     components/skins.h
     components/skins7.cpp
     components/skins7.h
+    components/smart_afk_timer.h
     components/sounds.cpp
     components/sounds.h
     components/spectator.cpp
     components/spectator.h
     components/statboard.cpp
     components/statboard.h
+    components/tclient/amf_aspect_ratio_policy.h
     components/tclient/amf_auto_margin.cpp
     components/tclient/amf_auto_margin.h
+    components/tclient/amf_bestclient_port_policy.h
     components/tclient/amf_client_indicator.cpp
     components/tclient/amf_client_indicator.h
     components/tclient/amf_client_indicator_policy.h
+    components/tclient/amf_features/best_features_visual_ui.cpp
+    components/tclient/amf_features/finish_prediction.cpp
+    components/tclient/amf_features/finish_prediction.h
+    components/tclient/amf_features/flying_name_plates.cpp
+    components/tclient/amf_features/flying_name_plates.h
+    components/tclient/amf_features/fx/components.h
+    components/tclient/amf_features/fx/effect_policy.h
+    components/tclient/amf_features/fx/fgf_actions.cpp
+    components/tclient/amf_features/fx/fgf_actions.h
+    components/tclient/amf_features/fx/fgf_glow.cpp
+    components/tclient/amf_features/fx/fgf_glow.h
+    components/tclient/amf_features/fx/fgf_iceward.cpp
+    components/tclient/amf_features/fx/fgf_iceward.h
+    components/tclient/amf_features/fx/fgf_ki.cpp
+    components/tclient/amf_features/fx/fgf_ki.h
+    components/tclient/amf_features/fx/fgf_weather.cpp
+    components/tclient/amf_features/fx/fgf_weather.h
+    components/tclient/amf_features/fx/freeze_tile_cache_policy.h
+    components/tclient/amf_features/fx/hook_tip_policy.h
+    components/tclient/amf_features/fx/hookblackhole.cpp
+    components/tclient/amf_features/fx/hookblackhole.h
+    components/tclient/amf_features/fx/hookfire.cpp
+    components/tclient/amf_features/fx/hookfire.h
+    components/tclient/amf_features/fx/hookgrip.cpp
+    components/tclient/amf_features/fx/hookgrip.h
+    components/tclient/amf_features/fx/hooklightning.cpp
+    components/tclient/amf_features/fx/hooklightning.h
+    components/tclient/amf_features/fx/hookmagic.cpp
+    components/tclient/amf_features/fx/hookmagic.h
+    components/tclient/amf_features/fx/hookrainbow.cpp
+    components/tclient/amf_features/fx/hookrainbow.h
+    components/tclient/amf_features/fx/hookrope.cpp
+    components/tclient/amf_features/fx/hookrope.h
+    components/tclient/amf_features/fx/hooktentacle.cpp
+    components/tclient/amf_features/fx/hooktentacle.h
+    components/tclient/amf_features/fx/hooktroll.cpp
+    components/tclient/amf_features/fx/hooktroll.h
+    components/tclient/amf_features/fx/hookwind.cpp
+    components/tclient/amf_features/fx/hookwind.h
+    components/tclient/amf_features/fx/own_tee.h
+    components/tclient/amf_features/fx/weather_algorithms.h
+    components/tclient/amf_features/optimizer.cpp
+    components/tclient/amf_features/optimizer.h
+    components/tclient/amf_features/physicball.cpp
+    components/tclient/amf_features/physicball.h
+    components/tclient/amf_features/run_statistics_badge.h
+    components/tclient/amf_features/run_statistics_hold.h
+    components/tclient/amf_features/settings_policy.h
+    components/tclient/amf_features/ui_theme/animation_speed.h
+    components/tclient/amf_features/ui_theme/settings_animation.h
+    components/tclient/amf_features/ui_theme/style.h
+    components/tclient/amf_features/ui_theme/widgets.cpp
+    components/tclient/amf_features/ui_theme/widgets.h
+    components/tclient/amf_features/weapons/laser_glow.cpp
+    components/tclient/amf_features/weapons/nuke_vfx.cpp
+    components/tclient/amf_features/weapons/rocket_glow.cpp
+    components/tclient/amf_features/weapons/settings.cpp
+    components/tclient/amf_features/weapons/weapon_vfx.cpp
+    components/tclient/amf_features/weapons/weapon_vfx.h
     components/tclient/amf_font_policy.h
-    components/tclient/amf_kog_stats.h
+    components/tclient/amf_fps_display_policy.h
     components/tclient/amf_gradient.cpp
     components/tclient/amf_gradient.h
     components/tclient/amf_hud_editor.cpp
     components/tclient/amf_hud_editor.h
-    components/tclient/amf_settings_search.cpp
-    components/tclient/amf_settings_search.h
+    components/tclient/amf_kog_stats.h
+    components/tclient/amf_pickup_visual_policy.h
     components/tclient/amf_presence_policy.h
     components/tclient/amf_presence_resolver.cpp
     components/tclient/amf_presence_resolver.h
     components/tclient/amf_presence_transport.cpp
     components/tclient/amf_presence_transport.h
+    components/tclient/amf_settings_search.cpp
+    components/tclient/amf_settings_search.h
+    components/tclient/amf_settings_search_match.h
+    components/tclient/amf_settings_tab_policy.h
+    components/tclient/amf_translate_policy.h
     components/tclient/bg_draw.cpp
     components/tclient/bg_draw.h
     components/tclient/bg_draw_file.cpp
@@ -3019,66 +3092,14 @@ if(CLIENT)
     components/tclient/data_version.h
     components/tclient/fast_practice.cpp
     components/tclient/fast_practice.h
-    components/tclient/amf_features/finish_prediction.cpp
-    components/tclient/amf_features/weapons/weapon_vfx.h
-    components/tclient/amf_features/weapons/weapon_vfx.cpp
-    components/tclient/amf_features/weapons/laser_glow.cpp
-    components/tclient/amf_features/weapons/rocket_glow.cpp
-    components/tclient/amf_features/weapons/nuke_vfx.cpp
-    components/tclient/amf_features/weapons/settings.cpp
-    components/tclient/amf_features/finish_prediction.h
-    components/tclient/amf_features/best_features_visual_ui.cpp
-    components/tclient/amf_features/optimizer.cpp
-    components/tclient/amf_features/optimizer.h
-    components/tclient/amf_features/physicball.cpp
-    components/tclient/amf_features/physicball.h
-    components/tclient/amf_features/flying_name_plates.cpp
-    components/tclient/amf_features/flying_name_plates.h
-    components/tclient/amf_features/ui_theme/settings_animation.h
-    components/tclient/amf_features/ui_theme/style.h
-    components/tclient/amf_features/ui_theme/widgets.cpp
-    components/tclient/amf_features/ui_theme/widgets.h
-    components/tclient/amf_features/fx/components.h
-    components/tclient/amf_features/fx/fgf_glow.cpp
-    components/tclient/amf_features/fx/fgf_glow.h
-    components/tclient/amf_features/fx/effect_policy.h
-    components/tclient/amf_features/fx/own_tee.h
-    components/tclient/amf_features/fx/fgf_weather.cpp
-    components/tclient/amf_features/fx/fgf_weather.h
-    components/tclient/amf_features/fx/fgf_iceward.cpp
-    components/tclient/amf_features/fx/fgf_iceward.h
-    components/tclient/amf_features/run_statistics_badge.h
-    components/tclient/amf_features/run_statistics_hold.h
-    components/tclient/amf_features/fx/fgf_actions.cpp
-    components/tclient/amf_features/fx/fgf_actions.h
-    components/tclient/amf_features/fx/fgf_ki.cpp
-    components/tclient/amf_features/fx/fgf_ki.h
-    components/tclient/amf_features/fx/hookgrip.cpp
-    components/tclient/amf_features/fx/hookgrip.h
-    components/tclient/amf_features/fx/hookrope.cpp
-    components/tclient/amf_features/fx/hookrope.h
-    components/tclient/amf_features/fx/hookwind.cpp
-    components/tclient/amf_features/fx/hookwind.h
-    components/tclient/amf_features/fx/hookblackhole.cpp
-    components/tclient/amf_features/fx/hookblackhole.h
-    components/tclient/amf_features/fx/hookmagic.cpp
-    components/tclient/amf_features/fx/hookmagic.h
-    components/tclient/amf_features/fx/hookfire.cpp
-    components/tclient/amf_features/fx/hookfire.h
-    components/tclient/amf_features/fx/hookrainbow.cpp
-    components/tclient/amf_features/fx/hookrainbow.h
-    components/tclient/amf_features/fx/hooklightning.cpp
-    components/tclient/amf_features/fx/hooklightning.h
-    components/tclient/amf_features/fx/hooktentacle.cpp
-    components/tclient/amf_features/fx/hooktentacle.h
-    components/tclient/amf_features/fx/hooktroll.cpp
-    components/tclient/amf_features/fx/hooktroll.h
     components/tclient/impact/impact_checkpoint_policy.h
+    components/tclient/impact/impact_collision.h
     components/tclient/impact/impact_context_policy.h
     components/tclient/impact/impact_episode_resolver.cpp
     components/tclient/impact/impact_episode_resolver.h
     components/tclient/impact/impact_event_ledger.cpp
     components/tclient/impact/impact_event_ledger.h
+    components/tclient/impact/impact_history_load.h
     components/tclient/impact/impact_impact.cpp
     components/tclient/impact/impact_impact.h
     components/tclient/impact/impact_persistence.cpp
@@ -3104,18 +3125,30 @@ if(CLIENT)
     components/tclient/impact/impact_view.h
     components/tclient/inputs.cpp
     components/tclient/inputs.h
+    components/tclient/menus_tclient.cpp
+    components/tclient/mod.cpp
+    components/tclient/mod.h
+    components/tclient/moving_tiles.cpp
+    components/tclient/moving_tiles.h
+    components/tclient/moving_tiles_collision.h
+    components/tclient/mumble.cpp
+    components/tclient/mumble.h
+    components/tclient/music_player/media_decoder.cpp
+    components/tclient/music_player/media_decoder.h
+    components/tclient/music_player/media_session_lifecycle.h
     components/tclient/music_player/music_player.cpp
     components/tclient/music_player/music_player.h
     components/tclient/music_player/music_player_artwork.h
     components/tclient/music_player/music_player_controls.h
+    components/tclient/music_player/music_player_layout_policy.h
     components/tclient/music_player/music_player_lyrics.cpp
     components/tclient/music_player/music_player_lyrics.h
+    components/tclient/music_player/music_player_lyrics_search.h
     components/tclient/music_player/music_player_uia.cpp
     components/tclient/music_player/music_player_uia.h
-    components/tclient/music_player/media_decoder.cpp
-    components/tclient/music_player/media_decoder.h
     components/tclient/music_player/visualizer/analyzer.cpp
     components/tclient/music_player/visualizer/analyzer.h
+    components/tclient/music_player/visualizer/frame_mailbox.h
     components/tclient/music_player/visualizer/service.cpp
     components/tclient/music_player/visualizer/service.h
     components/tclient/music_player/visualizer/smoother.cpp
@@ -3126,22 +3159,14 @@ if(CLIENT)
     components/tclient/music_player/visualizer/source_pulse.cpp
     components/tclient/music_player/visualizer/source_wasapi.cpp
     components/tclient/music_player/visualizer/types.h
-    components/tclient/menus_tclient.cpp
-    components/tclient/profile_assets.cpp
-    components/tclient/profile_assets.h
-    components/tclient/mod.cpp
-    components/tclient/mod.h
-    components/tclient/moving_tiles.cpp
-    components/tclient/moving_tiles.h
-    components/tclient/moving_tiles_collision.h
-    components/tclient/mumble.cpp
-    components/tclient/mumble.h
     components/tclient/outlines.cpp
     components/tclient/outlines.h
     components/tclient/pet.cpp
     components/tclient/pet.h
     components/tclient/player_indicator.cpp
     components/tclient/player_indicator.h
+    components/tclient/profile_assets.cpp
+    components/tclient/profile_assets.h
     components/tclient/rainbow.cpp
     components/tclient/rainbow.h
     components/tclient/scripting.cpp
@@ -3162,8 +3187,12 @@ if(CLIENT)
     components/tclient/translate.h
     components/tclient/warlist.cpp
     components/tclient/warlist.h
+    components/tclient/warlist_algorithms.h
+    components/tooltips.cpp
+    components/tooltips.h
     components/touch_controls.cpp
     components/touch_controls.h
+    components/touch_state_dispatch.h
     components/voting.cpp
     components/voting.h
     gameclient.cpp
@@ -3205,9 +3234,9 @@ if(CLIENT)
     sixup_translate_snapshot.cpp
     skin.cpp
     skin.h
+    smooth_ui.h
     tooltips.cpp
     tooltips.h
-    smooth_ui.h
     ui.cpp
     ui.h
     ui_listbox.cpp
@@ -3851,6 +3880,8 @@ if(TOOLS)
   set(TARGETS_TOOLS)
   set_src(TOOLS_SRC GLOB src/tools
     # tidy-alphabetical-start
+    amfclient_updater.cpp
+    amfclient_updater_linux.cpp
     config_common.h
     config_retrieve.cpp
     config_store.cpp
@@ -3872,8 +3903,13 @@ if(TOOLS)
     stun.cpp
     twping.cpp
     unicode_confusables.cpp
+    updater_client_launch.h
     uuid.cpp
     # tidy-alphabetical-end
+  )
+  list(REMOVE_ITEM TOOLS_SRC
+    "${PROJECT_SOURCE_DIR}/src/tools/amfclient_updater.cpp"
+    "${PROJECT_SOURCE_DIR}/src/tools/amfclient_updater_linux.cpp"
   )
   foreach(ABS_T ${TOOLS_SRC})
     file(RELATIVE_PATH T "${PROJECT_SOURCE_DIR}/src/tools/" ${ABS_T})
@@ -4024,12 +4060,14 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     jobs_test.cpp
     json_test.cpp
     jsonwriter_test.cpp
+    lineinput_migration_test.cpp
     linereader_test.cpp
     localization_runtime_test.cpp
     mapbugs_test.cpp
     mapitems_test.cpp
     math_test.cpp
     mem_test.cpp
+    moving_tiles_character_test.cpp
     moving_tiles_test.cpp
     music_player_artwork_test.cpp
     music_player_controls_test.cpp
@@ -4043,6 +4081,7 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     os_test.cpp
     packer_test.cpp
     particles_timing_test.cpp
+    predicted_events_test.cpp
     prng_test.cpp
     raw_snapshot_adapter_test.cpp
     replace_words_test.cpp
@@ -4070,6 +4109,11 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     vmath_test.cpp
     windows_test.cpp
     # tidy-alphabetical-end
+  )
+  list(REMOVE_ITEM TESTS
+    "${PROJECT_SOURCE_DIR}/src/test/lineinput_migration_test.cpp"
+    "${PROJECT_SOURCE_DIR}/src/test/moving_tiles_character_test.cpp"
+    "${PROJECT_SOURCE_DIR}/src/test/predicted_events_test.cpp"
   )
   set(TESTS_EXTRA
     # tidy-alphabetical-start

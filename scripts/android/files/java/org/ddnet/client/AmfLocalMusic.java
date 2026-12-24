@@ -179,7 +179,7 @@ final class AmfLocalMusic {
 			} catch(RuntimeException e) {
 				Log.i("AMF music", "Audio metadata unavailable", e);
 			} finally {
-				try { retriever.release(); } catch(RuntimeException ignored) {}
+				try { retriever.release(); } catch(IOException | RuntimeException ignored) {}
 			}
 
 			String lyrics = readAdjacentLyrics(file);
