@@ -14,7 +14,8 @@ from pathlib import Path
 DEPENDENCY = re.compile(r"^\s*(\S+)\s+=>\s+(\S+)")
 SYSTEM_LIBRARY = re.compile(
 	r"^(?:linux-vdso|ld-linux|libc\.so|libm(?:vec)?\.so|libpthread\.so|libdl\.so|"
-	r"librt\.so|libresolv\.so|libnss_|libutil\.so|libanl\.so|libthread_db\.so)"
+	r"librt\.so|libresolv\.so|libnss_|libutil\.so|libanl\.so|libthread_db\.so|"
+	r"libwayland-|libxkbcommon\.so)"
 )
 GRAPHICS_SYSTEM_LIBRARY = re.compile(
 	r"^(?:libGL(?:\.so|X|dispatch)|libEGL|libOpenGL|libvulkan|libdrm|libgbm|libnvidia|libcuda)(?:[._-]|$)"
@@ -111,9 +112,10 @@ def write_runtime_notes(root: Path) -> None:
 		"and the redistributable runtime-library closure used by the client, server, "
 		"and Updater V2. Bundled shared libraries use a relative $ORIGIN RUNPATH.\n\n"
 		"System requirements are x86_64 Linux with glibc 2.35 or newer, an active "
-		"X11 or Wayland display session, and the distribution's OpenGL or Vulkan "
-		"loader and GPU driver. GPU drivers, glibc, the display server, and audio "
-		"services are supplied by the operating system and are not included. If a "
+		"X11 or Wayland display session and the distribution's "
+		"OpenGL or Vulkan loader and GPU driver. The display server, Wayland client "
+		"libraries, graphics loaders and GPU drivers, glibc, and audio services are "
+		"supplied by the operating system and are not included. If a "
 		"system component is missing, the dynamic loader reports its shared-library "
 		"name before the client starts. Runtime-library copyright notices are in "
 		"licenses/linux-runtime/.\n",
@@ -166,7 +168,7 @@ def main() -> int:
 
 	refresh_distribution_manifest(root)
 	print(f"Bundled {len(bundled)} redistributable shared libraries for {len(initial_elfs)} packaged ELF files")
-	print("Kept glibc, OpenGL/Vulkan loaders, GPU drivers, display server, and audio services as system components")
+	print("Kept glibc, Wayland display libraries, OpenGL/Vulkan loaders, GPU drivers, display server, and audio services as system components")
 	return 0
 
 

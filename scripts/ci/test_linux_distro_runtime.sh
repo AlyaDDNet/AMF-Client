@@ -20,18 +20,18 @@ trap '\''status=$?; printf "Runtime setup failed (exit %s): %s\\n" "$status" "$B
 case "$AMF_TEST_DISTRO" in
 	arch)
 		pacman -Syu --noconfirm
-		pacman -S --noconfirm --needed binutils libdrm libglvnd mesa python vulkan-icd-loader xorg-server-xvfb xorg-xauth
+		pacman -S --noconfirm --needed binutils libdrm libglvnd libxkbcommon mesa python vulkan-icd-loader wayland xorg-server-xvfb xorg-xauth
 		;;
 	ubuntu22)
 		apt-get update
-		DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends binutils python3 xvfb xauth libvulkan1 libgl1 libglx0 libegl1 libgl1-mesa-dri libdrm2 libgbm1
+		DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends binutils python3 xvfb xauth libvulkan1 libgl1 libglx0 libegl1 libgl1-mesa-dri libdrm2 libgbm1 libwayland-client0 libwayland-cursor0 libwayland-egl1 libwayland-server0 libxkbcommon0
 		;;
 	ubuntu24|debian)
 		apt-get update
-		DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends binutils python3 xvfb xauth libvulkan1 libgl1 libglx0 libegl1 libgl1-mesa-dri libdrm2 libgbm1
+		DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends binutils python3 xvfb xauth libvulkan1 libgl1 libglx0 libegl1 libgl1-mesa-dri libdrm2 libgbm1 libwayland-client0 libwayland-cursor0 libwayland-egl1 libwayland-server0 libxkbcommon0
 		;;
 	fedora)
-		dnf install -y binutils python3 xorg-x11-server-Xvfb xorg-x11-xauth vulkan-loader libglvnd mesa-libEGL mesa-libGL mesa-dri-drivers libdrm mesa-libgbm
+		dnf install -y binutils python3 xorg-x11-server-Xvfb xorg-x11-xauth vulkan-loader libglvnd mesa-libEGL mesa-libGL mesa-dri-drivers libdrm mesa-libgbm libxkbcommon libwayland-client libwayland-cursor libwayland-egl libwayland-server
 		;;
 	*) echo "Unknown distro id: $AMF_TEST_DISTRO" >&2; exit 2 ;;
 esac
