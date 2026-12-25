@@ -503,7 +503,7 @@ jobs:
         path: artifacts
 
   build-emscripten:
-    if: ${{ !inputs.target_only && !inputs.android_only }}
+    if: ${{ !inputs.target_only && !inputs.android_only && !inputs.linux_only }}
     runs-on: ubuntu-24.04
     env:
       CARGO_HTTP_MULTIPLEXING: false
@@ -570,7 +570,7 @@ jobs:
         path: artifacts
 
   build-ios:
-    if: ${{ !inputs.target_only && !inputs.android_only }}
+    if: ${{ !inputs.target_only && !inputs.android_only && !inputs.linux_only }}
     runs-on: macos-26
     env:
       CARGO_HTTP_MULTIPLEXING: false
