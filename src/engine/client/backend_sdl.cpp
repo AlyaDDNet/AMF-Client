@@ -945,6 +945,104 @@ void CGraphicsBackend_SDL_GL::GetCurrentVideoMode(CVideoMode &CurMode, float HiD
 	DisplayToVideoMode(&CurMode, &DpMode, HiDPIScale, DpMode.refresh_rate);
 }
 
+#if defined(CONF_PLATFORM_LINUX)
+struct SX11VisualInfo
+{
+	void *m_pVisual;
+	unsigned long m_VisualId;
+	int m_Screen;
+	int m_Depth;
+	int m_Class;
+	unsigned long m_RedMask;
+	unsigned long m_GreenMask;
+	unsigned long m_BlueMask;
+	int m_ColormapSize;
+	int m_BitsPerRgb;
+};
+
+static bool SelectX11GlVisual(int Screen, int FsaaSamples)
+{
+	constexpr const char *pVisualHint = "SDL_VIDEO_X11_WINDOW_VISUALID";
+	const char *pExistingVisualHint = SDL_GetHint(pVisualHint);
+	if(pExistingVisualHint != nullptr && pExistingVisualHint[0] != '\0')
+		return false;
+
+	using XOpenDisplayFn = void *(*)(const char *);
+	using XCloseDisplayFn = int (*)(void *);
+	using XFreeFn = int (*)(void *);
+	using GlXChooseVisualFn = SX11VisualInfo *(*)(void *, int, int *);
+
+	void *pX11 = SDL_LoadObject("libX11.so.6");
+	if(pX11 == nullptr)
+		return false;
+	auto pXOpenDisplay = reinterpret_cast<XOpenDisplayFn>(SDL_LoadFunction(pX11, "XOpenDisplay"));
+	auto pXCloseDisplay = reinterpret_cast<XCloseDisplayFn>(SDL_LoadFunction(pX11, "XCloseDisplay"));
+	auto pXFree = reinterpret_cast<XFreeFn>(SDL_LoadFunction(pX11, "XFree"));
+	if(pXOpenDisplay == nullptr || pXCloseDisplay == nullptr || pXFree == nullptr)
+	{
+		SDL_UnloadObject(pX11);
+		return false;
+	}
+
+	void *pDisplay = pXOpenDisplay(nullptr);
+	if(pDisplay == nullptr)
+	{
+		SDL_UnloadObject(pX11);
+		return false;
+	}
+
+	if(SDL_GL_LoadLibrary(nullptr) < 0)
+	{
+		pXCloseDisplay(pDisplay);
+		SDL_UnloadObject(pX11);
+		return false;
+	}
+	auto pGlXChooseVisual = reinterpret_cast<GlXChooseVisualFn>(SDL_GL_GetProcAddress("glXChooseVisual"));
+	SX11VisualInfo *pVisualInfo = nullptr;
+	if(pGlXChooseVisual != nullptr)
+	{
+		// Match SDL's normal RGBA, double-buffered 16-bit-depth visual request.
+		// Deliberately omit optional visual-class restrictions that may be rejected
+		// by virtualized X11 servers.
+		int aAttributes[16];
+		int NumAttributes = 0;
+		aAttributes[NumAttributes++] = 4; // GLX_RGBA
+		aAttributes[NumAttributes++] = 8; // GLX_RED_SIZE
+		aAttributes[NumAttributes++] = 3;
+		aAttributes[NumAttributes++] = 9; // GLX_GREEN_SIZE
+		aAttributes[NumAttributes++] = 3;
+		aAttributes[NumAttributes++] = 10; // GLX_BLUE_SIZE
+		aAttributes[NumAttributes++] = 2;
+		aAttributes[NumAttributes++] = 5; // GLX_DOUBLEBUFFER
+		aAttributes[NumAttributes++] = 12; // GLX_DEPTH_SIZE
+		aAttributes[NumAttributes++] = 16;
+		if(FsaaSamples > 0)
+		{
+			aAttributes[NumAttributes++] = 100000; // GLX_SAMPLE_BUFFERS_ARB
+			aAttributes[NumAttributes++] = 1;
+			aAttributes[NumAttributes++] = 100001; // GLX_SAMPLES_ARB
+			aAttributes[NumAttributes++] = FsaaSamples;
+		}
+		aAttributes[NumAttributes++] = 0;
+		pVisualInfo = pGlXChooseVisual(pDisplay, Screen, aAttributes);
+	}
+
+	bool VisualSelected = false;
+	if(pVisualInfo != nullptr)
+	{
+		char aVisualId[32];
+		str_format(aVisualId, sizeof(aVisualId), "%lu", pVisualInfo->m_VisualId);
+		VisualSelected = SDL_SetHint(pVisualHint, aVisualId) == SDL_TRUE;
+		pXFree(pVisualInfo);
+	}
+
+	SDL_GL_UnloadLibrary();
+	pXCloseDisplay(pDisplay);
+	SDL_UnloadObject(pX11);
+	return VisualSelected;
+}
+#endif
+
 CGraphicsBackend_SDL_GL::CGraphicsBackend_SDL_GL(TTranslateFunc &&TranslateFunc) :
 	CGraphicsBackend_Threaded(std::move(TranslateFunc))
 {
@@ -1044,13 +1142,16 @@ int CGraphicsBackend_SDL_GL::Init(const char *pName, int *pScreen, int *pWidth, 
 
 	if(m_BackendType == BACKEND_TYPE_OPENGL)
 	{
-		if(g_Config.m_GfxGLMajor == 3 && g_Config.m_GfxGLMinor == 0)
-		{
-			SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
-		}
-		else if(UseModernGL)
+		if(UseModernGL)
 		{
 			SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+		}
+		else
+		{
+			// Context profile masks are only valid for OpenGL 3.2 and later. Reset
+			// the profile on every retry so a failed modern context does not leave
+			// an incompatible profile set for older fallback versions.
+			SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, 0);
 		}
 	}
 	else if(m_BackendType == BACKEND_TYPE_OPENGL_ES)
@@ -1193,13 +1294,34 @@ int CGraphicsBackend_SDL_GL::Init(const char *pName, int *pScreen, int *pWidth, 
 		}
 	}
 
-	m_pWindow = SDL_CreateWindow(
-		pName,
-		SDL_WINDOWPOS_CENTERED_DISPLAY(*pScreen),
-		SDL_WINDOWPOS_CENTERED_DISPLAY(*pScreen),
-		*pWidth,
-		*pHeight,
-		SdlFlags);
+	auto CreateWindow = [&]() {
+		return SDL_CreateWindow(
+			pName,
+			SDL_WINDOWPOS_CENTERED_DISPLAY(*pScreen),
+			SDL_WINDOWPOS_CENTERED_DISPLAY(*pScreen),
+			*pWidth,
+			*pHeight,
+			SdlFlags);
+	};
+	m_pWindow = CreateWindow();
+
+#if defined(CONF_PLATFORM_LINUX)
+	// Some X11 implementations used by virtual machines expose usable GLX
+	// visuals, but SDL's automatic visual chooser fails to select one. Retry
+	// only that specific failure with an explicit visual chosen through GLX.
+	const char *pVideoDriver = SDL_GetCurrentVideoDriver();
+	if(m_pWindow == nullptr && IsOpenGLFamilyBackend && pVideoDriver != nullptr &&
+		str_comp(pVideoDriver, "x11") == 0 &&
+		str_comp(SDL_GetError(), "Couldn't find matching GLX visual") == 0 &&
+		SDL_getenv("SDL_VIDEO_X11_VISUALID") == nullptr)
+	{
+		log_warn("gfx", "SDL could not select an X11 GLX visual. Trying a direct GLX visual selection.");
+		if(SelectX11GlVisual(*pScreen, *pFsaaSamples))
+		{
+			m_pWindow = CreateWindow();
+		}
+	}
+#endif
 
 	// set caption
 	if(m_pWindow == nullptr)
