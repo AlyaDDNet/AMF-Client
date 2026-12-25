@@ -10,7 +10,7 @@ WINDOWS_REQUIRED = [
     "amfclient-priority-restore.exe", "data/maps/dm1.map",
     "amf_distribution_manifest.txt",
 ]
-LINUX_REQUIRED = ["DDNet", "DDNet-Server", "amfclient-updater-v2", "data/maps/dm1.map", "amf_distribution_manifest.txt"]
+LINUX_REQUIRED = ["DDNet", "DDNet.bin", "DDNet-Server", "amfclient-updater-v2", "data/maps/dm1.map", "amf_distribution_manifest.txt"]
 
 
 def norm(value, casefold):
@@ -32,6 +32,16 @@ def main():
     missing_required = [path for path in required if norm(path, casefold) not in files]
     if missing_required:
         raise SystemExit("missing required package files: " + ", ".join(missing_required))
+    if args.platform == "linux":
+        launcher = files[norm("DDNet", False)]
+        launcher_bytes = launcher.read_bytes()[:256]
+        if b"AMF_PORTABLE_LAUNCHER_VERSION=1" not in launcher_bytes:
+            raise SystemExit("Linux DDNet entry point is missing the AMF portable launcher")
+        if b"--scope" in launcher.read_bytes():
+            raise SystemExit("Linux portable launcher must use a transient systemd service, not a caller-inherited scope")
+        for executable in (launcher, files[norm("DDNet.bin", False)]):
+            if executable.stat().st_mode & 0o111 == 0:
+                raise SystemExit(f"Linux package entry point is not executable: {executable.relative_to(root)}")
     manifest_key = norm("amf_distribution_manifest.txt", casefold)
     manifest = files.get(manifest_key)
     manifest_count = None

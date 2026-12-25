@@ -13,6 +13,7 @@ from pathlib import Path
 
 DEPENDENCY = re.compile(r"^\s*(\S+)\s+=>\s+(\S+)")
 NEEDED_LIBRARY = re.compile(r"\(NEEDED\).*Shared library: \[([^]]+)\]")
+PORTABLE_LAUNCHER_MARKER = b"# AMF_PORTABLE_LAUNCHER_VERSION=1"
 REQUIRED_RUNTIME_LIBRARIES = {
 	"libavcodec.so.58",
 	"libavformat.so.58",
@@ -110,6 +111,31 @@ def set_relative_runpath(path: Path) -> None:
 		raise RuntimeError(f"Unexpected RPATH/RUNPATH on {path.name}: {value!r}")
 
 
+def install_portable_launcher(root: Path) -> None:
+	client = root / "DDNet"
+	real_client = root / "DDNet.bin"
+	launcher_source = Path(__file__).resolve().parents[2] / "other" / "amfclient-linux-portable-launcher.sh"
+	if not launcher_source.is_file():
+		raise RuntimeError(f"Linux portable launcher source is missing: {launcher_source}")
+	run(["bash", "-n", str(launcher_source)])
+
+	if client.is_file() and real_client.is_file():
+		if PORTABLE_LAUNCHER_MARKER not in client.read_bytes()[:256]:
+			raise RuntimeError("Linux package already has DDNet.bin, but DDNet is not the AMF portable launcher")
+	elif client.is_file():
+		client.replace(real_client)
+	elif not real_client.is_file():
+		raise RuntimeError("Linux portable package contains neither DDNet nor DDNet.bin")
+
+	if not client.is_file():
+		shutil.copy2(launcher_source, client)
+	client.chmod(0o755)
+	if PORTABLE_LAUNCHER_MARKER not in client.read_bytes()[:256]:
+		raise RuntimeError("Failed to install the AMF Linux portable launcher")
+	if real_client.stat().st_mode & 0o111 == 0:
+		raise RuntimeError("DDNet.bin is not executable after launcher installation")
+
+
 def refresh_distribution_manifest(root: Path) -> None:
 	manifest = root / "amf_distribution_manifest.txt"
 	if not manifest.is_file():
@@ -128,7 +154,14 @@ def refresh_distribution_manifest(root: Path) -> None:
 def write_runtime_notes(root: Path) -> None:
 	(root / "README-linux-runtime.txt").write_text(
 		"AMF Client 2.1 Nova Linux x86_64 Portable\n\n"
-		"Run DDNet from this directory. The archive contains SDL2, GLEW, FFmpeg, "
+		"Start DDNet from Files or a terminal. DDNet is the portable launcher and "
+		"starts the bundled DDNet.bin client. If Ubuntu Files' Nautilus AppArmor "
+		"profile is inherited, the launcher asks the user's systemd manager to start "
+		"the client in a transient user service. This keeps the graphical session and "
+		"session D-Bus environment while avoiding that inherited Nautilus label. It "
+		"does not disable AppArmor, change system policy, or require administrator "
+		"privileges. On systems without an active systemd user manager, it starts the "
+		"client directly. The archive contains SDL2, GLEW, FFmpeg, "
 		"and the redistributable runtime-library closure used by the client, server, "
 		"and Updater V2. Bundled shared libraries use a relative $ORIGIN RUNPATH.\n\n"
 		"System requirements are x86_64 Linux with glibc 2.35 or newer, an active "
@@ -149,6 +182,7 @@ def main() -> int:
 	parser.add_argument("--root", type=Path, required=True, help="Extracted Linux portable package root")
 	args = parser.parse_args()
 	root = args.root.resolve(strict=True)
+	install_portable_launcher(root)
 	initial_elfs = elf_files(root)
 	if not initial_elfs:
 		raise SystemExit("Portable package contains no ELF files")
