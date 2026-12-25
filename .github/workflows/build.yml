@@ -29,6 +29,11 @@ on:
         required: false
         default: false
         type: boolean
+      android_version_code:
+        description: Optional Android versionCode override for the signed Release APK
+        required: false
+        default: ''
+        type: string
       source_sha:
         description: Optional source commit to package
         required: false
@@ -477,6 +482,7 @@ jobs:
         TW_KEY_PW: ${{ secrets.AMF_ANDROID_KEYSTORE_PASSWORD }}
         TW_KEY_KEY_PW: ${{ secrets.AMF_ANDROID_KEY_PASSWORD }}
         TW_KEY_ALIAS: ${{ secrets.AMF_ANDROID_KEY_ALIAS }}
+        AMF_ANDROID_VERSION_CODE: ${{ inputs.android_version_code }}
       run: |
         set +x
         set -euo pipefail
@@ -492,9 +498,22 @@ jobs:
         export ANDROID_HOME="/home/runner/Android/Sdk"
         unset ANDROID_SDK_ROOT
         export PATH=/home/runner/cmake/bin:$PATH
+        if [[ -n "$AMF_ANDROID_VERSION_CODE" ]]; then
+          if [[ ! "$AMF_ANDROID_VERSION_CODE" =~ ^[1-9][0-9]{0,9}$ ]] || (( AMF_ANDROID_VERSION_CODE > 2100000000 )); then
+            echo 'android_version_code must be an integer between 1 and 2100000000.' >&2
+            exit 1
+          fi
+          export TW_VERSION_CODE="$AMF_ANDROID_VERSION_CODE"
+        fi
         bash scripts/android/cmake_android.sh all AMFClient org.amfclient.nova Release build-android
         mkdir -p artifacts
         cp build-android/AMFClient.apk artifacts/AMFClient-2.1.0-Nova-Android.apk
+        apksigner="$ANDROID_HOME/build-tools/36.1.0/apksigner"
+        test -x "$apksigner"
+        "$apksigner" verify --verbose --print-certs artifacts/AMFClient-2.1.0-Nova-Android.apk > "$RUNNER_TEMP/AMF-ANDROID-SIGNING.txt"
+        grep -Fq 'Signer #1 certificate SHA-256 digest: 12f0c720cab4c700459b728159bc0ce65422accc701df9e13776ca6e9c8b353e' "$RUNNER_TEMP/AMF-ANDROID-SIGNING.txt"
+        expected_version_code="${AMF_ANDROID_VERSION_CODE:-$(awk '/#define DDNET_VERSION_NUMBER/ { print $3; exit }' src/game/version.h)}"
+        "$ANDROID_HOME/build-tools/36.1.0/aapt" dump badging artifacts/AMFClient-2.1.0-Nova-Android.apk | grep -F "package: name='org.amfclient.nova' versionCode='$expected_version_code'"
 
     - name: Upload Artifacts
       uses: actions/upload-artifact@v6
