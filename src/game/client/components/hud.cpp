@@ -2057,26 +2057,8 @@ void CHud::RenderSpectatorCount()
 	// Reserve two digits so the left edge stays fixed as the count changes.
 	const float BoxWidth = 13.f * Scale + TextRender()->TextWidth(Fontsize, "88");
 
-	const bool PositionOverride = HudLayout::HasPositionOverride(HudLayout::MODULE_SPECTATOR_COUNT);
-	float StartX = PositionOverride ? Layout.m_X : m_Width - BoxWidth;
-	float StartY = PositionOverride ? Layout.m_Y : m_Height - 15.0f * Scale - BoxHeight - 4.0f * Scale;
-	if(!PositionOverride && (g_Config.m_ClShowhudPlayerPosition || g_Config.m_ClShowhudPlayerSpeed || g_Config.m_ClShowhudPlayerAngle))
-	{
-		StartY -= 4.0f * Scale;
-	}
-	if(!PositionOverride)
-		StartY -= GetMovementInformationBoxHeight();
-
-	if(!PositionOverride && g_Config.m_ClShowhudScore)
-	{
-		StartY -= 56.0f * Scale;
-	}
-
-	if(!PositionOverride && g_Config.m_ClShowhudDummyActions &&
-		!(GameClient()->m_Snap.m_pGameInfoObj->m_GameStateFlags & GAMESTATEFLAG_GAMEOVER) && Client()->DummyConnected())
-	{
-		StartY -= 33.0f * Scale;
-	}
+	float StartX = Layout.m_X;
+	float StartY = Layout.m_Y;
 
 	m_SpectatorIndicatorBounds = HudLayout::ClampRectToScreen({StartX, StartY, BoxWidth, BoxHeight, 5.0f * Scale}, m_Width, m_Height);
 	StartX = m_SpectatorIndicatorBounds.m_X;

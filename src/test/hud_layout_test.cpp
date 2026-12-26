@@ -279,6 +279,14 @@ TEST(HudLayout, FreezeTypesAndSpectatorIndicatorUseEditablePersistentModules)
 	EXPECT_TRUE(HudLayout::IsEditableModule(HudLayout::MODULE_SPECTATOR_COUNT));
 	EXPECT_STREQ(HudLayout::Name(HudLayout::MODULE_FREEZE_TYPES), "Display Freeze Types");
 	EXPECT_STREQ(HudLayout::Name(HudLayout::MODULE_SPECTATOR_COUNT), "Spectator Indicator");
+	const auto SpectatorDefault = HudLayout::GetDefault(HudLayout::MODULE_SPECTATOR_COUNT, HudLayout::CANVAS_WIDTH, HudLayout::CANVAS_HEIGHT);
+	EXPECT_FLOAT_EQ(SpectatorDefault.m_X, 283.128f);
+	EXPECT_FLOAT_EQ(SpectatorDefault.m_Y, 127.0f);
+	EXPECT_EQ(SpectatorDefault.m_Mode, HudLayout::POSITION_MODE_TOP_LEFT);
+	const auto SpectatorDefault43 = HudLayout::GetDefault(HudLayout::MODULE_SPECTATOR_COUNT, 400.0f, 300.0f);
+	EXPECT_NEAR(SpectatorDefault43.m_X, 283.128f * 0.8f, 0.001f);
+	const auto SpectatorDefault169 = HudLayout::GetDefault(HudLayout::MODULE_SPECTATOR_COUNT, 533.333f, 300.0f);
+	EXPECT_NEAR(SpectatorDefault169.m_X, 283.128f * (533.333f / HudLayout::CANVAS_WIDTH), 0.001f);
 
 	HudLayout::SetPosition(HudLayout::MODULE_FREEZE_TYPES, 74.0f, 28.0f);
 	HudLayout::SetScale(HudLayout::MODULE_FREEZE_TYPES, 135);
@@ -311,6 +319,10 @@ TEST(HudLayout, FreezeTypesAndSpectatorIndicatorUseEditablePersistentModules)
 
 	HudLayout::ResetSettings(HudLayout::MODULE_FREEZE_TYPES);
 	HudLayout::ResetSettings(HudLayout::MODULE_SPECTATOR_COUNT);
+	const auto ResetSpectator = HudLayout::Get(HudLayout::MODULE_SPECTATOR_COUNT, HudLayout::CANVAS_WIDTH, HudLayout::CANVAS_HEIGHT);
+	EXPECT_FLOAT_EQ(ResetSpectator.m_X, 283.128f);
+	EXPECT_FLOAT_EQ(ResetSpectator.m_Y, 127.0f);
+	EXPECT_FALSE(HudLayout::HasPositionOverride(HudLayout::MODULE_SPECTATOR_COUNT));
 	Context.Execute(FreezeTypesLine);
 	Context.Execute(SpectatorLine);
 	const auto ReloadedFreezeTypes = HudLayout::Get(HudLayout::MODULE_FREEZE_TYPES, HudLayout::CANVAS_WIDTH, HudLayout::CANVAS_HEIGHT);
