@@ -181,6 +181,20 @@ TEST(AmfInputAlgorithms, HookLinkedOtherPredictionOnlyOverridesImprovedAntiping)
 	EXPECT_TRUE(TClientInputs::UseHookLinkedOtherPrediction(true, true, true, false));
 }
 
+TEST(AmfInputAlgorithms, AntiPingPositionHistoryOnlyAdvancesOnNewPredictedTick)
+{
+	vec2 LastPos(10.0f, 20.0f);
+	EXPECT_FALSE(TClientInputs::UpdateAntiPingPositionHistory(false, vec2(30.0f, 40.0f), LastPos));
+	EXPECT_EQ(LastPos, vec2(10.0f, 20.0f));
+
+	EXPECT_TRUE(TClientInputs::UpdateAntiPingPositionHistory(true, vec2(30.0f, 40.0f), LastPos));
+	EXPECT_EQ(LastPos, vec2(30.0f, 40.0f));
+
+	// A repeated OnPredict pass in the same tick must preserve the last real tick's position.
+	EXPECT_FALSE(TClientInputs::UpdateAntiPingPositionHistory(false, vec2(50.0f, 60.0f), LastPos));
+	EXPECT_EQ(LastPos, vec2(30.0f, 40.0f));
+}
+
 TEST(AmfInputAlgorithms, SalatikInterpolationMatchesThreeModes)
 {
 	EXPECT_FLOAT_EQ(TClientInputs::SalatikInterpolationAmount(0.25f, 500.0f, 1), 0.25f);

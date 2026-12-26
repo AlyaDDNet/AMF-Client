@@ -31,6 +31,13 @@ namespace TClientInputs
 	bool AnyOthers();
 	bool ImmediateOthers();
 	bool UseHookLinkedOtherPrediction(bool HookLinked, bool ImprovedAntiping, bool RemoveAntipingInFreeze, bool LocalFrozen);
+	inline bool UpdateAntiPingPositionHistory(bool NewPredictedTick, vec2 PredictedPos, vec2 &LastPos)
+	{
+		if(!NewPredictedTick)
+			return false;
+		LastPos = PredictedPos;
+		return true;
+	}
 } // namespace TClientInputs
 
 #endif
