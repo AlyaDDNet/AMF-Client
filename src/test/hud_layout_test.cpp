@@ -120,14 +120,18 @@ namespace
 		int m_ClShowhudTimer = g_Config.m_ClShowhudTimer;
 		int m_ClShowKillMessages = g_Config.m_ClShowKillMessages;
 		int m_ClShowFinishMessages = g_Config.m_ClShowFinishMessages;
+		int m_ClShowhudSpectatorCount = g_Config.m_ClShowhudSpectatorCount;
 		int m_AmfFinishPrediction = g_Config.m_AmfFinishPrediction;
+		int m_TcShowFrozenHud = g_Config.m_TcShowFrozenHud;
 
 		~SRestoreHudConfig()
 		{
 			g_Config.m_ClShowhudTimer = m_ClShowhudTimer;
 			g_Config.m_ClShowKillMessages = m_ClShowKillMessages;
 			g_Config.m_ClShowFinishMessages = m_ClShowFinishMessages;
+			g_Config.m_ClShowhudSpectatorCount = m_ClShowhudSpectatorCount;
 			g_Config.m_AmfFinishPrediction = m_AmfFinishPrediction;
+			g_Config.m_TcShowFrozenHud = m_TcShowFrozenHud;
 		}
 	};
 } // namespace
@@ -259,6 +263,68 @@ TEST(HudLayout, CanonicalDefaultsAndPersistenceRoundTrips)
 	HudLayout::ResetSettings(HudLayout::MODULE_GAME_TIMER);
 	HudLayout::ResetSettings(HudLayout::MODULE_KILLFEED);
 	HudLayout::ResetSettings(HudLayout::MODULE_FINISH_PREDICTION);
+}
+
+TEST(HudLayout, FreezeTypesAndSpectatorIndicatorUseEditablePersistentModules)
+{
+	auto &Context = HudLayoutTestContext();
+	SRestoreHudConfig RestoreConfig;
+
+	const float TeeSize = g_Config.m_TcFrozenHudTeeSize;
+	const auto FreezeTypes43 = HudLayout::Get(HudLayout::MODULE_FREEZE_TYPES, 400.0f, 300.0f);
+	EXPECT_NEAR(FreezeTypes43.m_X, 200.0f + 38.0f * (400.0f / 300.0f) / 1.78f - TeeSize * 0.5f, 0.001f);
+	const auto FreezeTypes169 = HudLayout::Get(HudLayout::MODULE_FREEZE_TYPES, 533.333f, 300.0f);
+	EXPECT_NEAR(FreezeTypes169.m_X, 533.333f * 0.5f + 38.0f * (533.333f / 300.0f) / 1.78f - TeeSize * 0.5f, 0.001f);
+	EXPECT_TRUE(HudLayout::IsEditableModule(HudLayout::MODULE_FREEZE_TYPES));
+	EXPECT_TRUE(HudLayout::IsEditableModule(HudLayout::MODULE_SPECTATOR_COUNT));
+	EXPECT_STREQ(HudLayout::Name(HudLayout::MODULE_FREEZE_TYPES), "Display Freeze Types");
+	EXPECT_STREQ(HudLayout::Name(HudLayout::MODULE_SPECTATOR_COUNT), "Spectator Indicator");
+
+	HudLayout::SetPosition(HudLayout::MODULE_FREEZE_TYPES, 74.0f, 28.0f);
+	HudLayout::SetScale(HudLayout::MODULE_FREEZE_TYPES, 135);
+	HudLayout::SetEnabled(HudLayout::MODULE_FREEZE_TYPES, false);
+	EXPECT_EQ(g_Config.m_TcShowFrozenHud, 0);
+	HudLayout::SetEnabled(HudLayout::MODULE_FREEZE_TYPES, true);
+	EXPECT_EQ(g_Config.m_TcShowFrozenHud, 1);
+	const auto MovedFreezeTypes = HudLayout::Get(HudLayout::MODULE_FREEZE_TYPES, HudLayout::CANVAS_WIDTH, HudLayout::CANVAS_HEIGHT);
+	EXPECT_FLOAT_EQ(MovedFreezeTypes.m_X, 74.0f);
+	EXPECT_FLOAT_EQ(MovedFreezeTypes.m_Y, 28.0f);
+	EXPECT_EQ(MovedFreezeTypes.m_Scale, 135);
+
+	HudLayout::SetPosition(HudLayout::MODULE_SPECTATOR_COUNT, 321.0f, 211.0f);
+	HudLayout::SetScale(HudLayout::MODULE_SPECTATOR_COUNT, 120);
+	HudLayout::SetEnabled(HudLayout::MODULE_SPECTATOR_COUNT, false);
+	EXPECT_EQ(g_Config.m_ClShowhudSpectatorCount, 0);
+	HudLayout::SetEnabled(HudLayout::MODULE_SPECTATOR_COUNT, true);
+	EXPECT_EQ(g_Config.m_ClShowhudSpectatorCount, 1);
+
+	Context.m_ConfigManager.m_vLines.clear();
+	ASSERT_TRUE(Context.m_ConfigManager.SaveDomain(ConfigDomain::AMFHUDLAYOUT));
+	const std::string *pFreezeTypesLine = FindLayoutLine(Context.m_ConfigManager, HudLayout::MODULE_FREEZE_TYPES);
+	ASSERT_NE(pFreezeTypesLine, nullptr);
+	EXPECT_NE(pFreezeTypesLine->find("hud_layout_set 23 74.000 28.000 135"), std::string::npos);
+	const std::string FreezeTypesLine = *pFreezeTypesLine;
+	const std::string *pSpectatorLine = FindLayoutLine(Context.m_ConfigManager, HudLayout::MODULE_SPECTATOR_COUNT);
+	ASSERT_NE(pSpectatorLine, nullptr);
+	EXPECT_NE(pSpectatorLine->find("hud_layout_set 9 321.000 211.000 120"), std::string::npos);
+	const std::string SpectatorLine = *pSpectatorLine;
+
+	HudLayout::ResetSettings(HudLayout::MODULE_FREEZE_TYPES);
+	HudLayout::ResetSettings(HudLayout::MODULE_SPECTATOR_COUNT);
+	Context.Execute(FreezeTypesLine);
+	Context.Execute(SpectatorLine);
+	const auto ReloadedFreezeTypes = HudLayout::Get(HudLayout::MODULE_FREEZE_TYPES, HudLayout::CANVAS_WIDTH, HudLayout::CANVAS_HEIGHT);
+	EXPECT_FLOAT_EQ(ReloadedFreezeTypes.m_X, 74.0f);
+	EXPECT_FLOAT_EQ(ReloadedFreezeTypes.m_Y, 28.0f);
+	EXPECT_EQ(ReloadedFreezeTypes.m_Scale, 135);
+	EXPECT_TRUE(HudLayout::IsEnabled(HudLayout::MODULE_FREEZE_TYPES));
+	const auto ReloadedSpectator = HudLayout::Get(HudLayout::MODULE_SPECTATOR_COUNT, HudLayout::CANVAS_WIDTH, HudLayout::CANVAS_HEIGHT);
+	EXPECT_FLOAT_EQ(ReloadedSpectator.m_X, 321.0f);
+	EXPECT_FLOAT_EQ(ReloadedSpectator.m_Y, 211.0f);
+	EXPECT_EQ(ReloadedSpectator.m_Scale, 120);
+	EXPECT_TRUE(HudLayout::IsEnabled(HudLayout::MODULE_SPECTATOR_COUNT));
+	HudLayout::ResetSettings(HudLayout::MODULE_FREEZE_TYPES);
+	HudLayout::ResetSettings(HudLayout::MODULE_SPECTATOR_COUNT);
 }
 
 TEST(AmfIndicatorPolicy, SwitchesBetweenLocalPlayersAndFreeView)

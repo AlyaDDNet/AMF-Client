@@ -22,10 +22,10 @@ public:
 
 private:
 	// Headroom above the modules currently wired (Score, Movement Info, Dummy Actions,
-	// Local Time, Spectator Count, Frozen HUD, Chat, Votes, Finish Prediction, Music
+	// Local Time, Spectator Indicator, Frozen HUD, Freeze Types, Chat, Votes, Finish Prediction, Music
 	// Player, Keystrokes, Voice) so new modules can be added to CollectModuleVisuals
 	// without bumping this constant.
-	static constexpr int MAX_MODULE_VISUALS = 16;
+	static constexpr int MAX_MODULE_VISUALS = 18;
 
 	struct SModuleVisual
 	{

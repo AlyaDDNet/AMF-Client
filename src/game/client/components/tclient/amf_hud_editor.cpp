@@ -87,29 +87,31 @@ namespace
 	// CollectModuleVisuals() line to wire up a new module.
 	bool IsEditorModule(HudLayout::EModule Module)
 	{
-	return Module == HudLayout::MODULE_KEYSTROKES_KEYBOARD ||
-	       Module == HudLayout::MODULE_KEYSTROKES_MOUSE ||
-	       Module == HudLayout::MODULE_MUSIC_PLAYER ||
-	       Module == HudLayout::MODULE_PING ||
-	       Module == HudLayout::MODULE_SCORE ||
-	       Module == HudLayout::MODULE_FROZEN_HUD ||
-	       Module == HudLayout::MODULE_PLAYER_STATE ||
-	       Module == HudLayout::MODULE_VOTES ||
-	       Module == HudLayout::MODULE_CHAT ||
-	       Module == HudLayout::MODULE_MOVEMENT_INFO ||
-	       Module == HudLayout::MODULE_DUMMY_ACTIONS ||
-	       Module == HudLayout::MODULE_LOCAL_TIME ||
-	       Module == HudLayout::MODULE_GAME_TIMER ||
-	       Module == HudLayout::MODULE_KILLFEED ||
-	       Module == HudLayout::MODULE_FINISH_PREDICTION;
+		return Module == HudLayout::MODULE_KEYSTROKES_KEYBOARD ||
+		       Module == HudLayout::MODULE_KEYSTROKES_MOUSE ||
+		       Module == HudLayout::MODULE_SPECTATOR_COUNT ||
+		       Module == HudLayout::MODULE_MUSIC_PLAYER ||
+		       Module == HudLayout::MODULE_PING ||
+		       Module == HudLayout::MODULE_SCORE ||
+		       Module == HudLayout::MODULE_FROZEN_HUD ||
+		       Module == HudLayout::MODULE_FREEZE_TYPES ||
+		       Module == HudLayout::MODULE_PLAYER_STATE ||
+		       Module == HudLayout::MODULE_VOTES ||
+		       Module == HudLayout::MODULE_CHAT ||
+		       Module == HudLayout::MODULE_MOVEMENT_INFO ||
+		       Module == HudLayout::MODULE_DUMMY_ACTIONS ||
+		       Module == HudLayout::MODULE_LOCAL_TIME ||
+		       Module == HudLayout::MODULE_GAME_TIMER ||
+		       Module == HudLayout::MODULE_KILLFEED ||
+		       Module == HudLayout::MODULE_FINISH_PREDICTION;
 	}
 
 	bool SupportsModuleScale(HudLayout::EModule Module)
 	{
 		// Expose the RMB Scale control only when the real renderer consumes this
 		// module's layout scale. Never offer a cosmetic setting for fixed geometry.
-	return Module == HudLayout::MODULE_KEYSTROKES_KEYBOARD ||
-	       Module == HudLayout::MODULE_KEYSTROKES_MOUSE ||
+		return Module == HudLayout::MODULE_KEYSTROKES_KEYBOARD ||
+		       Module == HudLayout::MODULE_KEYSTROKES_MOUSE ||
 		       Module == HudLayout::MODULE_MUSIC_PLAYER ||
 		       Module == HudLayout::MODULE_CHAT ||
 		       Module == HudLayout::MODULE_VOTES ||
@@ -120,9 +122,11 @@ namespace
 		       Module == HudLayout::MODULE_MOVEMENT_INFO ||
 		       Module == HudLayout::MODULE_LOCAL_TIME ||
 		       Module == HudLayout::MODULE_SCORE ||
+		       Module == HudLayout::MODULE_SPECTATOR_COUNT ||
 		       Module == HudLayout::MODULE_DUMMY_ACTIONS ||
 		       Module == HudLayout::MODULE_KILLFEED ||
-		       Module == HudLayout::MODULE_FINISH_PREDICTION;
+		       Module == HudLayout::MODULE_FINISH_PREDICTION ||
+		       Module == HudLayout::MODULE_FREEZE_TYPES;
 	}
 
 	bool PointInRect(vec2 Point, const CUIRect &Rect)
@@ -438,6 +442,18 @@ CUIRect CAmfHudEditor::GetFallbackModuleRect(HudLayout::EModule Module, bool *pH
 		Rect = {Bounds.m_X, Bounds.m_Y, Bounds.m_W, Bounds.m_H};
 		break;
 	}
+	case HudLayout::MODULE_FREEZE_TYPES:
+	{
+		const auto Bounds = GameClient()->m_Hud.GetFreezeTypesBounds();
+		Rect = {Bounds.m_X, Bounds.m_Y, Bounds.m_W, Bounds.m_H};
+		break;
+	}
+	case HudLayout::MODULE_SPECTATOR_COUNT:
+	{
+		const auto Bounds = GameClient()->m_Hud.GetSpectatorIndicatorBounds();
+		Rect = {Bounds.m_X, Bounds.m_Y, Bounds.m_W, Bounds.m_H};
+		break;
+	}
 	case HudLayout::MODULE_VOTES:
 	{
 		const auto Bounds = GameClient()->m_Voting.GetHudBounds();
@@ -521,6 +537,21 @@ CUIRect CAmfHudEditor::GetFallbackModuleRect(HudLayout::EModule Module, bool *pH
 			if(HudLayout::HasPositionOverride(Module))
 				Rect = {Layout.m_X, Layout.m_Y, Rect.w, Rect.h};
 			break;
+		case HudLayout::MODULE_FREEZE_TYPES:
+		{
+			const float TeeSize = std::max(1.0f, g_Config.m_TcFrozenHudTeeSize * Scale);
+			Rect = {Layout.m_X, Layout.m_Y, TeeSize * 2.0f, TeeSize + 3.0f};
+			break;
+		}
+		case HudLayout::MODULE_SPECTATOR_COUNT:
+		{
+			const float BoxWidth = 27.0f * Scale;
+			const float BoxHeight = 14.0f * Scale;
+			const float X = HudLayout::HasPositionOverride(Module) ? Layout.m_X : Width - BoxWidth;
+			const float Y = HudLayout::HasPositionOverride(Module) ? Layout.m_Y : Height - BoxHeight - 19.0f * Scale;
+			Rect = {X, Y, BoxWidth, BoxHeight};
+			break;
+		}
 		case HudLayout::MODULE_PLAYER_STATE:
 			Rect = {Layout.m_X, Layout.m_Y, 48.0f * Scale, 48.0f * Scale};
 			break;
@@ -616,8 +647,10 @@ void CAmfHudEditor::CollectModuleVisuals(SModuleVisual *pOut, int &Count) const
 	AddModule(HudLayout::MODULE_MUSIC_PLAYER);
 	AddModule(HudLayout::MODULE_PING);
 	AddModule(HudLayout::MODULE_SCORE);
+	AddModule(HudLayout::MODULE_SPECTATOR_COUNT);
 	AddModule(HudLayout::MODULE_PLAYER_STATE);
 	AddModule(HudLayout::MODULE_FROZEN_HUD);
+	AddModule(HudLayout::MODULE_FREEZE_TYPES);
 	AddModule(HudLayout::MODULE_VOTES);
 	AddModule(HudLayout::MODULE_CHAT);
 	AddModule(HudLayout::MODULE_DUMMY_ACTIONS);

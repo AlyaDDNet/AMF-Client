@@ -169,6 +169,8 @@ public:
 	HudLayout::SModuleRect GetScoreHudBounds() const { return m_ScoreHudBounds; }
 	HudLayout::SModuleRect GetPlayerStateBounds() const { return m_PlayerStateBounds; }
 	HudLayout::SModuleRect GetRemainingPlayersBounds() const { return m_RemainingPlayersBounds; }
+	HudLayout::SModuleRect GetFreezeTypesBounds() const { return m_FreezeTypesBounds; }
+	HudLayout::SModuleRect GetSpectatorIndicatorBounds() const { return m_SpectatorIndicatorBounds; }
 
 	// DDRace
 
@@ -190,6 +192,8 @@ private:
 	HudLayout::SModuleRect m_ScoreHudBounds{};
 	HudLayout::SModuleRect m_PlayerStateBounds{};
 	HudLayout::SModuleRect m_RemainingPlayersBounds{};
+	HudLayout::SModuleRect m_FreezeTypesBounds{};
+	HudLayout::SModuleRect m_SpectatorIndicatorBounds{};
 	float m_ScoreHudLastRight = -1.0f;
 	float m_ScoreHudLastTop = -1.0f;
 	int m_aScoreHudLastCorners[2] = {-1, -1};

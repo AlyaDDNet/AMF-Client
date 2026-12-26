@@ -40,6 +40,7 @@ namespace HudLayout
 		MODULE_KEYSTROKES_MOUSE,
 		MODULE_DUMMY_ACTIONS,
 		MODULE_PLAYER_STATE,
+		MODULE_FREEZE_TYPES,
 		MODULE_COUNT,
 	};
 
@@ -50,6 +51,7 @@ namespace HudLayout
 	static_assert(MODULE_KEYSTROKES_KEYBOARD == 19);
 	static_assert(MODULE_DUMMY_ACTIONS == 21);
 	static_assert(MODULE_PLAYER_STATE == 22);
+	static_assert(MODULE_FREEZE_TYPES == 23);
 
 	struct SModuleLayout
 	{

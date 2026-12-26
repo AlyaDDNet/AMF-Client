@@ -55,6 +55,7 @@ namespace HudLayout
 			{0.0f, 120.530f, 80, 0, true, false, 0x66000000U, STYLE_CLASSIC}, // KEYSTROKES_MOUSE
 			{485.0f, DUMMY_ACTIONS_DEFAULT_Y, 100, 0, true, true, 0x66000000U, STYLE_CLASSIC}, // DUMMY_ACTIONS
 			{5.0f, 5.0f, 100, 0, true, false, 0x66000000U, STYLE_CLASSIC}, // PLAYER_STATE
+			{0.0f, 0.0f, 100, 0, true, false, 0x66000000U, STYLE_CLASSIC}, // FREEZE_TYPES
 		};
 
 		static const char *gs_apModuleNames[MODULE_COUNT] = {
@@ -67,7 +68,7 @@ namespace HudLayout
 			"Game Timer",
 			"Hook Combo",
 			"Local Time",
-			"Spectator Count",
+			"Spectator Indicator",
 			"Score",
 			"Music Player",
 			"Voice HUD",
@@ -81,6 +82,7 @@ namespace HudLayout
 			"Mouse Indicator",
 			"Dummy Actions",
 			"DDNet Player HUD",
+			"Display Freeze Types",
 		};
 
 		static SModuleLayout gs_aRuntimeModuleLayouts[MODULE_COUNT];
@@ -110,6 +112,8 @@ namespace HudLayout
 			case MODULE_PLAYER_STATE:
 			case MODULE_KILLFEED:
 			case MODULE_FINISH_PREDICTION:
+			case MODULE_SPECTATOR_COUNT:
+			case MODULE_FREEZE_TYPES:
 				return true;
 			default:
 				return false;
@@ -148,6 +152,10 @@ namespace HudLayout
 				return g_Config.m_ClShowKillMessages != 0 || g_Config.m_ClShowFinishMessages != 0;
 			case MODULE_FINISH_PREDICTION:
 				return g_Config.m_AmfFinishPrediction != 0;
+			case MODULE_SPECTATOR_COUNT:
+				return g_Config.m_ClShowhudSpectatorCount != 0;
+			case MODULE_FREEZE_TYPES:
+				return g_Config.m_TcShowFrozenHud != 0;
 			default:
 				return LayoutEnabled;
 			}
@@ -229,6 +237,12 @@ namespace HudLayout
 				break;
 			case MODULE_FINISH_PREDICTION:
 				g_Config.m_AmfFinishPrediction = Enabled;
+				break;
+			case MODULE_SPECTATOR_COUNT:
+				g_Config.m_ClShowhudSpectatorCount = Enabled;
+				break;
+			case MODULE_FREEZE_TYPES:
+				g_Config.m_TcShowFrozenHud = Enabled;
 				break;
 			default:
 				break;
@@ -313,6 +327,8 @@ namespace HudLayout
 			case MODULE_KEYSTROKES_KEYBOARD:
 			case MODULE_DUMMY_ACTIONS:
 				return true;
+			case MODULE_FREEZE_TYPES:
+				return true;
 			default:
 				return false;
 			}
@@ -378,6 +394,10 @@ namespace HudLayout
 				Layout.m_X = HudWidth - 16.0f * (Layout.m_Scale / 100.0f);
 				Layout.m_Y = DUMMY_ACTIONS_DEFAULT_Y;
 				break;
+			case MODULE_FREEZE_TYPES:
+				Layout.m_X = HudWidth * 0.5f + 38.0f * (HudWidth / HudHeight) / 1.78f - g_Config.m_TcFrozenHudTeeSize * (Layout.m_Scale / 100.0f) * 0.5f;
+				Layout.m_Y = 0.0f;
+				break;
 			default:
 				break;
 			}
@@ -410,6 +430,8 @@ namespace HudLayout
 					Layout.m_X = HudWidth - KEY_INDICATOR_BASE_WIDTH * (Layout.m_Scale / 100.0f);
 				else if(Module == MODULE_DUMMY_ACTIONS)
 					Layout.m_X = HudWidth - 16.0f * (Layout.m_Scale / 100.0f);
+				else if(Module == MODULE_FREEZE_TYPES)
+					Layout.m_X = HudWidth * 0.5f + 38.0f * (HudWidth / HudHeight) / 1.78f - g_Config.m_TcFrozenHudTeeSize * (Layout.m_Scale / 100.0f) * 0.5f;
 			}
 			else
 			{
@@ -517,7 +539,7 @@ namespace HudLayout
 
 	bool IsEditableModule(EModule Module)
 	{
-		return IsAvailable(Module) && Module != MODULE_SPECTATOR_COUNT;
+		return IsAvailable(Module);
 	}
 
 	const char *Name(EModule Module)

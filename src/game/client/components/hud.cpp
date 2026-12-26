@@ -979,6 +979,8 @@ void CHud::RenderWarmupTimer()
 void CHud::RenderTextInfo()
 {
 	m_PredictionTimeBounds = {};
+	m_RemainingPlayersBounds = {};
+	m_FreezeTypesBounds = {};
 	int Showfps = g_Config.m_ClShowfps;
 #if defined(CONF_VIDEORECORDER)
 	if(IVideo::Current())
@@ -1095,7 +1097,10 @@ if(g_Config.m_TcMiniDebug)
 		Graphics()->RenderQuadContainerAsSprite(m_HudQuadContainerIndex, m_aCursorOffset[CurWeapon], m_Width / 2.0f, m_Height / 2.0f, 0.36f, 0.36f);
 	}
 	// render team in freeze text and last notify
-	if((g_Config.m_TcShowFrozenText > 0 || g_Config.m_TcShowFrozenHud > 0 || g_Config.m_TcNotifyWhenLast) && GameClient()->m_GameInfo.m_EntitiesDDRace)
+	const bool EditorPreview = GameClient()->m_AmfHudEditor.IsActive();
+	if((g_Config.m_TcShowFrozenText > 0 || g_Config.m_TcShowFrozenHud > 0 || g_Config.m_TcNotifyWhenLast ||
+		 (EditorPreview && HudLayout::IsEnabled(HudLayout::MODULE_FREEZE_TYPES))) &&
+		(GameClient()->m_GameInfo.m_EntitiesDDRace || EditorPreview))
 	{
 		int NumInTeam = 0;
 		int NumFrozen = 0;
@@ -1167,7 +1172,8 @@ if(g_Config.m_TcMiniDebug)
 		// str_format(aBuf, sizeof(aBuf), "%d", g_Config.m_ClWhatsMyPing);
 		// TextRender()->Text(0, m_Width / 2 - TextRender()->TextWidth(0, 10, aBuf, -1, -1.0f) / 2, 20, 10, aBuf, -1.0f);
 
-		if(g_Config.m_TcShowFrozenHud > 0 && !GameClient()->m_Scoreboard.IsShown() && !(LocalTeamID == 0 && g_Config.m_TcFrozenHudTeamOnly))
+		if(HudLayout::IsEnabled(HudLayout::MODULE_FREEZE_TYPES) && !GameClient()->m_Scoreboard.IsShown() &&
+			(!(LocalTeamID == 0 && g_Config.m_TcFrozenHudTeamOnly) || EditorPreview))
 		{
 			const std::uint64_t SkinRevision = GameClient()->m_Skins.Revision();
 			if(AmfBestClientPortPolicy::ShouldRefreshFreezeSkinCache(m_FreezeInfoInitialized, m_CachedFreezeSkinRevision, SkinRevision))
@@ -1187,35 +1193,49 @@ if(g_Config.m_TcMiniDebug)
 				}
 			}
 
+			const auto Layout = HudLayout::Get(HudLayout::MODULE_FREEZE_TYPES, m_Width, m_Height);
+			const float Scale = std::clamp(Layout.m_Scale / 100.0f, 0.25f, 3.0f);
 			float ProgressiveOffset = 0.0f;
-			float TeeSize = g_Config.m_TcFrozenHudTeeSize;
+			float TeeSize = std::max(1.0f, g_Config.m_TcFrozenHudTeeSize * Scale);
 			int MaxTees = (int)(8.3f * (m_Width / m_Height) * 13.0f / TeeSize);
 			if(!g_Config.m_ClShowfps && !g_Config.m_ClShowpred)
 				MaxTees = (int)(9.5f * (m_Width / m_Height) * 13.0f / TeeSize);
+			MaxTees = std::max(MaxTees, 1);
 			int MaxRows = g_Config.m_TcFrozenMaxRows;
-			float StartPos = m_Width / 2.0f + 38.0f * (m_Width / m_Height) / 1.78f;
+			const int DisplayCount = EditorPreview ? 2 : NumInTeam;
+			float StartPos = Layout.m_X + TeeSize * 0.5f;
+			float StartY = Layout.m_Y;
 
-			int TotalRows = std::min(MaxRows, (NumInTeam + MaxTees - 1) / MaxTees);
-			Graphics()->TextureClear();
-			Graphics()->QuadsBegin();
-			Graphics()->SetColor(0.0f, 0.0f, 0.0f, 0.4f);
-			Graphics()->DrawRectExt(StartPos - TeeSize / 2.0f, 0.0f, TeeSize * std::min(NumInTeam, MaxTees), TeeSize + 3.0f + (TotalRows - 1) * TeeSize, 5.0f, IGraphics::CORNER_B);
-			Graphics()->QuadsEnd();
+			int TotalRows = std::min(MaxRows, (DisplayCount + MaxTees - 1) / MaxTees);
+			if(DisplayCount > 0)
+			{
+				m_FreezeTypesBounds = HudLayout::ClampRectToScreen({Layout.m_X, StartY,
+					TeeSize * std::min(DisplayCount, MaxTees), TeeSize + 3.0f + (TotalRows - 1) * TeeSize, 5.0f}, m_Width, m_Height);
+				StartPos = m_FreezeTypesBounds.m_X + TeeSize * 0.5f;
+				StartY = m_FreezeTypesBounds.m_Y;
+				Graphics()->TextureClear();
+				Graphics()->QuadsBegin();
+				Graphics()->SetColor(0.0f, 0.0f, 0.0f, 0.4f);
+				Graphics()->DrawRectExt(m_FreezeTypesBounds.m_X, m_FreezeTypesBounds.m_Y, m_FreezeTypesBounds.m_W, m_FreezeTypesBounds.m_H, 5.0f * Scale, IGraphics::CORNER_B);
+				Graphics()->QuadsEnd();
+			}
 
-			bool Overflow = NumInTeam > MaxTees * MaxRows;
+			bool Overflow = DisplayCount > MaxTees * MaxRows;
 
 			int NumDisplayed = 0;
 			int NumInRow = 0;
 			int CurrentRow = 0;
 
-			for(int OverflowIndex = 0; OverflowIndex < 1 + Overflow; OverflowIndex++)
+			if(!EditorPreview)
 			{
-				for(int i = 0; i < MAX_CLIENTS && NumDisplayed < MaxTees * MaxRows; i++)
+				for(int OverflowIndex = 0; OverflowIndex < 1 + Overflow; OverflowIndex++)
 				{
-					if(!GameClient()->m_Snap.m_apPlayerInfos[i])
-						continue;
-					if(GameClient()->m_Teams.Team(i) == LocalTeamID)
+					for(int i = 0; i < MAX_CLIENTS && NumDisplayed < MaxTees * MaxRows; i++)
 					{
+						if(!GameClient()->m_Snap.m_apPlayerInfos[i])
+							continue;
+						if(GameClient()->m_Teams.Team(i) != LocalTeamID)
+							continue;
 						bool Frozen = false;
 						CTeeRenderInfo TeeInfo = GameClient()->m_aClients[i].m_RenderInfo;
 						if(GameClient()->m_aClients[i].m_FreezeEnd > 0 || GameClient()->m_aClients[i].m_DeepFrozen)
@@ -1243,7 +1263,7 @@ if(g_Config.m_TcMiniDebug)
 						const CAnimState *pIdleState = CAnimState::GetIdle();
 						vec2 OffsetToMid;
 						CRenderTools::GetRenderTeeOffsetToRenderedTee(pIdleState, &TeeInfo, OffsetToMid);
-						vec2 TeeRenderPos(StartPos + ProgressiveOffset, TeeSize * (0.7f) + CurrentRow * TeeSize);
+						vec2 TeeRenderPos(StartPos + ProgressiveOffset, StartY + TeeSize * (0.7f) + CurrentRow * TeeSize);
 						float Alpha = 1.0f;
 						CNetObj_Character CurChar = GameClient()->m_aClients[i].m_RenderCur;
 						if(g_Config.m_TcShowFrozenHudSkins && Frozen)
@@ -1262,6 +1282,45 @@ if(g_Config.m_TcMiniDebug)
 							RenderTools()->RenderTee(pIdleState, &TeeInfo, CurChar.m_Emote, vec2(1.0f, 0.0f), TeeRenderPos);
 						ProgressiveOffset += TeeSize;
 					}
+				}
+			}
+
+			if(EditorPreview && DisplayCount > 0)
+			{
+				int PreviewClientId = GameClient()->m_Snap.m_LocalClientId;
+				if(PreviewClientId < 0 || PreviewClientId >= MAX_CLIENTS || !GameClient()->m_Snap.m_apPlayerInfos[PreviewClientId])
+				{
+					PreviewClientId = 0;
+					while(PreviewClientId < MAX_CLIENTS && !GameClient()->m_Snap.m_apPlayerInfos[PreviewClientId])
+						++PreviewClientId;
+					if(PreviewClientId >= MAX_CLIENTS)
+						PreviewClientId = 0;
+				}
+				const bool HasPreviewPlayer = GameClient()->m_Snap.m_apPlayerInfos[PreviewClientId] != nullptr;
+				for(int PreviewIndex = 0; PreviewIndex < DisplayCount; ++PreviewIndex)
+				{
+					const bool Frozen = PreviewIndex != 0;
+					CTeeRenderInfo TeeInfo = GameClient()->m_aClients[PreviewClientId].m_RenderInfo;
+					if(!HasPreviewPlayer && m_FreezeInfoInitialized)
+						TeeInfo = m_CachedFreezeInfo;
+					if(Frozen && !g_Config.m_TcShowFrozenHudSkins && m_FreezeInfoInitialized)
+						TeeInfo = m_CachedFreezeInfo;
+					TeeInfo.m_Size = TeeSize;
+					float Alpha = 1.0f;
+					if(Frozen && g_Config.m_TcShowFrozenHudSkins)
+					{
+						Alpha = 0.6f;
+						TeeInfo.m_ColorBody.r *= 0.4f;
+						TeeInfo.m_ColorBody.g *= 0.4f;
+						TeeInfo.m_ColorBody.b *= 0.4f;
+						TeeInfo.m_ColorFeet.r *= 0.4f;
+						TeeInfo.m_ColorFeet.g *= 0.4f;
+						TeeInfo.m_ColorFeet.b *= 0.4f;
+					}
+					const int PreviewColumn = PreviewIndex % MaxTees;
+					const int PreviewRow = PreviewIndex / MaxTees;
+					RenderTools()->RenderTee(CAnimState::GetIdle(), &TeeInfo, Frozen ? EMOTE_PAIN : EMOTE_NORMAL,
+						vec2(1.0f, 0.0f), vec2(StartPos + PreviewColumn * TeeSize, StartY + TeeSize * 0.7f + PreviewRow * TeeSize), Alpha);
 				}
 			}
 		}
@@ -1944,7 +2003,9 @@ void CHud::RenderNinjaBarPos(const float x, float y, const float Width, const fl
 
 void CHud::RenderSpectatorCount()
 {
-	if(!g_Config.m_ClShowhudSpectatorCount)
+	m_SpectatorIndicatorBounds = {};
+	const bool EditorPreview = GameClient()->m_AmfHudEditor.IsActive();
+	if(!HudLayout::IsEnabled(HudLayout::MODULE_SPECTATOR_COUNT))
 	{
 		return;
 	}
@@ -1966,58 +2027,69 @@ void CHud::RenderSpectatorCount()
 	else
 	{
 		const CNetObj_SpectatorCount *pSpectatorCount = GameClient()->m_Snap.m_pSpectatorCount;
-		if(!pSpectatorCount)
+		if(!pSpectatorCount && !EditorPreview)
 		{
 			m_LastSpectatorCountTick = Client()->GameTick(g_Config.m_ClDummy);
 			return;
 		}
-		Count = pSpectatorCount->m_NumSpectators;
+		Count = pSpectatorCount ? pSpectatorCount->m_NumSpectators : 0;
 	}
 
-	if(Count == 0)
+	if(Count == 0 && EditorPreview)
+		Count = 3;
+	else if(Count == 0)
 	{
 		m_LastSpectatorCountTick = Client()->GameTick(g_Config.m_ClDummy);
 		return;
 	}
 
 	// 1 second delay
-	if(Client()->GameTick(g_Config.m_ClDummy) < m_LastSpectatorCountTick + Client()->GameTickSpeed())
+	if(!EditorPreview && Client()->GameTick(g_Config.m_ClDummy) < m_LastSpectatorCountTick + Client()->GameTickSpeed())
 		return;
 
 	char aBuf[16];
 	str_format(aBuf, sizeof(aBuf), "%d", Count);
 
-	const float Fontsize = 6.0f;
-	const float BoxHeight = 14.f;
-	const float BoxWidth = 13.f + TextRender()->TextWidth(Fontsize, aBuf);
+	const auto Layout = HudLayout::Get(HudLayout::MODULE_SPECTATOR_COUNT, m_Width, m_Height);
+	const float Scale = std::clamp(Layout.m_Scale / 100.0f, 0.25f, 3.0f);
+	const float Fontsize = 6.0f * Scale;
+	const float BoxHeight = 14.f * Scale;
+	// Reserve two digits so the left edge stays fixed as the count changes.
+	const float BoxWidth = 13.f * Scale + TextRender()->TextWidth(Fontsize, "88");
 
-	float StartX = m_Width - BoxWidth;
-	float StartY = 285.0f - BoxHeight - 4; // 4 units distance to the next display;
-	if(g_Config.m_ClShowhudPlayerPosition || g_Config.m_ClShowhudPlayerSpeed || g_Config.m_ClShowhudPlayerAngle)
+	const bool PositionOverride = HudLayout::HasPositionOverride(HudLayout::MODULE_SPECTATOR_COUNT);
+	float StartX = PositionOverride ? Layout.m_X : m_Width - BoxWidth;
+	float StartY = PositionOverride ? Layout.m_Y : m_Height - 15.0f * Scale - BoxHeight - 4.0f * Scale;
+	if(!PositionOverride && (g_Config.m_ClShowhudPlayerPosition || g_Config.m_ClShowhudPlayerSpeed || g_Config.m_ClShowhudPlayerAngle))
 	{
-		StartY -= 4;
+		StartY -= 4.0f * Scale;
 	}
-	StartY -= GetMovementInformationBoxHeight();
+	if(!PositionOverride)
+		StartY -= GetMovementInformationBoxHeight();
 
-	if(g_Config.m_ClShowhudScore)
+	if(!PositionOverride && g_Config.m_ClShowhudScore)
 	{
-		StartY -= 56;
+		StartY -= 56.0f * Scale;
 	}
 
-	if(g_Config.m_ClShowhudDummyActions && !(GameClient()->m_Snap.m_pGameInfoObj->m_GameStateFlags & GAMESTATEFLAG_GAMEOVER) && Client()->DummyConnected())
+	if(!PositionOverride && g_Config.m_ClShowhudDummyActions &&
+		!(GameClient()->m_Snap.m_pGameInfoObj->m_GameStateFlags & GAMESTATEFLAG_GAMEOVER) && Client()->DummyConnected())
 	{
-		StartY = StartY - 29.0f - 4; // dummy actions height and padding
+		StartY -= 33.0f * Scale;
 	}
 
-	Graphics()->DrawRect(StartX, StartY, BoxWidth, BoxHeight, ColorRGBA(0.0f, 0.0f, 0.0f, 0.4f), IGraphics::CORNER_L, 5.0f);
+	m_SpectatorIndicatorBounds = HudLayout::ClampRectToScreen({StartX, StartY, BoxWidth, BoxHeight, 5.0f * Scale}, m_Width, m_Height);
+	StartX = m_SpectatorIndicatorBounds.m_X;
+	StartY = m_SpectatorIndicatorBounds.m_Y;
+	Graphics()->DrawRect(StartX, StartY, m_SpectatorIndicatorBounds.m_W, m_SpectatorIndicatorBounds.m_H, ColorRGBA(0.0f, 0.0f, 0.0f, 0.4f), IGraphics::CORNER_L, 5.0f * Scale);
 
 	float y = StartY + BoxHeight / 3;
-	float x = StartX + 2;
+	float x = StartX + 2.0f * Scale;
 
 	TextRender()->SetFontPreset(EFontPreset::ICON_FONT);
 	TextRender()->Text(x, y, Fontsize, FontIcon::EYE, -1.0f);
 	TextRender()->SetFontPreset(EFontPreset::DEFAULT_FONT);
-	TextRender()->Text(x + Fontsize + 3.f, y, Fontsize, aBuf, -1.0f);
+	TextRender()->Text(x + Fontsize + 3.0f * Scale, y, Fontsize, aBuf, -1.0f);
 }
 
 void CHud::RenderDummyActions()
@@ -2513,6 +2585,7 @@ void CHud::OnRender()
 
 	m_Width = 300.0f * Graphics()->ScreenAspect();
 	m_Height = 300.0f;
+	m_SpectatorIndicatorBounds = {};
 	Graphics()->MapScreenToSize(m_Width, m_Height);
 
 #if defined(CONF_VIDEORECORDER)
@@ -2562,7 +2635,11 @@ void CHud::OnRender()
 			}
 			RenderMovementInformation();
 			RenderSpectatorHud();
+			if(!(FocusModeActive && HideUiInFocusMode))
+				RenderSpectatorCount();
 		}
+		else if(GameClient()->m_AmfHudEditor.IsActive() && !(FocusModeActive && HideUiInFocusMode))
+			RenderSpectatorCount();
 
 		if(g_Config.m_ClShowhudTimer)
 			RenderGameTimer();
