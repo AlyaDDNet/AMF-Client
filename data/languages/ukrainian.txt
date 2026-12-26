@@ -6847,6 +6847,14 @@ Show mouse buttons
 == Показати кнопки миші
 
 [AMF Client]
+Display Freeze Types
+== Відображення типів замороження
+
+[AMF Client]
+Spectator Indicator
+== Індикатор спостерігачів
+
+[AMF Client]
 Animate own cat indicator
 == Анімація власного індикатора котика
 

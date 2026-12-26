@@ -40,6 +40,13 @@ namespace
 	constexpr float KEY_INDICATOR_SETTINGS_POPUP_HEIGHT = 274.0f;
 	constexpr float MOUSE_INDICATOR_SETTINGS_POPUP_HEIGHT = 228.0f;
 
+	const char *LocalizedModuleName(HudLayout::EModule Module)
+	{
+		if(Module == HudLayout::MODULE_FREEZE_TYPES || Module == HudLayout::MODULE_SPECTATOR_COUNT)
+			return TCLocalize(HudLayout::Name(Module), "AMF Client");
+		return Localize(HudLayout::Name(Module));
+	}
+
 	// Mirrors CUi::SPopupMenu::POPUP_BORDER + POPUP_MARGIN, which we can't reach directly
 	// since that struct is a private implementation detail of CUi.
 	constexpr float POPUP_FRAME_MARGIN = 5.0f;
@@ -547,9 +554,7 @@ CUIRect CAmfHudEditor::GetFallbackModuleRect(HudLayout::EModule Module, bool *pH
 		{
 			const float BoxWidth = 27.0f * Scale;
 			const float BoxHeight = 14.0f * Scale;
-			const float X = HudLayout::HasPositionOverride(Module) ? Layout.m_X : Width - BoxWidth;
-			const float Y = HudLayout::HasPositionOverride(Module) ? Layout.m_Y : Height - BoxHeight - 19.0f * Scale;
-			Rect = {X, Y, BoxWidth, BoxHeight};
+			Rect = {Layout.m_X, Layout.m_Y, BoxWidth, BoxHeight};
 			break;
 		}
 		case HudLayout::MODULE_PLAYER_STATE:
@@ -917,7 +922,7 @@ CUi::EPopupMenuFunctionResult CAmfHudEditor::PopupModuleSettings(void *pContext,
 	const bool Enabled = pThis->IsModuleEnabled(pThis->m_SelectedModule);
 	CUIRect Title, ToggleButton, ScaleLabel, ScaleSlider, ResetScaleButton, ResetPositionButton, ResetAllButton;
 	View.HSplitTop(16.0f, &Title, &View);
-	pThis->Ui()->DoLabel(&Title, Localize(HudLayout::Name(pThis->m_SelectedModule)), 10.0f, TEXTALIGN_MC);
+	pThis->Ui()->DoLabel(&Title, LocalizedModuleName(pThis->m_SelectedModule), 10.0f, TEXTALIGN_MC);
 	View.HSplitTop(4.0f, nullptr, &View);
 	View.HSplitTop(16.0f, &ToggleButton, &View);
 	if(pThis->GameClient()->m_Menus.DoButton_CheckBox(&pThis->m_ToggleModuleButton, Localize("Enabled"), Enabled ? 1 : 0, &ToggleButton))
@@ -1142,7 +1147,7 @@ void CAmfHudEditor::RenderClosingPopupFrame() const
 void CAmfHudEditor::RenderModuleLabel(const SModuleVisual &Visual) const
 {
 	char aName[64];
-	str_format(aName, sizeof(aName), "%s", Localize(HudLayout::Name(Visual.m_Module)));
+	str_format(aName, sizeof(aName), "%s", LocalizedModuleName(Visual.m_Module));
 	const char *pStatus = nullptr;
 	if(Visual.m_Editable && !Visual.m_Enabled)
 		pStatus = Localize("disabled");
