@@ -49,11 +49,7 @@ inline SRect TopAnchoredRect(float CenterX, float TopY, float Width, float Heigh
 struct SCurtainTopAnchor
 {
 	float m_TopY = 0.0f;
-	float m_ReleaseOffset = 0.0f;
-	float m_ReleaseStartOffset = 0.0f;
-	float m_ReleaseProgress = 1.0f;
 	bool m_Active = false;
-	bool m_ReleaseActive = false;
 };
 
 inline void CaptureCurtainTop(SCurtainTopAnchor &Anchor, float TopY)
@@ -62,10 +58,6 @@ inline void CaptureCurtainTop(SCurtainTopAnchor &Anchor, float TopY)
 	{
 		Anchor.m_TopY = TopY;
 		Anchor.m_Active = true;
-		Anchor.m_ReleaseOffset = 0.0f;
-		Anchor.m_ReleaseStartOffset = 0.0f;
-		Anchor.m_ReleaseProgress = 1.0f;
-		Anchor.m_ReleaseActive = false;
 	}
 }
 
@@ -82,33 +74,6 @@ inline void BeginCurtainIfNeeded(SCurtainTopAnchor &Anchor, bool TargetExpanded,
 		CaptureCurtainTop(Anchor, CurrentTopY);
 }
 
-inline void FinishCurtainFrame(SCurtainTopAnchor &Anchor, bool TargetExpanded, float Expansion, float CenteredCompactTopY)
-{
-	if(TargetExpanded || Expansion > 0.0f || !Anchor.m_Active)
-		return;
-
-	Anchor.m_ReleaseOffset = Anchor.m_TopY - CenteredCompactTopY;
-	Anchor.m_ReleaseStartOffset = Anchor.m_ReleaseOffset;
-	Anchor.m_ReleaseProgress = 0.0f;
-	Anchor.m_Active = false;
-	Anchor.m_ReleaseActive = std::abs(Anchor.m_ReleaseOffset) > 0.01f;
-	if(!Anchor.m_ReleaseActive)
-		ResetCurtainTop(Anchor);
-}
-
-inline void AdvanceCurtainRelease(SCurtainTopAnchor &Anchor, float Delta, int DurationMs)
-{
-	if(!Anchor.m_ReleaseActive)
-		return;
-	const float Duration = std::max(DurationMs, 40) / 1000.0f;
-	const float FrameDelta = std::min(std::max(Delta, 0.0f), 0.035f);
-	Anchor.m_ReleaseProgress = std::min(1.0f, Anchor.m_ReleaseProgress + FrameDelta / Duration);
-	const float T = Anchor.m_ReleaseProgress * Anchor.m_ReleaseProgress * (3.0f - 2.0f * Anchor.m_ReleaseProgress);
-	Anchor.m_ReleaseOffset = Anchor.m_ReleaseStartOffset * (1.0f - T);
-	if(Anchor.m_ReleaseProgress >= 1.0f)
-		ResetCurtainTop(Anchor);
-}
-
 inline void ResetPlayerHoverGeometry(float &Expansion, float &Hover, SCurtainTopAnchor &Curtain)
 {
 	Expansion = 0.0f;
@@ -118,10 +83,7 @@ inline void ResetPlayerHoverGeometry(float &Expansion, float &Hover, SCurtainTop
 
 inline SRect PositionPlayerPanel(float CenterX, float CenterY, float Width, float Height, float FooterHeight, const SCurtainTopAnchor &Curtain)
 {
-	SRect Rect = Curtain.m_Active ? TopAnchoredRect(CenterX, Curtain.m_TopY, Width, Height) : CenteredRect(CenterX, CenterY, Width, Height, FooterHeight);
-	if(!Curtain.m_Active)
-		Rect.m_Y += Curtain.m_ReleaseOffset;
-	return Rect;
+	return Curtain.m_Active ? TopAnchoredRect(CenterX, Curtain.m_TopY, Width, Height) : CenteredRect(CenterX, CenterY, Width, Height, FooterHeight);
 }
 
 inline SRect ComputePlayerFrameRect(float CenterX, float CenterY,

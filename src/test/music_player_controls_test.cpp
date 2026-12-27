@@ -1160,18 +1160,13 @@ TEST(MusicPlayerLayout, ProductionFrameCycleKeepsAnchorAndInteractiveBoundsAcros
 						AdvanceAnimatedScalar(Style, InitialNewStyle ? 1.0f : 0.0f, 1.0f / 60.0f, 220);
 						AdvanceAnimatedScalar(TextSlot, 42.0f, 1.0f / 60.0f, 220);
 						Expansion.m_Value = AdvanceExpansion(Expansion.m_Value, 0.0f, 1.0f / 60.0f, 220);
-						const auto aMetrics = GetMetrics();
-						const float CenteredCompactTop = AnchorY - (aMetrics[1] + Footer.m_Value) * 0.5f;
-						FinishCurtainFrame(Curtain, false, Expansion.m_Value, CenteredCompactTop);
 						Previous = GetFrame(ExpansionProgress(Expansion.m_Value));
 						EXPECT_NEAR(Previous.m_X + Previous.m_W * 0.5f, AnchorX, 0.001f);
-						if(Curtain.m_Active)
-							EXPECT_FLOAT_EQ(Previous.m_Y, InitialTop);
+						EXPECT_FLOAT_EQ(Previous.m_Y, InitialTop);
 					}
 					EXPECT_FLOAT_EQ(Expansion.m_Value, 0.0f);
-					EXPECT_FALSE(Curtain.m_Active);
-					EXPECT_FALSE(Curtain.m_ReleaseActive);
-					EXPECT_NEAR(Previous.m_Y + (Previous.m_H + Footer.m_Value) * 0.5f, AnchorY, 0.001f);
+					EXPECT_TRUE(Curtain.m_Active);
+					EXPECT_FLOAT_EQ(Previous.m_Y, InitialTop);
 				}
 				}
 			}
@@ -1179,7 +1174,7 @@ TEST(MusicPlayerLayout, ProductionFrameCycleKeepsAnchorAndInteractiveBoundsAcros
 	}
 }
 
-TEST(MusicPlayerLayout, ProductionIdleContentChangesKeepCompletePanelCentered)
+TEST(MusicPlayerLayout, ProductionIdleContentChangesKeepTopAndHorizontalAnchorStable)
 {
 	using namespace AmfMusicPlayerLayoutPolicy;
 	for(const bool MiniMode : {false, true})
@@ -1196,6 +1191,12 @@ TEST(MusicPlayerLayout, ProductionIdleContentChangesKeepCompletePanelCentered)
 				AdvanceAnimatedScalar(LyricsRows, 0.0f, 0.0f, 180);
 				AdvanceAnimatedScalar(Footer, 0.0f, 0.0f, 180);
 				SCurtainTopAnchor Curtain;
+				const float InitialCompactHeight = NewStyle ? std::max(MiniMode ? 10.0f : 15.5f,
+					AdvancedStackHeight(1.0f, 1.1f, LyricsRows.m_Value, MiniMode)) : (MiniMode ? 10.0f : 15.5f);
+				const SRect InitialPanel = PositionPlayerPanel(260.0f, 300.0f, 80.0f + TextSlot.m_Value,
+					InitialCompactHeight, Footer.m_Value, Curtain);
+				CaptureCurtainTop(Curtain, InitialPanel.m_Y);
+				const float StableTop = InitialPanel.m_Y;
 				for(const std::array<float, 3> Target : {std::array<float, 3>{132.0f, 1.0f, 8.0f}, {42.0f, 2.0f, 16.0f}, {24.0f, 0.0f, 0.0f}})
 				{
 					for(int Frame = 0; Frame < 18; ++Frame)
@@ -1209,7 +1210,7 @@ TEST(MusicPlayerLayout, ProductionIdleContentChangesKeepCompletePanelCentered)
 						SRect Panel = PositionPlayerPanel(260.0f, 300.0f, 80.0f + TextSlot.m_Value,
 							CompactHeight, Footer.m_Value, Curtain);
 						EXPECT_NEAR(Panel.m_X + Panel.m_W * 0.5f, 260.0f, 0.001f);
-						EXPECT_NEAR(Panel.m_Y + (Panel.m_H + Footer.m_Value) * 0.5f, 300.0f, 0.001f);
+						EXPECT_FLOAT_EQ(Panel.m_Y, StableTop);
 					}
 				}
 			}
@@ -1238,7 +1239,7 @@ TEST(MusicPlayerLayout, HudEditorEntryResetsStaleHoverGeometry)
 	EXPECT_FLOAT_EQ(Curtain.m_TopY, EditorMovedPanel.m_Y);
 }
 
-TEST(MusicPlayerLayout, ConcurrentLyricsChangeDoesNotJumpAtCurtainRelease)
+TEST(MusicPlayerLayout, LyricsAndHoverCyclesKeepTheCapturedTopAnchor)
 {
 	using namespace AmfMusicPlayerLayoutPolicy;
 	constexpr float AnchorX = 260.0f;
@@ -1264,49 +1265,54 @@ TEST(MusicPlayerLayout, ConcurrentLyricsChangeDoesNotJumpAtCurtainRelease)
 	};
 
 	SRect Visible = FrameRect();
+	CaptureCurtainTop(Curtain, Visible.m_Y);
+	const float StableTop = Visible.m_Y;
 	BeginCurtainIfNeeded(Curtain, true, Visible.m_Y, false);
 	for(int Frame = 0; Frame < 18; ++Frame)
-		Expansion.m_Value = AdvanceExpansion(Expansion.m_Value, 1.0f, 1.0f / 60.0f, 220);
-
-	// A track switch while expanded changes lyrics height and text width while
-	// the one-row timer footer remains present, as in the normal config path.
-	for(int Frame = 0; Frame < 18; ++Frame)
 	{
-		AdvanceAnimatedScalar(LyricsRows, 2.0f, 1.0f / 60.0f, 220);
-		AdvanceAnimatedScalar(TextSlot, 132.0f, 1.0f / 60.0f, 220);
+		Expansion.m_Value = AdvanceExpansion(Expansion.m_Value, 1.0f, 1.0f / 60.0f, 220);
 		Visible = FrameRect();
-		EXPECT_FLOAT_EQ(Visible.m_Y, Curtain.m_TopY);
+		EXPECT_FLOAT_EQ(Visible.m_Y, StableTop);
+		EXPECT_NEAR(Visible.m_X + Visible.m_W * 0.5f, AnchorX, 0.001f);
 	}
 
-	float ReleaseShift = 0.0f;
+	// Exercise 0 -> 1 -> 2 -> 0 lyric rows while Expanded remains open.
+	for(const float TargetRows : {1.0f, 2.0f, 0.0f})
+	{
+		for(int Frame = 0; Frame < 18; ++Frame)
+		{
+			AdvanceAnimatedScalar(LyricsRows, TargetRows, 1.0f / 60.0f, 220);
+			AdvanceAnimatedScalar(TextSlot, TargetRows > 0.0f ? 132.0f : 42.0f, 1.0f / 60.0f, 220);
+			Visible = FrameRect();
+			EXPECT_FLOAT_EQ(Visible.m_Y, StableTop);
+			EXPECT_NEAR(Visible.m_X + Visible.m_W * 0.5f, AnchorX, 0.001f);
+			if(ExpansionProgress(Expansion.m_Value) > 0.999f)
+				EXPECT_FLOAT_EQ(Visible.m_H, MaximumExpandedPanelHeight(Scale, TextScale));
+		}
+	}
+
 	for(int Frame = 0; Frame < 24; ++Frame)
 	{
 		Expansion.m_Value = AdvanceExpansion(Expansion.m_Value, 0.0f, 1.0f / 60.0f, 220);
-		const SRect CurtainRect = FrameRect();
-		const bool WasCurtainActive = Curtain.m_Active;
-		const float CompactHeight = std::max(15.5f, AdvancedStackHeight(Scale, TextScale, LyricsRows.m_Value, true));
-		const float CenteredCompactTop = AnchorY - (CompactHeight + Footer.m_Value) * 0.5f;
-		FinishCurtainFrame(Curtain, false, Expansion.m_Value, CenteredCompactTop);
 		Visible = FrameRect();
-		if(WasCurtainActive && !Curtain.m_Active)
-			ReleaseShift = std::abs(Visible.m_Y - CurtainRect.m_Y);
+		EXPECT_FLOAT_EQ(Visible.m_Y, StableTop);
+		EXPECT_NEAR(Visible.m_X + Visible.m_W * 0.5f, AnchorX, 0.001f);
 	}
 	ASSERT_FLOAT_EQ(Expansion.m_Value, 0.0f);
-	ASSERT_FALSE(Curtain.m_Active);
-	EXPECT_LE(ReleaseShift, 0.5f) << "The panel re-centers on the release frame after content changes during hover";
-	ASSERT_TRUE(Curtain.m_ReleaseActive);
-	EXPECT_GT(std::abs(Curtain.m_ReleaseOffset), 0.5f);
-	float PreviousTop = Visible.m_Y;
-	for(int Frame = 0; Frame < 30; ++Frame)
+	ASSERT_TRUE(Curtain.m_Active);
+	EXPECT_FLOAT_EQ(Visible.m_Y, StableTop);
+
+	// A later hover cycle reuses the same top instead of recapturing a lyrics-
+	// dependent compact top after collapse.
+	BeginCurtainIfNeeded(Curtain, true, Visible.m_Y + 20.0f, false);
+	for(int Frame = 0; Frame < 18; ++Frame)
 	{
-		AdvanceCurtainRelease(Curtain, 1.0f / 60.0f, 220);
+		Expansion.m_Value = AdvanceExpansion(Expansion.m_Value, 1.0f, 1.0f / 60.0f, 220);
 		Visible = FrameRect();
 		EXPECT_NEAR(Visible.m_X + Visible.m_W * 0.5f, AnchorX, 0.001f);
-		EXPECT_LT(std::abs(Visible.m_Y - PreviousTop), 0.75f);
-		PreviousTop = Visible.m_Y;
+		EXPECT_FLOAT_EQ(Visible.m_Y, StableTop);
 	}
-	EXPECT_FALSE(Curtain.m_ReleaseActive);
-	EXPECT_NEAR(Visible.m_Y + (Visible.m_H + Footer.m_Value) * 0.5f, AnchorY, 0.001f);
+	EXPECT_FLOAT_EQ(Visible.m_H, MaximumExpandedPanelHeight(Scale, TextScale));
 }
 
 TEST(MusicPlayerLayout, HoverWithExistingLyricsKeepsTheCurrentTopFixed)
@@ -1488,25 +1494,22 @@ TEST(MusicPlayerLayout, ExpandedMaximumCurtainOpensDownAndClosesUpSmoothly)
 					for(int Frame = 0; Frame < 20; ++Frame)
 					{
 						Expansion.m_Value = AdvanceExpansion(Expansion.m_Value, 0.0f, 1.0f / 60.0f, 220);
-						FinishCurtainFrame(Curtain, false, Expansion.m_Value, Compact.m_Y);
 						const SRect Visible = ComputePlayerFrameRect(AnchorX, AnchorY, CompactWidth, CompactHeight,
 							ExpandedWidth, ExpandedHeight, ExpansionProgress(Expansion.m_Value), FooterHeight, Curtain);
 						EXPECT_NEAR(Visible.m_X + Visible.m_W * 0.5f, AnchorX, 0.001f);
 						EXPECT_LE(Visible.m_H, PreviousHeight);
 						const float Bottom = Visible.m_Y + Visible.m_H + FooterHeight;
 						EXPECT_LE(Bottom, PreviousBottom);
-						if(Curtain.m_Active)
-							EXPECT_FLOAT_EQ(Visible.m_Y, CapturedTop);
+						EXPECT_FLOAT_EQ(Visible.m_Y, CapturedTop);
 						PreviousBottom = Bottom;
 						PreviousHeight = Visible.m_H;
 					}
 					EXPECT_FLOAT_EQ(Expansion.m_Value, 0.0f);
-					EXPECT_FALSE(Curtain.m_Active);
-					EXPECT_FALSE(Curtain.m_ReleaseActive);
+					EXPECT_TRUE(Curtain.m_Active);
 					EXPECT_NEAR(PreviousHeight, CompactHeight, 0.001f);
 					const SRect FinalCompact = ComputePlayerFrameRect(AnchorX, AnchorY, CompactWidth, CompactHeight,
 						ExpandedWidth, ExpandedHeight, ExpansionProgress(Expansion.m_Value), FooterHeight, Curtain);
-					EXPECT_NEAR(FinalCompact.m_Y + (FinalCompact.m_H + FooterHeight) * 0.5f, AnchorY, 0.001f);
+					EXPECT_FLOAT_EQ(FinalCompact.m_Y, CapturedTop);
 				}
 			}
 		}

@@ -6429,10 +6429,12 @@ public:
 			AmfMusicPlayerLayoutPolicy::AdvanceAnimatedScalar(m_CompactTextSlotWidthAnim, CompactTextSlotWidth, Delta, DurationMs);
 			AmfMusicPlayerLayoutPolicy::AdvanceAnimatedScalar(m_LyricsRowsAnim, (float)NewLyricsRows, Delta, DurationMs);
 			m_HoverAnim = ApproachMusicPlayerHover(m_HoverAnim, TargetGlow, Delta, DurationMs);
-			AmfMusicPlayerLayoutPolicy::BeginCurtainIfNeeded(m_CurtainTop, TargetExpand > 0.5f,
-				m_HasRenderedViewRect ? m_RenderedViewRect.y : ProbeMetrics.m_ViewRect.y, false);
+			// Seed the top from the first visible compact frame. Retaining it across
+			// lyric changes and hover cycles prevents the player from drifting after
+			// a collapse while the saved HUD anchor remains untouched.
+			const float CurrentTopY = m_HasRenderedViewRect ? m_RenderedViewRect.y : ProbeMetrics.m_ViewRect.y;
+			AmfMusicPlayerLayoutPolicy::CaptureCurtainTop(m_CurtainTop, CurrentTopY);
 			m_ExpandAnim = ApproachMusicPlayerExpansion(m_ExpandAnim, TargetExpand, Delta, DurationMs);
-			AmfMusicPlayerLayoutPolicy::AdvanceCurtainRelease(m_CurtainTop, Delta, DurationMs);
 		}
 		else if(FreezeNonChatLayout)
 		{
@@ -6476,11 +6478,6 @@ public:
 			HudLayout::SetPosition(HudLayout::MODULE_MUSIC_PLAYER, CenterX * HudLayout::CANVAS_WIDTH / std::max(Width, 1.0f), CenterY, HudLayout::POSITION_MODE_CENTER);
 			Layout = HudLayout::Get(HudLayout::MODULE_MUSIC_PLAYER, Width, Height);
 		}
-		PositionMusicPlayerMetrics(Metrics, Layout, Width, Height, SizeT, m_LyricsTimerHeightAnim.m_Value, m_CurtainTop);
-		// Keep the captured top through the entire close animation. If the
-		// compact bounds changed during hover, start a separate eased return to
-		// the saved HUD center from the exact last curtain frame.
-		AmfMusicPlayerLayoutPolicy::FinishCurtainFrame(m_CurtainTop, TargetExpand > 0.5f, m_ExpandAnim, Metrics.m_CompactRect.y);
 		PositionMusicPlayerMetrics(Metrics, Layout, Width, Height, SizeT, m_LyricsTimerHeightAnim.m_Value, m_CurtainTop);
 
 		m_HudViewRect = Metrics.m_ViewRect;
