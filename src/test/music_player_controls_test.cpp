@@ -747,31 +747,20 @@ TEST(MusicPlayerLayout, FullSizeControlsStayHiddenUntilExpandedGeometryFits)
 	EXPECT_FALSE(Geometry.m_ControlsFit);
 }
 
-TEST(MusicPlayerLayout, FullSizeHeightGrowthKeepsTheLegacyTopAndExtendsDownward)
+TEST(MusicPlayerLayout, AnchorRemainsFixedAcrossContentAndExpansion)
 {
-	const std::array<float, 3> aScales{{0.8f, 1.0f, 1.3f}};
-	const std::array<float, 3> aRequestedY{{100.0f, 550.0f, 590.0f}};
-	const std::array<float, 3> aExpand{{0.0f, 0.5f, 1.0f}};
-	for(const float Scale : aScales)
+	for(const float CanvasWidth : {400.0f, 533.333f, 711.111f})
 	{
-		const float CompactHeight = 15.5f * Scale;
-		const float OldExpandedHeight = 31.0f * Scale;
-		const float NewExpandedHeight = 35.5f * Scale;
-		for(const float RequestedY : aRequestedY)
+		for(const float Y : {25.75f, 590.0f})
 		{
-			for(const float Expand : aExpand)
+			for(const float Width : {30.0f, 104.0f, 250.0f})
 			{
-				const float OldHeight = CompactHeight + (OldExpandedHeight - CompactHeight) * Expand;
-				const float NewHeight = CompactHeight + (NewExpandedHeight - CompactHeight) * Expand;
-				const float OldTop = std::clamp(RequestedY, 0.0f, std::max(0.0f, 600.0f - OldHeight));
-				const float NewTop = AmfMusicPlayerLayoutPolicy::FullSizeViewYForLegacyTop(RequestedY, 600.0f, OldHeight, NewHeight);
-				const float ExpectedTop = std::min(OldTop, std::max(0.0f, 600.0f - NewHeight));
-				EXPECT_FLOAT_EQ(NewTop, ExpectedTop);
-				EXPECT_LE(NewTop + NewHeight, 600.0f);
-				if(NewTop == OldTop)
-					EXPECT_NEAR((NewTop + NewHeight) - (OldTop + OldHeight), (NewExpandedHeight - OldExpandedHeight) * Expand, 0.001f);
-				else
-					EXPECT_NEAR(NewTop + NewHeight, 600.0f, 0.001f);
+				for(const float Height : {10.0f, 35.5f, 60.0f})
+				{
+					const auto Rect = AmfMusicPlayerLayoutPolicy::AnchoredRect(206.312f, Y, CanvasWidth, 600.0f, Width, Height);
+					EXPECT_FLOAT_EQ(Rect.m_X, 206.312f);
+					EXPECT_FLOAT_EQ(Rect.m_Y, Y);
+				}
 			}
 		}
 	}

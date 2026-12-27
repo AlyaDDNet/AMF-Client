@@ -27,11 +27,9 @@ inline bool TransportGroupVisible(float ControlsRenderT, bool MiniLayout, bool M
 	return ControlsRenderT > 0.001f && (MiniLayout ? MiniControlsVisible : TransportFits);
 }
 
-inline float FullSizeViewYForLegacyTop(float RequestedY, float CanvasHeight, float LegacyViewHeight, float CurrentViewHeight)
+inline SRect AnchoredRect(float X, float Y, float CanvasWidth, float CanvasHeight, float Width, float Height)
 {
-	const float LegacyMaxY = std::max(0.0f, CanvasHeight - std::max(0.0f, LegacyViewHeight));
-	const float VisibleMaxY = std::max(0.0f, CanvasHeight - std::max(0.0f, CurrentViewHeight));
-	return std::clamp(RequestedY, 0.0f, std::min(LegacyMaxY, VisibleMaxY));
+	return {std::clamp(X, 0.0f, CanvasWidth), std::clamp(Y, 0.0f, CanvasHeight), Width, Height};
 }
 
 inline bool RectanglesOverlap(const SRect &A, const SRect &B)
