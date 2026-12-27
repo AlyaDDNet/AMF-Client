@@ -4550,9 +4550,16 @@ namespace
 		float Width, float Height, float SizeT, float FooterHeight)
 	{
 		Metrics.m_CompactRect = MakeMusicPlayerRect(Layout, Width, Height, Metrics.m_CompactW, Metrics.m_CompactH, FooterHeight);
-		Metrics.m_ExpandedRect = MakeMusicPlayerRect(Layout, Width, Height, Metrics.m_ExpandedW, Metrics.m_ExpandedH, FooterHeight);
-		Metrics.m_ViewRect = MakeMusicPlayerRect(Layout, Width, Height,
-			mix(Metrics.m_CompactW, Metrics.m_ExpandedW, SizeT), mix(Metrics.m_CompactH, Metrics.m_ExpandedH, SizeT), FooterHeight);
+		// Expansion is a curtain. Keep the compact top edge fixed while the body grows
+		// downward, regardless of the size of the expanded or intermediate rectangle.
+		const AmfMusicPlayerLayoutPolicy::SRect CompactRect{
+			Metrics.m_CompactRect.x, Metrics.m_CompactRect.y, Metrics.m_CompactRect.w, Metrics.m_CompactRect.h};
+		const auto Expanded = AmfMusicPlayerLayoutPolicy::CurtainRect(
+			CompactRect, Metrics.m_ExpandedW, Metrics.m_ExpandedH);
+		Metrics.m_ExpandedRect = {Expanded.m_X, Expanded.m_Y, Expanded.m_W, Expanded.m_H};
+		const auto View = AmfMusicPlayerLayoutPolicy::CurtainRect(CompactRect,
+			mix(Metrics.m_CompactW, Metrics.m_ExpandedW, SizeT), mix(Metrics.m_CompactH, Metrics.m_ExpandedH, SizeT));
+		Metrics.m_ViewRect = {View.m_X, View.m_Y, View.m_W, View.m_H};
 	}
 
 	static float NewMusicPlayerLyricsSlotWidth(ITextRender *pTextRender, const CMusicPlayerLyrics::SFixedPair &Lines,
@@ -6450,8 +6457,8 @@ public:
 		{
 			// Convert a legacy top-left position once, using the actual current
 			// player size. Subsequent frames and saves use the stable center.
-			const float CenterX = Metrics.m_ViewRect.x + Metrics.m_ViewRect.w * 0.5f;
-			const float CenterY = Metrics.m_ViewRect.y + (Metrics.m_ViewRect.h + m_LyricsTimerHeightAnim.m_Value) * 0.5f;
+			const float CenterX = Metrics.m_CompactRect.x + Metrics.m_CompactRect.w * 0.5f;
+			const float CenterY = Metrics.m_CompactRect.y + (Metrics.m_CompactRect.h + m_LyricsTimerHeightAnim.m_Value) * 0.5f;
 			HudLayout::SetPosition(HudLayout::MODULE_MUSIC_PLAYER, CenterX * HudLayout::CANVAS_WIDTH / std::max(Width, 1.0f), CenterY, HudLayout::POSITION_MODE_CENTER);
 			Layout = HudLayout::Get(HudLayout::MODULE_MUSIC_PLAYER, Width, Height);
 		}

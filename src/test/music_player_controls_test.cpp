@@ -772,19 +772,69 @@ TEST(MusicPlayerLayout, CenterRemainsFixedAcrossContentStyleAndExpansion)
 		{
 			for(const float CenterY : {25.75f, 300.0f, 590.0f})
 			{
-				for(const float Width : {30.0f, 104.0f, 250.0f})
+				for(const float CompactWidth : {30.0f, 104.0f, 250.0f})
 				{
-					for(const float Height : {10.0f, 35.5f, 60.0f})
+					for(const float CompactHeight : {10.0f, 18.0f, 25.0f})
 					{
 						for(const float Footer : {0.0f, 9.0f, 18.0f})
 						{
-							auto Rect = AmfMusicPlayerLayoutPolicy::CenteredRect(CenterX, CenterY, Width, Height, Footer);
-							EXPECT_NEAR(Rect.m_X + Rect.m_W * 0.5f, CenterX, 0.0001f);
-							EXPECT_NEAR(Rect.m_Y + (Rect.m_H + Footer) * 0.5f, CenterY, 0.0001f);
-							AmfMusicPlayerLayoutPolicy::SnapCenteredRectXToPixelGrid(CanvasWidth / 1920.0f, CenterX, Rect.m_X, Rect.m_W);
-							EXPECT_NEAR(Rect.m_X + Rect.m_W * 0.5f, CenterX, 0.0001f);
+							const auto Compact = AmfMusicPlayerLayoutPolicy::CenteredRect(CenterX, CenterY, CompactWidth, CompactHeight, Footer);
+							for(const float Height : {CompactHeight, 35.5f, 60.0f})
+							{
+								auto Rect = AmfMusicPlayerLayoutPolicy::CurtainRect(Compact, CompactWidth, Height);
+								EXPECT_NEAR(Rect.m_X + Rect.m_W * 0.5f, CenterX, 0.0001f);
+								EXPECT_FLOAT_EQ(Rect.m_Y, Compact.m_Y);
+								EXPECT_NEAR(Rect.m_Y + Rect.m_H, Compact.m_Y + Height, 0.0001f);
+								AmfMusicPlayerLayoutPolicy::SnapCenteredRectXToPixelGrid(CanvasWidth / 1920.0f, CenterX, Rect.m_X, Rect.m_W);
+								EXPECT_NEAR(Rect.m_X + Rect.m_W * 0.5f, CenterX, 0.0001f);
+							}
 						}
 					}
+				}
+			}
+		}
+	}
+}
+
+TEST(MusicPlayerLayout, CurtainExpansionGrowsDownAndReversesWithoutMovingTop)
+{
+	using namespace AmfMusicPlayerLayoutPolicy;
+	const SRect Compact = CenteredRect(266.0f, 118.0f, 112.0f, 18.0f, 12.0f);
+	float PreviousHeight = -1.0f;
+	for(const float Progress : {0.0f, 0.1f, 0.35f, 0.7f, 1.0f, 0.7f, 0.35f, 0.1f, 0.0f})
+	{
+		const float Height = mix(Compact.m_H, 45.0f, Progress);
+		const float Width = mix(Compact.m_W, 205.0f, Progress);
+		const SRect Rect = CurtainRect(Compact, Width, Height);
+		EXPECT_NEAR(Rect.m_X + Rect.m_W * 0.5f, 266.0f, 0.0001f);
+		EXPECT_FLOAT_EQ(Rect.m_Y, Compact.m_Y);
+		EXPECT_NEAR(Rect.m_Y + Rect.m_H, Compact.m_Y + Height, 0.0001f);
+		if(PreviousHeight >= 0.0f && Progress >= 0.7f && PreviousHeight < 45.0f)
+			EXPECT_GE(Rect.m_H + 0.0001f, PreviousHeight);
+		PreviousHeight = Rect.m_H;
+	}
+}
+
+TEST(MusicPlayerLayout, CurtainTopIsStableForBothPlayerStylesAndSmoothHudSettings)
+{
+	using namespace AmfMusicPlayerLayoutPolicy;
+	for(const bool MiniMode : {false, true})
+	{
+		for(const bool NewStyle : {false, true})
+		{
+			for(const bool SmoothHud : {false, true})
+			{
+				(void)SmoothHud; // Player geometry uses its local transition in either HUD mode.
+				const float CompactHeight = MiniMode ? (NewStyle ? 24.0f : 10.0f) : (NewStyle ? 25.0f : 15.5f);
+				const float ExpandedHeight = MiniMode ? (NewStyle ? 48.0f : 40.0f) : (NewStyle ? 53.0f : 35.5f);
+				const SRect Compact = CenteredRect(260.0f, 140.0f, NewStyle ? 138.0f : 112.0f, CompactHeight, 9.0f);
+				for(const float Progress : {0.0f, 0.08f, 0.25f, 0.5f, 0.86f, 1.0f, 0.6f, 0.2f, 0.0f})
+				{
+					const float CurrentHeight = mix(CompactHeight, ExpandedHeight, Progress);
+					const SRect Current = CurtainRect(Compact, mix(Compact.m_W, 205.0f, Progress), CurrentHeight);
+					EXPECT_FLOAT_EQ(Current.m_Y, Compact.m_Y);
+					EXPECT_NEAR(Current.m_X + Current.m_W * 0.5f, 260.0f, 0.0001f);
+					EXPECT_NEAR(Current.m_Y + Current.m_H, Compact.m_Y + CurrentHeight, 0.0001f);
 				}
 			}
 		}
@@ -840,11 +890,12 @@ TEST(MusicPlayerLayout, ExpandedTrackGeometryKeepsHudAnchorAcrossWindowShapes)
 					const float TextRightInset = 3.1f * Scale * WidthScale + VisualizerWidth;
 					const float ExpandedWidth = ExpandedPanelWidth(104.0f * Scale * WidthScale, AnimatedSlot,
 						TextLeftInset, TextRightInset, 4.0f * Scale * WidthScale);
-					SRect View = CenteredRect(AnchorX, AnchorY, ExpandedWidth, ExpandedHeight);
+					const SRect Compact = CenteredRect(AnchorX, AnchorY, 104.0f * Scale * WidthScale, 15.5f * Scale);
+					SRect View = CurtainRect(Compact, ExpandedWidth, ExpandedHeight);
 					SnapCenteredRectXToPixelGrid(PixelWidth, AnchorX, View.m_X, View.m_W);
 
 					EXPECT_NEAR(View.m_X + View.m_W * 0.5f, AnchorX, 0.0001f);
-					EXPECT_NEAR(View.m_Y + View.m_H * 0.5f, AnchorY, 0.0001f);
+					EXPECT_FLOAT_EQ(View.m_Y, Compact.m_Y);
 					if(PreviousWidth >= 0.0f && ShapeIndex > 0 && Frame > 0)
 					{
 						const float PreviousTarget = aTrackShapes[ShapeIndex - 1].m_TextSlotWidth;
