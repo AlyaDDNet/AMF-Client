@@ -670,7 +670,7 @@ CMusicPlayerLyrics::SFixedPair CMusicPlayerLyrics::CurrentFixedPair() const
 
 void CMusicPlayerLyrics::RenderFixedPair(ITextRender *pTextRender, CUi *pUi, const SFixedPair &Pair,
 	const CUIRect &FirstArea, const CUIRect &SecondArea, float FontSize, float Delta, float Visibility,
-	bool SmoothHud, int AnimationDurationMs, const SLabelProperties &Props)
+	int AnimationDurationMs, const SLabelProperties &Props)
 {
 	if(pTextRender == nullptr || pUi == nullptr || Pair.m_pFirst == nullptr || Pair.m_FirstLineIndex < 0 ||
 		FirstArea.w <= 0.0f || FirstArea.h <= 0.0f)
@@ -749,7 +749,7 @@ void CMusicPlayerLyrics::RenderFixedPair(ITextRender *pTextRender, CUi *pUi, con
 	};
 
 	bool StartedTransition = false;
-	if(!SmoothHud || AnimationDurationMs <= 0)
+	if(AnimationDurationMs <= 0)
 	{
 		m_AdvancedPairStartIndex = Pair.m_FirstLineIndex;
 		m_AdvancedOutgoingPairStartIndex = LINE_NONE;
@@ -793,7 +793,7 @@ void CMusicPlayerLyrics::RenderFixedPair(ITextRender *pTextRender, CUi *pUi, con
 	if(m_AdvancedPairSkipFirstRender)
 		m_AdvancedPairSkipFirstRender = false;
 
-	if(m_AdvancedOutgoingPairStartIndex == LINE_NONE || !SmoothHud || AnimationDurationMs <= 0)
+	if(m_AdvancedOutgoingPairStartIndex == LINE_NONE || AnimationDurationMs <= 0)
 	{
 		RenderPair(Pair, 0.0f, false);
 		return;

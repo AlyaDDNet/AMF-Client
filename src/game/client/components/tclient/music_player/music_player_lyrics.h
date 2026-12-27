@@ -100,7 +100,7 @@ public:
 	void Render(ITextRender *pTextRender, CUi *pUi, const CUIRect &Area, float FontSize, float Delta, float CountdownCenterX);
 	void RenderFixedPair(ITextRender *pTextRender, CUi *pUi, const SFixedPair &Pair,
 		const CUIRect &FirstArea, const CUIRect &SecondArea, float FontSize, float Delta, float Visibility,
-		bool SmoothHud, int AnimationDurationMs, const SLabelProperties &Props);
+		int AnimationDurationMs, const SLabelProperties &Props);
 
 private:
 	// Display index: -99 = none, negative values = fallback/countdown, >=0 = lyric line.

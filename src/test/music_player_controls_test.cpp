@@ -343,6 +343,23 @@ TEST(MusicPlayerLayout, NonLyricsFooterKeepsPanelCenter)
 	EXPECT_FLOAT_EQ(TabX + 10.0f, 150.0f);
 }
 
+TEST(MusicPlayerLayout, LyricsTimerMovesContinuouslyBetweenCenters)
+{
+	using namespace AmfMusicPlayerLayoutPolicy;
+	EXPECT_FLOAT_EQ(LyricsTimerTabX(100.0f, 100.0f, 20.0f, 120.0f, 40.0f, 0.0f), 140.0f);
+	EXPECT_FLOAT_EQ(LyricsTimerTabX(100.0f, 100.0f, 20.0f, 120.0f, 40.0f, 0.5f), 135.0f);
+	EXPECT_FLOAT_EQ(LyricsTimerTabX(100.0f, 100.0f, 20.0f, 120.0f, 40.0f, 1.0f), 130.0f);
+
+	SAnimatedScalar Follow;
+	AdvanceAnimatedScalar(Follow, 0.0f, 0.0f, 220);
+	const float FirstFrame = AdvanceAnimatedScalar(Follow, 1.0f, 1.0f / 60.0f, 220);
+	EXPECT_GT(FirstFrame, 0.0f);
+	EXPECT_LT(FirstFrame, 1.0f);
+	const float Reversed = AdvanceAnimatedScalar(Follow, 0.0f, 1.0f / 60.0f, 220);
+	EXPECT_GE(Reversed, 0.0f);
+	EXPECT_LE(Reversed, FirstFrame);
+}
+
 TEST(MusicPlayerLayout, LargeArtistTextDoesNotHideTransport)
 {
 	using namespace AmfMusicPlayerLayoutPolicy;
@@ -791,12 +808,11 @@ TEST(MusicPlayerLayout, ExpandedTrackGeometryKeepsHudAnchorAcrossWindowShapes)
 		const float AnchorX = std::min(206.312f, HudWidth);
 		constexpr float AnchorY = 80.0f;
 		for(const int VisualizerColumns : {5, 10})
-		for(const bool Smooth : {false, true})
 		{
 			SAnimatedScalar TextSlot;
 			SAnimatedScalar LyricsRows;
-			AdvanceAnimatedScalar(TextSlot, aTrackShapes.front().m_TextSlotWidth, 0.0f, 220, Smooth);
-			AdvanceAnimatedScalar(LyricsRows, aTrackShapes.front().m_LyricsRows, 0.0f, 220, Smooth);
+			AdvanceAnimatedScalar(TextSlot, aTrackShapes.front().m_TextSlotWidth, 0.0f, 220);
+			AdvanceAnimatedScalar(LyricsRows, aTrackShapes.front().m_LyricsRows, 0.0f, 220);
 			float PreviousWidth = -1.0f;
 			float PreviousHeight = -1.0f;
 			float PreviousTextCenter = -1.0f;
@@ -807,8 +823,8 @@ TEST(MusicPlayerLayout, ExpandedTrackGeometryKeepsHudAnchorAcrossWindowShapes)
 				const STrackShape &Shape = aTrackShapes[ShapeIndex];
 				for(int Frame = 0; Frame < 16; ++Frame)
 				{
-					const float AnimatedSlot = AdvanceAnimatedScalar(TextSlot, Shape.m_TextSlotWidth, 1.0f / 60.0f, 220, Smooth);
-					const float AnimatedRows = AdvanceAnimatedScalar(LyricsRows, Shape.m_LyricsRows, 1.0f / 60.0f, 220, Smooth);
+					const float AnimatedSlot = AdvanceAnimatedScalar(TextSlot, Shape.m_TextSlotWidth, 1.0f / 60.0f, 220);
+					const float AnimatedRows = AdvanceAnimatedScalar(LyricsRows, Shape.m_LyricsRows, 1.0f / 60.0f, 220);
 					const float ExpandedHeight = FullSizeExpandedHeight(Scale) + AdvancedControlsOffset(Scale, 1.1f, AnimatedRows, false);
 					const float ArtSize = std::min(ExpandedHeight - 1.6f * Scale, 15.4f * Scale);
 					const float TextLeftInset = 1.7f * Scale * WidthScale + ArtSize + 1.25f * Scale * WidthScale;
@@ -847,7 +863,7 @@ TEST(MusicPlayerLayout, ExpandedTrackGeometryKeepsHudAnchorAcrossWindowShapes)
 					const float ControlCenterX = Controls.m_PlayPause.m_X + Controls.m_PlayPause.m_W * 0.5f;
 					EXPECT_NEAR(ControlCenterX, TextCenterX, 0.0001f);
 					const float TextCenterScreenX = TextCenterX * Resolution.m_Width / HudWidth;
-					if(Smooth && PreviousTextCenter >= 0.0f)
+					if(PreviousTextCenter >= 0.0f)
 						EXPECT_LT(std::abs(TextCenterScreenX - PreviousTextCenter), 30.0f);
 					if(PreviousArtX >= 0.0f)
 						EXPECT_FLOAT_EQ(ArtX, PreviousArtX);
@@ -861,36 +877,38 @@ TEST(MusicPlayerLayout, ExpandedTrackGeometryKeepsHudAnchorAcrossWindowShapes)
 	}
 }
 
-TEST(MusicPlayerLayout, SmoothGeometryRetargetsWithoutJumpsAndCanBeDisabled)
+TEST(MusicPlayerLayout, LocalGeometryRetargetsWithoutJumpsAndReachesTarget)
 {
 	using namespace AmfMusicPlayerLayoutPolicy;
 	SAnimatedScalar Animation;
-	EXPECT_FLOAT_EQ(AdvanceAnimatedScalar(Animation, 40.0f, 0.0f, 220, true), 40.0f);
-	const float FirstFrame = AdvanceAnimatedScalar(Animation, 140.0f, 1.0f / 60.0f, 220, true);
+	EXPECT_FLOAT_EQ(AdvanceAnimatedScalar(Animation, 40.0f, 0.0f, 220), 40.0f);
+	const float FirstFrame = AdvanceAnimatedScalar(Animation, 140.0f, 1.0f / 60.0f, 220);
 	EXPECT_GT(FirstFrame, 40.0f);
 	EXPECT_LT(FirstFrame, 45.0f);
 	float Previous = FirstFrame;
 	for(int Frame = 0; Frame < 4; ++Frame)
 	{
-		const float Current = AdvanceAnimatedScalar(Animation, 140.0f, 1.0f / 60.0f, 220, true);
+		const float Current = AdvanceAnimatedScalar(Animation, 140.0f, 1.0f / 60.0f, 220);
 		EXPECT_GE(Current, Previous);
 		EXPECT_LE(Current, 140.0f);
 		Previous = Current;
 	}
-	const float Retargeted = AdvanceAnimatedScalar(Animation, 60.0f, 1.0f / 60.0f, 220, true);
+	const float Retargeted = AdvanceAnimatedScalar(Animation, 60.0f, 1.0f / 60.0f, 220);
 	EXPECT_LT(Retargeted, Previous);
 	EXPECT_GT(Retargeted, 60.0f);
-	EXPECT_FLOAT_EQ(AdvanceAnimatedScalar(Animation, 60.0f, 1.0f / 60.0f, 220, false), 60.0f);
+	for(int Frame = 0; Frame < 15; ++Frame)
+		AdvanceAnimatedScalar(Animation, 60.0f, 1.0f / 60.0f, 220);
+	EXPECT_FLOAT_EQ(Animation.m_Value, 60.0f);
 	EXPECT_FLOAT_EQ(Animation.m_Progress, 1.0f);
 
 	SAnimatedScalar Rows;
-	AdvanceAnimatedScalar(Rows, 0.0f, 0.0f, 220, true);
-	const float FirstLyricsFrame = AdvanceAnimatedScalar(Rows, 2.0f, 1.0f / 60.0f, 220, true);
+	AdvanceAnimatedScalar(Rows, 0.0f, 0.0f, 220);
+	const float FirstLyricsFrame = AdvanceAnimatedScalar(Rows, 2.0f, 1.0f / 60.0f, 220);
 	const float HeightAtFirstLyricsFrame = AdvancedStackHeight(1.0f, 1.1f, FirstLyricsFrame, false);
 	EXPECT_GT(HeightAtFirstLyricsFrame, AdvancedStackHeight(1.0f, 1.1f, 0.0f, false));
 	EXPECT_LT(HeightAtFirstLyricsFrame, AdvancedStackHeight(1.0f, 1.1f, 1.0f, false));
 	for(int Frame = 0; Frame < 15; ++Frame)
-		AdvanceAnimatedScalar(Rows, 2.0f, 1.0f / 60.0f, 220, true);
+		AdvanceAnimatedScalar(Rows, 2.0f, 1.0f / 60.0f, 220);
 	EXPECT_FLOAT_EQ(Rows.m_Value, 2.0f);
 	EXPECT_NEAR(AdvancedControlsOffset(1.0f, 1.1f, 1.0f, false) - AdvancedControlsOffset(1.0f, 1.1f, 0.0f, false), 1.045f, 0.001f);
 	EXPECT_NEAR(AdvancedControlsOffset(1.0f, 1.1f, 2.0f, false) - AdvancedControlsOffset(1.0f, 1.1f, 1.0f, false), 6.285f, 0.001f);

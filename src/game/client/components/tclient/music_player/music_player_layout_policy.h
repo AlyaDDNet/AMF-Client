@@ -42,7 +42,8 @@ struct SAnimatedScalar
 	bool m_Initialized = false;
 };
 
-inline float AdvanceAnimatedScalar(SAnimatedScalar &Animation, float Target, float Delta, int DurationMs, bool Smooth)
+// Player geometry always follows its own animation, independently of Smooth HUD.
+inline float AdvanceAnimatedScalar(SAnimatedScalar &Animation, float Target, float Delta, int DurationMs)
 {
 	if(!Animation.m_Initialized)
 	{
@@ -51,15 +52,6 @@ inline float AdvanceAnimatedScalar(SAnimatedScalar &Animation, float Target, flo
 		Animation.m_Target = Target;
 		Animation.m_Progress = 1.0f;
 		Animation.m_Initialized = true;
-		return Target;
-	}
-
-	if(!Smooth)
-	{
-		Animation.m_Value = Target;
-		Animation.m_Start = Target;
-		Animation.m_Target = Target;
-		Animation.m_Progress = 1.0f;
 		return Target;
 	}
 
@@ -322,9 +314,11 @@ inline float LyricsTimerTabX(
 	float TabWidth,
 	float TextAreaX,
 	float TextAreaWidth,
-	bool FollowTextColumn)
+	float FollowTextColumn)
 {
-	const float CenterX = FollowTextColumn ? TextAreaX + std::max(0.0f, TextAreaWidth) * 0.5f : ViewX + ViewWidth * 0.5f;
+	const float PanelCenterX = ViewX + ViewWidth * 0.5f;
+	const float TextCenterX = TextAreaX + std::max(0.0f, TextAreaWidth) * 0.5f;
+	const float CenterX = PanelCenterX + (TextCenterX - PanelCenterX) * std::clamp(FollowTextColumn, 0.0f, 1.0f);
 	const float MaxX = ViewX + std::max(0.0f, ViewWidth - TabWidth);
 	return std::clamp(CenterX - TabWidth * 0.5f, ViewX, MaxX);
 }

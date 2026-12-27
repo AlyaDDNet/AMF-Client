@@ -3688,17 +3688,6 @@ namespace
 		return std::clamp(g_Config.m_AmfMusicPlayerHudColorAlpha / 100.0f, 0.0f, 1.0f);
 	}
 
-	static float MusicPlayerAnimationDurationSeconds()
-	{
-		return std::clamp(g_Config.m_AmfMusicPlayerAnimationMs / 1000.0f, 0.05f, 1.0f);
-	}
-
-	static float MusicPlayerAnimationSpeed(float ReferenceSpeed)
-	{
-		constexpr float REFERENCE_DURATION_SECONDS = 0.18f;
-		return ReferenceSpeed * (REFERENCE_DURATION_SECONDS / MusicPlayerAnimationDurationSeconds());
-	}
-
 	static float MusicPlayerVisualizerColumnWidthScale()
 	{
 		return 1.0f;
@@ -3881,7 +3870,7 @@ namespace
 		float TabWidth,
 		float TabHeight,
 		const CUIRect &TextArea,
-		bool FollowTextColumn)
+		float FollowTextColumn)
 	{
 		const float TabX = AmfMusicPlayerLayoutPolicy::LyricsTimerTabX(View.x, View.w, TabWidth, TextArea.x, TextArea.w, FollowTextColumn);
 		return {TabX, View.y + View.h, TabWidth, TabHeight};
@@ -5167,8 +5156,9 @@ public:
 	AmfMusicPlayerLayoutPolicy::SAnimatedScalar m_MiniTextSlotWidthAnim;
 	AmfMusicPlayerLayoutPolicy::SAnimatedScalar m_CompactTextSlotWidthAnim;
 	AmfMusicPlayerLayoutPolicy::SAnimatedScalar m_LyricsRowsAnim;
-	float m_LyricsTimerWidthAnim = 0.0f;
-	float m_LyricsTimerHeightAnim = 0.0f;
+	AmfMusicPlayerLayoutPolicy::SAnimatedScalar m_LyricsTimerWidthAnim;
+	AmfMusicPlayerLayoutPolicy::SAnimatedScalar m_LyricsTimerHeightAnim;
+	AmfMusicPlayerLayoutPolicy::SAnimatedScalar m_LyricsTimerFollowTextAnim;
 	CMusicPlayerLyrics m_Lyrics;
 	CMusicPlayer::SHudReservation m_HudReservation;
 	CUIRect m_HudViewRect;
@@ -5299,8 +5289,9 @@ public:
 		m_MiniTextSlotWidthAnim = {};
 		m_CompactTextSlotWidthAnim = {};
 		m_LyricsRowsAnim = {};
-		m_LyricsTimerWidthAnim = 0.0f;
-		m_LyricsTimerHeightAnim = 0.0f;
+		m_LyricsTimerWidthAnim = {};
+		m_LyricsTimerHeightAnim = {};
+		m_LyricsTimerFollowTextAnim = {};
 		m_Lyrics.ClearActiveTrack();
 		m_HudReservation = CMusicPlayer::SHudReservation();
 		m_HudViewRect = CUIRect();
@@ -6388,20 +6379,11 @@ public:
 			const float TargetExpand = TouchExpanded || (HoverCandidate && !TouchTapPending) ? 1.0f : 0.0f;
 			const float TargetGlow = HoverCandidate ? 1.0f : 0.0f;
 			const int DurationMs = std::max(40, std::max(g_Config.m_AmfAnimDuration, g_Config.m_AmfMusicPlayerAnimationMs));
-			const bool SmoothGeometry = g_Config.m_AmfSmoothHud != 0;
-			AmfMusicPlayerLayoutPolicy::AdvanceAnimatedScalar(m_MiniTextSlotWidthAnim, MiniTextSlotWidth, Delta, DurationMs, SmoothGeometry);
-			AmfMusicPlayerLayoutPolicy::AdvanceAnimatedScalar(m_CompactTextSlotWidthAnim, CompactTextSlotWidth, Delta, DurationMs, SmoothGeometry);
-			AmfMusicPlayerLayoutPolicy::AdvanceAnimatedScalar(m_LyricsRowsAnim, (float)NewLyricsRows, Delta, DurationMs, SmoothGeometry);
-			if(SmoothGeometry)
-			{
-				m_HoverAnim = ApproachMusicPlayerHover(m_HoverAnim, TargetGlow, Delta, DurationMs);
-				m_ExpandAnim = ApproachMusicPlayerExpansion(m_ExpandAnim, TargetExpand, Delta, DurationMs);
-			}
-			else
-			{
-				m_HoverAnim = TargetGlow;
-				m_ExpandAnim = TargetExpand;
-			}
+			AmfMusicPlayerLayoutPolicy::AdvanceAnimatedScalar(m_MiniTextSlotWidthAnim, MiniTextSlotWidth, Delta, DurationMs);
+			AmfMusicPlayerLayoutPolicy::AdvanceAnimatedScalar(m_CompactTextSlotWidthAnim, CompactTextSlotWidth, Delta, DurationMs);
+			AmfMusicPlayerLayoutPolicy::AdvanceAnimatedScalar(m_LyricsRowsAnim, (float)NewLyricsRows, Delta, DurationMs);
+			m_HoverAnim = ApproachMusicPlayerHover(m_HoverAnim, TargetGlow, Delta, DurationMs);
+			m_ExpandAnim = ApproachMusicPlayerExpansion(m_ExpandAnim, TargetExpand, Delta, DurationMs);
 		}
 		else if(FreezeNonChatLayout)
 		{
@@ -6424,26 +6406,15 @@ public:
 		const int AnimationDurationMs = NewStyle ?
 			std::max(40, std::max(g_Config.m_AmfAnimDuration, g_Config.m_AmfMusicPlayerAnimationMs)) :
 			std::max(360, std::max(g_Config.m_AmfAnimDuration, g_Config.m_AmfMusicPlayerAnimationMs));
-		if(g_Config.m_AmfSmoothHud)
-		{
-			m_LyricsTimerHeightAnim = ApproachMusicPlayerHover(m_LyricsTimerHeightAnim, TimerHeightTarget, Delta, AnimationDurationMs);
-			m_LyricsTimerWidthAnim = ApproachMusicPlayerHover(m_LyricsTimerWidthAnim, TimerWidthTarget, Delta, AnimationDurationMs);
-		}
-		else if(NewStyle)
-		{
-			m_LyricsTimerHeightAnim = TimerHeightTarget;
-			m_LyricsTimerWidthAnim = TimerWidthTarget;
-		}
-		else
-		{
-			m_LyricsTimerHeightAnim = ApproachAnim(m_LyricsTimerHeightAnim, TimerHeightTarget, Delta, MusicPlayerAnimationSpeed(TimerHeightTarget > m_LyricsTimerHeightAnim ? 10.0f : 8.0f));
-			m_LyricsTimerWidthAnim = ApproachAnim(m_LyricsTimerWidthAnim, TimerWidthTarget, Delta, MusicPlayerAnimationSpeed(TimerWidthTarget > m_LyricsTimerWidthAnim ? 10.0f : 8.0f));
-		}
+		AmfMusicPlayerLayoutPolicy::AdvanceAnimatedScalar(m_LyricsTimerHeightAnim, TimerHeightTarget, Delta, AnimationDurationMs);
+		AmfMusicPlayerLayoutPolicy::AdvanceAnimatedScalar(m_LyricsTimerWidthAnim, TimerWidthTarget, Delta, AnimationDurationMs);
+		const float TimerFollowTextTarget = TimeRowCount > 0 ? (MusicTimeInFooter ? 1.0f : 0.0f) : m_LyricsTimerFollowTextAnim.m_Target;
+		AmfMusicPlayerLayoutPolicy::AdvanceAnimatedScalar(m_LyricsTimerFollowTextAnim, TimerFollowTextTarget, Delta, AnimationDurationMs);
 
 		m_HudViewRect = Metrics.m_ViewRect;
 		m_HudReservation.m_Rect = m_HudViewRect;
-		if(TimeRowCount > 0 && m_LyricsTimerHeightAnim > 0.01f && m_LyricsTimerWidthAnim > 0.01f)
-			m_HudReservation.m_Rect.h += m_LyricsTimerHeightAnim;
+		if(m_LyricsTimerHeightAnim.m_Value > 0.01f && m_LyricsTimerWidthAnim.m_Value > 0.01f)
+			m_HudReservation.m_Rect.h += m_LyricsTimerHeightAnim.m_Value;
 		m_HudReservation.m_Visible = m_HudVisibility > 0.001f;
 		// A fading-out player may still render, but it must no longer reserve or
 		// expose an interactive HUD area once the setting is off.
@@ -7074,8 +7045,8 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 	const float OuterPad = 0.42f * Scale + HoverT * 0.48f * Scale;
 	const bool MusicTimeInFooter = LyricsEnabled && ShowMusicTime;
 	const int TimeRowCount = (MusicTimeInFooter ? 1 : 0) + (ShowServerTime ? 1 : 0);
-	const float LyricsTimerFooterH = TimeRowCount > 0 ? m_pImpl->m_LyricsTimerHeightAnim : 0.0f;
-	const float LyricsTimerTabW = TimeRowCount > 0 ? m_pImpl->m_LyricsTimerWidthAnim : 0.0f;
+	const float LyricsTimerFooterH = m_pImpl->m_LyricsTimerHeightAnim.m_Value;
+	const float LyricsTimerTabW = m_pImpl->m_LyricsTimerWidthAnim.m_Value;
 	const bool DrawLyricsTimerTab = LyricsTimerFooterH > 0.05f && LyricsTimerTabW > 0.05f;
 
 	if(GlowColor.a > 0.001f)
@@ -7209,7 +7180,7 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 	}
 	else if(MiniFullTransition)
 		LayoutTextArea = MixHudRect(MiniFullTransitionLayoutTextArea, FullCenteredTransitionTextArea, ExpandT);
-	const CUIRect LyricsTimerTab = DrawLyricsTimerTab ? MakeLyricsTimerTabRect(View, LyricsTimerTabW, LyricsTimerFooterH, TextArea, MusicTimeInFooter) : CUIRect();
+	const CUIRect LyricsTimerTab = DrawLyricsTimerTab ? MakeLyricsTimerTabRect(View, LyricsTimerTabW, LyricsTimerFooterH, TextArea, m_pImpl->m_LyricsTimerFollowTextAnim.m_Value) : CUIRect();
 	if(!ForcePreview)
 	{
 		m_pImpl->m_HasRenderedLyricsTimerTabRect = DrawLyricsTimerTab;
@@ -7766,7 +7737,7 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 		m_pImpl->m_Lyrics.ResetAdvancedPairAnimation();
 	if(NewLyricsRows > 0)
 		m_pImpl->m_Lyrics.RenderFixedPair(TextRender(), Ui(), NewLyrics, UiCurrentLyricsRect, UiNextLyricsRect,
-			NewCurrentLyricsFont * UiFontScale, Delta, Visibility, g_Config.m_AmfSmoothHud != 0,
+			NewCurrentLyricsFont * UiFontScale, Delta, Visibility,
 			std::max(g_Config.m_AmfAnimDuration, 40), Props);
 	if(ShowSeekBar)
 	{
