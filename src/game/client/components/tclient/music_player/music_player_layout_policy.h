@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 
 namespace AmfMusicPlayerLayoutPolicy
 {
@@ -30,6 +31,97 @@ inline bool TransportGroupVisible(float ControlsRenderT, bool MiniLayout, bool M
 inline SRect AnchoredRect(float X, float Y, float CanvasWidth, float CanvasHeight, float Width, float Height)
 {
 	return {std::clamp(X, 0.0f, CanvasWidth), std::clamp(Y, 0.0f, CanvasHeight), Width, Height};
+}
+
+struct SAnimatedScalar
+{
+	float m_Value = 0.0f;
+	float m_Start = 0.0f;
+	float m_Target = 0.0f;
+	float m_Progress = 1.0f;
+	bool m_Initialized = false;
+};
+
+inline float AdvanceAnimatedScalar(SAnimatedScalar &Animation, float Target, float Delta, int DurationMs, bool Smooth)
+{
+	if(!Animation.m_Initialized)
+	{
+		Animation.m_Value = Target;
+		Animation.m_Start = Target;
+		Animation.m_Target = Target;
+		Animation.m_Progress = 1.0f;
+		Animation.m_Initialized = true;
+		return Target;
+	}
+
+	if(!Smooth)
+	{
+		Animation.m_Value = Target;
+		Animation.m_Start = Target;
+		Animation.m_Target = Target;
+		Animation.m_Progress = 1.0f;
+		return Target;
+	}
+
+	if(std::abs(Target - Animation.m_Target) > 0.01f)
+	{
+		Animation.m_Start = Animation.m_Value;
+		Animation.m_Target = Target;
+		Animation.m_Progress = 0.0f;
+	}
+
+	if(Animation.m_Progress < 1.0f)
+	{
+		const float Duration = std::max(DurationMs, 40) / 1000.0f;
+		const float FrameDelta = std::min(std::max(Delta, 0.0f), 0.035f);
+		Animation.m_Progress = std::min(1.0f, Animation.m_Progress + FrameDelta / Duration);
+		const float T = Animation.m_Progress * Animation.m_Progress * (3.0f - 2.0f * Animation.m_Progress);
+		Animation.m_Value = Animation.m_Start + (Animation.m_Target - Animation.m_Start) * T;
+	}
+	return Animation.m_Value;
+}
+
+inline void SnapRectXToPixelGrid(float PixelWidth, float &X, float &W)
+{
+	if(PixelWidth <= 0.0f || W <= 0.0f)
+		return;
+
+	const float SnappedLeft = roundf(X / PixelWidth) * PixelWidth;
+	float SnappedRight = roundf((X + W) / PixelWidth) * PixelWidth;
+	if(SnappedRight <= SnappedLeft)
+		SnappedRight = SnappedLeft + PixelWidth;
+	X = SnappedLeft;
+	W = SnappedRight - SnappedLeft;
+}
+
+inline float AdvancedLyricsFont(float Scale, float TextScale, bool MiniMode)
+{
+	return (MiniMode ? 6.0f : 5.25f) * Scale * TextScale;
+}
+
+inline float AdvancedTextContentBottom(float Scale, float TextScale, float LyricsRows, bool MiniMode)
+{
+	float Bottom = 0.8f + (5.25f * TextScale + 0.3f) + 0.25f + (3.45f * TextScale + 0.25f);
+	const float FirstLineT = std::clamp(LyricsRows, 0.0f, 1.0f);
+	const float SecondLineT = std::clamp(LyricsRows - 1.0f, 0.0f, 1.0f);
+	Bottom += FirstLineT * (0.45f + AdvancedLyricsFont(Scale, TextScale, MiniMode) / Scale + 0.2f);
+	Bottom += SecondLineT * (0.35f + AdvancedLyricsFont(Scale, TextScale, MiniMode) / Scale + 0.16f);
+	return Bottom * Scale;
+}
+
+inline float AdvancedStackHeight(float Scale, float TextScale, float LyricsRows, bool MiniMode)
+{
+	return AdvancedTextContentBottom(Scale, TextScale, LyricsRows, MiniMode) + 1.1f * Scale;
+}
+
+inline float AdvancedControlsOffset(float Scale, float TextScale, float LyricsRows, bool MiniMode)
+{
+	return std::max(0.0f, AdvancedTextContentBottom(Scale, TextScale, LyricsRows, MiniMode) + 0.55f * Scale - 17.1f * Scale);
+}
+
+inline float ExpandedPanelWidth(float BaseWidth, float TextSlotWidth, float LeftInset, float RightInset, float StylePadding)
+{
+	return std::max(BaseWidth, TextSlotWidth + 2.0f * std::max(LeftInset, RightInset)) + StylePadding;
 }
 
 inline bool RectanglesOverlap(const SRect &A, const SRect &B)

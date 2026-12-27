@@ -766,6 +766,136 @@ TEST(MusicPlayerLayout, AnchorRemainsFixedAcrossContentAndExpansion)
 	}
 }
 
+TEST(MusicPlayerLayout, ExpandedTrackGeometryKeepsHudAnchorAcrossWindowShapes)
+{
+	using namespace AmfMusicPlayerLayoutPolicy;
+	struct SResolution
+	{
+		float m_Width;
+		float m_Height;
+	};
+	const std::array<SResolution, 4> aResolutions{{{2560.0f, 1440.0f}, {1920.0f, 1080.0f}, {1920.0f, 1440.0f}, {1280.0f, 720.0f}}};
+	struct STrackShape
+	{
+		float m_TextSlotWidth;
+		float m_LyricsRows;
+	};
+	const std::array<STrackShape, 5> aTrackShapes{{{38.0f, 0.0f}, {132.0f, 0.0f}, {104.0f, 1.0f}, {148.0f, 2.0f}, {42.0f, 0.0f}}};
+
+	for(const SResolution &Resolution : aResolutions)
+	{
+		const float HudWidth = 600.0f * Resolution.m_Width / Resolution.m_Height;
+		const float PixelWidth = HudWidth / Resolution.m_Width;
+		const float Scale = 1.0f;
+		const float WidthScale = HudWidth / 500.0f;
+		const float AnchorX = std::min(206.312f, HudWidth);
+		constexpr float AnchorY = 80.0f;
+		for(const int VisualizerColumns : {5, 10})
+		for(const bool Smooth : {false, true})
+		{
+			SAnimatedScalar TextSlot;
+			SAnimatedScalar LyricsRows;
+			AdvanceAnimatedScalar(TextSlot, aTrackShapes.front().m_TextSlotWidth, 0.0f, 220, Smooth);
+			AdvanceAnimatedScalar(LyricsRows, aTrackShapes.front().m_LyricsRows, 0.0f, 220, Smooth);
+			float PreviousWidth = -1.0f;
+			float PreviousHeight = -1.0f;
+			float PreviousTextCenter = -1.0f;
+			float PreviousArtX = -1.0f;
+
+			for(size_t ShapeIndex = 0; ShapeIndex < aTrackShapes.size(); ++ShapeIndex)
+			{
+				const STrackShape &Shape = aTrackShapes[ShapeIndex];
+				for(int Frame = 0; Frame < 16; ++Frame)
+				{
+					const float AnimatedSlot = AdvanceAnimatedScalar(TextSlot, Shape.m_TextSlotWidth, 1.0f / 60.0f, 220, Smooth);
+					const float AnimatedRows = AdvanceAnimatedScalar(LyricsRows, Shape.m_LyricsRows, 1.0f / 60.0f, 220, Smooth);
+					const float ExpandedHeight = FullSizeExpandedHeight(Scale) + AdvancedControlsOffset(Scale, 1.1f, AnimatedRows, false);
+					const float ArtSize = std::min(ExpandedHeight - 1.6f * Scale, 15.4f * Scale);
+					const float TextLeftInset = 1.7f * Scale * WidthScale + ArtSize + 1.25f * Scale * WidthScale;
+					const float VisualizerWidth = (0.8f + 2.65f * VisualizerColumns) * Scale * WidthScale;
+					const float TextRightInset = 3.1f * Scale * WidthScale + VisualizerWidth;
+					const float ExpandedWidth = ExpandedPanelWidth(104.0f * Scale * WidthScale, AnimatedSlot,
+						TextLeftInset, TextRightInset, 4.0f * Scale * WidthScale);
+					SRect View = AnchoredRect(AnchorX, AnchorY, HudWidth, 600.0f, ExpandedWidth, ExpandedHeight);
+					SnapRectXToPixelGrid(PixelWidth, View.m_X, View.m_W);
+
+					EXPECT_NEAR(View.m_X, std::round(AnchorX / PixelWidth) * PixelWidth, 0.0001f);
+					EXPECT_FLOAT_EQ(View.m_Y, AnchorY);
+					if(PreviousWidth >= 0.0f && ShapeIndex > 0 && Frame > 0)
+					{
+						const float PreviousTarget = aTrackShapes[ShapeIndex - 1].m_TextSlotWidth;
+						if(Shape.m_TextSlotWidth >= PreviousTarget)
+							EXPECT_GE(View.m_W + 0.0001f, PreviousWidth);
+						else
+							EXPECT_LE(View.m_W - 0.0001f, PreviousWidth);
+					}
+					if(PreviousHeight >= 0.0f && ShapeIndex > 0 && Frame > 0)
+					{
+						const float PreviousRows = aTrackShapes[ShapeIndex - 1].m_LyricsRows;
+						if(Shape.m_LyricsRows >= PreviousRows)
+							EXPECT_GE(View.m_H + 0.0001f, PreviousHeight);
+						else
+							EXPECT_LE(View.m_H - 0.0001f, PreviousHeight);
+					}
+
+					const SRect Content{View.m_X + 1.7f * Scale, View.m_Y + 1.7f * Scale,
+						View.m_W - 3.4f * Scale, View.m_H - 3.4f * Scale};
+					const float ArtX = Content.m_X + 0.1f * Scale * WidthScale;
+					const float TextCenterX = View.m_X + View.m_W * 0.5f;
+					const auto Controls = ComputeFullSizeControlGeometry(View, Content, View.m_Y + 16.55f,
+						Scale, WidthScale, 0.0f, PixelWidth, AdvancedControlsOffset(Scale, 1.1f, AnimatedRows, false), true);
+					const float ControlCenterX = Controls.m_PlayPause.m_X + Controls.m_PlayPause.m_W * 0.5f;
+					EXPECT_NEAR(ControlCenterX, TextCenterX, 0.0001f);
+					const float TextCenterScreenX = TextCenterX * Resolution.m_Width / HudWidth;
+					if(Smooth && PreviousTextCenter >= 0.0f)
+						EXPECT_LT(std::abs(TextCenterScreenX - PreviousTextCenter), 30.0f);
+					if(PreviousArtX >= 0.0f)
+						EXPECT_FLOAT_EQ(ArtX, PreviousArtX);
+					PreviousWidth = View.m_W;
+					PreviousHeight = View.m_H;
+					PreviousTextCenter = TextCenterScreenX;
+					PreviousArtX = ArtX;
+				}
+			}
+		}
+	}
+}
+
+TEST(MusicPlayerLayout, SmoothGeometryRetargetsWithoutJumpsAndCanBeDisabled)
+{
+	using namespace AmfMusicPlayerLayoutPolicy;
+	SAnimatedScalar Animation;
+	EXPECT_FLOAT_EQ(AdvanceAnimatedScalar(Animation, 40.0f, 0.0f, 220, true), 40.0f);
+	const float FirstFrame = AdvanceAnimatedScalar(Animation, 140.0f, 1.0f / 60.0f, 220, true);
+	EXPECT_GT(FirstFrame, 40.0f);
+	EXPECT_LT(FirstFrame, 45.0f);
+	float Previous = FirstFrame;
+	for(int Frame = 0; Frame < 4; ++Frame)
+	{
+		const float Current = AdvanceAnimatedScalar(Animation, 140.0f, 1.0f / 60.0f, 220, true);
+		EXPECT_GE(Current, Previous);
+		EXPECT_LE(Current, 140.0f);
+		Previous = Current;
+	}
+	const float Retargeted = AdvanceAnimatedScalar(Animation, 60.0f, 1.0f / 60.0f, 220, true);
+	EXPECT_LT(Retargeted, Previous);
+	EXPECT_GT(Retargeted, 60.0f);
+	EXPECT_FLOAT_EQ(AdvanceAnimatedScalar(Animation, 60.0f, 1.0f / 60.0f, 220, false), 60.0f);
+	EXPECT_FLOAT_EQ(Animation.m_Progress, 1.0f);
+
+	SAnimatedScalar Rows;
+	AdvanceAnimatedScalar(Rows, 0.0f, 0.0f, 220, true);
+	const float FirstLyricsFrame = AdvanceAnimatedScalar(Rows, 2.0f, 1.0f / 60.0f, 220, true);
+	const float HeightAtFirstLyricsFrame = AdvancedStackHeight(1.0f, 1.1f, FirstLyricsFrame, false);
+	EXPECT_GT(HeightAtFirstLyricsFrame, AdvancedStackHeight(1.0f, 1.1f, 0.0f, false));
+	EXPECT_LT(HeightAtFirstLyricsFrame, AdvancedStackHeight(1.0f, 1.1f, 1.0f, false));
+	for(int Frame = 0; Frame < 15; ++Frame)
+		AdvanceAnimatedScalar(Rows, 2.0f, 1.0f / 60.0f, 220, true);
+	EXPECT_FLOAT_EQ(Rows.m_Value, 2.0f);
+	EXPECT_NEAR(AdvancedControlsOffset(1.0f, 1.1f, 1.0f, false) - AdvancedControlsOffset(1.0f, 1.1f, 0.0f, false), 1.045f, 0.001f);
+	EXPECT_NEAR(AdvancedControlsOffset(1.0f, 1.1f, 2.0f, false) - AdvancedControlsOffset(1.0f, 1.1f, 1.0f, false), 6.285f, 0.001f);
+}
+
 TEST(MusicPlayerControls, MprisFullDurationSeek)
 {
 	const SSeekRange Range{0, 100000, 0, 100000, true};
