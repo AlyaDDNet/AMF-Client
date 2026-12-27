@@ -39,6 +39,13 @@ inline SRect CenteredRect(float CenterX, float CenterY, float Width, float Heigh
 	return {CenterX - Width * 0.5f, CenterY - (Height + std::max(0.0f, FooterHeight)) * 0.5f, Width, Height};
 }
 
+// During hover expansion the top edge stays at the captured position while
+// the panel width remains centered on its saved HUD anchor.
+inline SRect TopAnchoredRect(float CenterX, float TopY, float Width, float Height)
+{
+	return {CenterX - Width * 0.5f, TopY, Width, Height};
+}
+
 struct SAnimatedScalar
 {
 	float m_Value = 0.0f;

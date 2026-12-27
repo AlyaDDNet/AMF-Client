@@ -794,25 +794,25 @@ TEST(MusicPlayerLayout, CenterRemainsFixedAcrossContentStyleAndExpansion)
 	}
 }
 
-TEST(MusicPlayerLayout, ExpansionAndCollapseKeepTheCenterFixedOnEveryFrame)
+TEST(MusicPlayerLayout, HoverExpansionAndCollapseKeepTopAndHorizontalCenterFixed)
 {
 	using namespace AmfMusicPlayerLayoutPolicy;
 	constexpr float CenterX = 266.0f;
-	constexpr float CenterY = 118.0f;
-	constexpr float FooterHeight = 12.0f;
+	constexpr float TopY = 106.0f;
 	constexpr float CompactWidth = 112.0f;
 	constexpr float CompactHeight = 18.0f;
 	for(const float Progress : {0.0f, 0.1f, 0.35f, 0.7f, 1.0f, 0.7f, 0.35f, 0.1f, 0.0f})
 	{
 		const float Height = mix(CompactHeight, 45.0f, Progress);
 		const float Width = mix(CompactWidth, 205.0f, Progress);
-		const SRect Rect = CenteredRect(CenterX, CenterY, Width, Height, FooterHeight);
+		SRect Rect = TopAnchoredRect(CenterX, TopY, Width, Height);
+		SnapCenteredRectXToPixelGrid(0.5f, CenterX, Rect.m_X, Rect.m_W);
 		EXPECT_NEAR(Rect.m_X + Rect.m_W * 0.5f, CenterX, 0.0001f);
-		EXPECT_NEAR(Rect.m_Y + (Rect.m_H + FooterHeight) * 0.5f, CenterY, 0.0001f);
+		EXPECT_FLOAT_EQ(Rect.m_Y, TopY);
 	}
 }
 
-TEST(MusicPlayerLayout, CenterRemainsFixedForBothPlayerStylesAndSmoothHudSettings)
+TEST(MusicPlayerLayout, HoverTopAndHorizontalCenterRemainFixedForBothStylesAndSmoothHudSettings)
 {
 	using namespace AmfMusicPlayerLayoutPolicy;
 	for(const bool MiniMode : {false, true})
@@ -824,14 +824,14 @@ TEST(MusicPlayerLayout, CenterRemainsFixedForBothPlayerStylesAndSmoothHudSetting
 				(void)SmoothHud; // Player geometry uses its local transition in either HUD mode.
 				const float CompactHeight = MiniMode ? (NewStyle ? 24.0f : 10.0f) : (NewStyle ? 25.0f : 15.5f);
 				const float ExpandedHeight = MiniMode ? (NewStyle ? 48.0f : 40.0f) : (NewStyle ? 53.0f : 35.5f);
-				constexpr float FooterHeight = 9.0f;
+				constexpr float TopY = 131.0f;
 				for(const float Progress : {0.0f, 0.08f, 0.25f, 0.5f, 0.86f, 1.0f, 0.6f, 0.2f, 0.0f})
 				{
 					const float CurrentHeight = mix(CompactHeight, ExpandedHeight, Progress);
 					const float CurrentWidth = mix(NewStyle ? 138.0f : 112.0f, 205.0f, Progress);
-					const SRect Current = CenteredRect(260.0f, 140.0f, CurrentWidth, CurrentHeight, FooterHeight);
+					const SRect Current = TopAnchoredRect(260.0f, TopY, CurrentWidth, CurrentHeight);
 					EXPECT_NEAR(Current.m_X + Current.m_W * 0.5f, 260.0f, 0.0001f);
-					EXPECT_NEAR(Current.m_Y + (Current.m_H + FooterHeight) * 0.5f, 140.0f, 0.0001f);
+					EXPECT_FLOAT_EQ(Current.m_Y, TopY);
 				}
 			}
 		}
@@ -880,36 +880,56 @@ TEST(MusicPlayerLayout, LyricsRowTransitionsKeepTheCompletePanelCentered)
 	}
 }
 
-TEST(MusicPlayerLayout, LyricsResizeDuringHoverStayCenteredWithoutSettleMotion)
+TEST(MusicPlayerLayout, LyricsResizeAndQuickHoverReversalKeepTopAndHorizontalCenterFixed)
 {
 	using namespace AmfMusicPlayerLayoutPolicy;
-	constexpr float AnchorY = 140.0f;
-	constexpr float FooterHeight = 10.0f;
-	SAnimatedScalar Expand;
-	AdvanceAnimatedScalar(Expand, 0.0f, 0.0f, 220);
-	SAnimatedScalar Rows;
-	AdvanceAnimatedScalar(Rows, 0.0f, 0.0f, 220);
-	float PreviousWidth = -1.0f;
-	float PreviousHeight = -1.0f;
-	for(const float TargetRows : {1.0f, 2.0f, 0.0f})
+	constexpr float AnchorX = 260.0f;
+	constexpr float TopY = 130.0f;
+	for(const bool MiniMode : {false, true})
 	{
-		for(int Frame = 0; Frame < 12; ++Frame)
+		for(const bool NewStyle : {false, true})
 		{
-			const float ExpandT = AdvanceAnimatedScalar(Expand, 1.0f, 1.0f / 60.0f, 220);
-			const float LyricsRows = AdvanceAnimatedScalar(Rows, TargetRows, 1.0f / 60.0f, 220);
-			const float CompactWidth = 112.0f + LyricsRows * 16.0f;
-			const float CompactHeight = 18.0f + LyricsRows * 4.0f;
-			const float Width = mix(CompactWidth, 205.0f + LyricsRows * 16.0f, ExpandT);
-			const float Height = mix(CompactHeight, 46.0f + LyricsRows * 4.0f, ExpandT);
-			const SRect Panel = CenteredRect(260.0f, AnchorY, Width, Height, FooterHeight);
-			EXPECT_NEAR(Panel.m_X + Panel.m_W * 0.5f, 260.0f, 0.0001f);
-			EXPECT_NEAR(Panel.m_Y + (Panel.m_H + FooterHeight) * 0.5f, AnchorY, 0.0001f);
-			if(PreviousWidth >= 0.0f)
-				EXPECT_LT(std::abs(Panel.m_W - PreviousWidth), 25.0f);
-			if(PreviousHeight >= 0.0f)
-				EXPECT_LT(std::abs(Panel.m_H - PreviousHeight), 8.0f);
-			PreviousWidth = Panel.m_W;
-			PreviousHeight = Panel.m_H;
+			for(const bool SmoothHud : {false, true})
+			{
+				(void)SmoothHud;
+				SAnimatedScalar Expand;
+				SAnimatedScalar Rows;
+				SAnimatedScalar Footer;
+				AdvanceAnimatedScalar(Expand, 0.0f, 0.0f, 220);
+				AdvanceAnimatedScalar(Rows, 0.0f, 0.0f, 220);
+				AdvanceAnimatedScalar(Footer, 0.0f, 0.0f, 220);
+				float PreviousBottom = -1.0f;
+				const auto CheckFrame = [&](float ExpandTarget, float RowsTarget, int Frames) {
+					for(int Frame = 0; Frame < Frames; ++Frame)
+					{
+						const float ExpandT = AdvanceAnimatedScalar(Expand, ExpandTarget, 1.0f / 60.0f, 220);
+						const float LyricsRows = AdvanceAnimatedScalar(Rows, RowsTarget, 1.0f / 60.0f, 220);
+						const float FooterHeight = AdvanceAnimatedScalar(Footer, RowsTarget > 0.0f ? 8.0f : 0.0f, 1.0f / 60.0f, 220);
+						const float CompactWidth = (MiniMode ? 112.0f : 164.0f) + LyricsRows * 16.0f;
+						const float CompactHeight = (MiniMode ? 10.0f : 15.5f) + (NewStyle ? LyricsRows * 6.2f : 0.0f);
+						const float ExpandedWidth = (NewStyle ? 205.0f : 190.0f) + LyricsRows * 16.0f;
+						const float ExpandedHeight = (MiniMode ? 40.0f : 35.5f) + (NewStyle ? LyricsRows * 6.2f : 0.0f);
+						const float Width = mix(CompactWidth, ExpandedWidth, ExpandT);
+						const float Height = mix(CompactHeight, ExpandedHeight, ExpandT);
+						SRect Panel = TopAnchoredRect(AnchorX, TopY, Width, Height);
+						SnapCenteredRectXToPixelGrid(0.5f, AnchorX, Panel.m_X, Panel.m_W);
+						EXPECT_NEAR(Panel.m_X + Panel.m_W * 0.5f, AnchorX, 0.0001f);
+						EXPECT_FLOAT_EQ(Panel.m_Y, TopY);
+						EXPECT_GE(Panel.m_H, 0.0f);
+						const float Bottom = Panel.m_Y + Panel.m_H + FooterHeight;
+						if(PreviousBottom >= 0.0f)
+							EXPECT_LT(std::abs(Bottom - PreviousBottom), 4.0f);
+						PreviousBottom = Bottom;
+					}
+				};
+				CheckFrame(1.0f, 0.0f, 12);
+				CheckFrame(1.0f, 1.0f, 12);
+				CheckFrame(1.0f, 2.0f, 12);
+				CheckFrame(1.0f, 0.0f, 12);
+				CheckFrame(0.0f, 0.0f, 3); // Cursor leaves during the transition.
+				CheckFrame(1.0f, 1.0f, 3); // Fast re-hover reverses it in place.
+				CheckFrame(0.0f, 1.0f, 20);
+			}
 		}
 	}
 }
