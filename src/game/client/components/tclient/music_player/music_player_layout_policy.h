@@ -39,20 +39,6 @@ inline SRect CenteredRect(float CenterX, float CenterY, float Width, float Heigh
 	return {CenterX - Width * 0.5f, CenterY - (Height + std::max(0.0f, FooterHeight)) * 0.5f, Width, Height};
 }
 
-// Expansion keeps the compact top edge fixed and grows down from it while
-// retaining the compact rect's horizontal center.
-inline SRect CurtainRect(const SRect &CompactRect, float Width, float Height)
-{
-	return {CompactRect.m_X + (CompactRect.m_W - Width) * 0.5f, CompactRect.m_Y, Width, Height};
-}
-
-inline SRect CurtainRect(const SRect &CompactRect, float Width, float Height, float CenteredTopY, float SettleT)
-{
-	SettleT = std::clamp(SettleT, 0.0f, 1.0f);
-	return {CompactRect.m_X + (CompactRect.m_W - Width) * 0.5f,
-		CompactRect.m_Y + (CenteredTopY - CompactRect.m_Y) * SettleT, Width, Height};
-}
-
 struct SAnimatedScalar
 {
 	float m_Value = 0.0f;
