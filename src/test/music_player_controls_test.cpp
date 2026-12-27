@@ -841,6 +841,78 @@ TEST(MusicPlayerLayout, CurtainTopIsStableForBothPlayerStylesAndSmoothHudSetting
 	}
 }
 
+TEST(MusicPlayerLayout, LyricsRowTransitionsKeepTheCompletePanelCentered)
+{
+	using namespace AmfMusicPlayerLayoutPolicy;
+	for(const bool MiniMode : {false, true})
+	{
+		for(const bool NewStyle : {false, true})
+		{
+			SAnimatedScalar Rows;
+			SAnimatedScalar Footer;
+			AdvanceAnimatedScalar(Rows, 0.0f, 0.0f, 220);
+			AdvanceAnimatedScalar(Footer, 0.0f, 0.0f, 220);
+			const float HeldCurtainTop = CenteredRect(260.0f, 140.0f, MiniMode ? 112.0f : 164.0f,
+				MiniMode ? 10.0f : 15.5f, 0.0f).m_Y;
+			for(const float TargetRows : {0.0f, 1.0f, 2.0f, 0.0f})
+			{
+				for(int Frame = 0; Frame < 24; ++Frame)
+				{
+					const float CurrentRows = AdvanceAnimatedScalar(Rows, TargetRows, 1.0f / 60.0f, 220);
+					const float CurrentFooter = AdvanceAnimatedScalar(Footer, TargetRows > 0.0f ? 8.0f : 0.0f, 1.0f / 60.0f, 220);
+					const float LyricsHeight = NewStyle ? CurrentRows * 6.2f : 0.0f;
+					const float Width = (MiniMode ? 112.0f : 164.0f) + CurrentRows * 18.0f;
+					const float Height = (MiniMode ? 10.0f : 15.5f) + LyricsHeight;
+					const SRect Panel = CenteredRect(260.0f, 140.0f, Width, Height, CurrentFooter);
+					EXPECT_NEAR(Panel.m_X + Panel.m_W * 0.5f, 260.0f, 0.0001f);
+					EXPECT_NEAR(Panel.m_Y + (Panel.m_H + CurrentFooter) * 0.5f, 140.0f, 0.0001f);
+					const float ExpandedHeight = (MiniMode ? 38.0f : 35.5f) + LyricsHeight;
+					const float ExpandedCenteredTop = 140.0f - (ExpandedHeight + CurrentFooter) * 0.5f;
+					const SRect SettledExpanded = CurtainRect(Panel, Width + 24.0f, ExpandedHeight, ExpandedCenteredTop, 1.0f);
+					EXPECT_NEAR(SettledExpanded.m_X + SettledExpanded.m_W * 0.5f, 260.0f, 0.0001f);
+					EXPECT_NEAR(SettledExpanded.m_Y + (SettledExpanded.m_H + CurrentFooter) * 0.5f, 140.0f, 0.0001f);
+					SRect CurtainBase = Panel;
+					CurtainBase.m_Y = HeldCurtainTop;
+					const SRect OpeningCurtain = CurtainRect(CurtainBase, Width + 24.0f, ExpandedHeight);
+					EXPECT_FLOAT_EQ(OpeningCurtain.m_Y, HeldCurtainTop);
+					EXPECT_NEAR(OpeningCurtain.m_X + OpeningCurtain.m_W * 0.5f, 260.0f, 0.0001f);
+				}
+			}
+		}
+	}
+}
+
+TEST(MusicPlayerLayout, SettledCurtainReturnsToCenterAndReversesSmoothly)
+{
+	using namespace AmfMusicPlayerLayoutPolicy;
+	constexpr float AnchorY = 140.0f;
+	constexpr float FooterHeight = 10.0f;
+	const SRect Compact = CenteredRect(260.0f, AnchorY, 112.0f, 18.0f, FooterHeight);
+	const float ExpandedHeight = 46.0f;
+	const float ExpandedCenteredTop = AnchorY - (ExpandedHeight + FooterHeight) * 0.5f;
+	float PreviousTop = Compact.m_Y;
+	float PreviousCenterY = Compact.m_Y + (ExpandedHeight + FooterHeight) * 0.5f;
+	for(const float SettleT : {0.0f, 0.2f, 0.45f, 0.7f, 1.0f})
+	{
+		const SRect Panel = CurtainRect(Compact, 205.0f, ExpandedHeight, ExpandedCenteredTop, SettleT);
+		const float CenterY = Panel.m_Y + (Panel.m_H + FooterHeight) * 0.5f;
+		EXPECT_NEAR(Panel.m_X + Panel.m_W * 0.5f, 260.0f, 0.0001f);
+		EXPECT_NEAR(Panel.m_Y, Compact.m_Y + (ExpandedCenteredTop - Compact.m_Y) * SettleT, 0.0001f);
+		EXPECT_LE(Panel.m_Y, PreviousTop + 0.0001f);
+		EXPECT_LE(std::abs(CenterY - AnchorY), std::abs(PreviousCenterY - AnchorY) + 0.0001f);
+		PreviousTop = Panel.m_Y;
+		PreviousCenterY = CenterY;
+	}
+	for(const float SettleT : {0.8f, 0.55f, 0.3f, 0.0f})
+	{
+		const SRect Panel = CurtainRect(Compact, 205.0f, ExpandedHeight, ExpandedCenteredTop, SettleT);
+		EXPECT_NEAR(Panel.m_X + Panel.m_W * 0.5f, 260.0f, 0.0001f);
+		EXPECT_NEAR(Panel.m_Y + (Panel.m_H + FooterHeight) * 0.5f,
+			Compact.m_Y + (ExpandedHeight + FooterHeight) * 0.5f +
+				(AnchorY - (Compact.m_Y + (ExpandedHeight + FooterHeight) * 0.5f)) * SettleT, 0.0001f);
+	}
+}
+
 TEST(MusicPlayerLayout, ExpandedTrackGeometryKeepsHudAnchorAcrossWindowShapes)
 {
 	using namespace AmfMusicPlayerLayoutPolicy;
