@@ -33,6 +33,12 @@ inline SRect AnchoredRect(float X, float Y, float CanvasWidth, float CanvasHeigh
 	return {std::clamp(X, 0.0f, CanvasWidth), std::clamp(Y, 0.0f, CanvasHeight), Width, Height};
 }
 
+// The saved HUD point is the center of the complete player, including its footer.
+inline SRect CenteredRect(float CenterX, float CenterY, float Width, float Height, float FooterHeight = 0.0f)
+{
+	return {CenterX - Width * 0.5f, CenterY - (Height + std::max(0.0f, FooterHeight)) * 0.5f, Width, Height};
+}
+
 struct SAnimatedScalar
 {
 	float m_Value = 0.0f;
@@ -73,17 +79,12 @@ inline float AdvanceAnimatedScalar(SAnimatedScalar &Animation, float Target, flo
 	return Animation.m_Value;
 }
 
-inline void SnapRectXToPixelGrid(float PixelWidth, float &X, float &W)
+inline void SnapCenteredRectXToPixelGrid(float PixelWidth, float CenterX, float &X, float &W)
 {
 	if(PixelWidth <= 0.0f || W <= 0.0f)
 		return;
-
-	const float SnappedLeft = roundf(X / PixelWidth) * PixelWidth;
-	float SnappedRight = roundf((X + W) / PixelWidth) * PixelWidth;
-	if(SnappedRight <= SnappedLeft)
-		SnappedRight = SnappedLeft + PixelWidth;
-	X = SnappedLeft;
-	W = SnappedRight - SnappedLeft;
+	W = std::max(PixelWidth, roundf(W / PixelWidth) * PixelWidth);
+	X = CenterX - W * 0.5f;
 }
 
 inline float AdvancedLyricsFont(float Scale, float TextScale, bool MiniMode)

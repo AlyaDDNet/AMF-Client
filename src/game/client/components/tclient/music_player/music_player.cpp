@@ -4536,13 +4536,23 @@ namespace
 		return Analysis;
 	}
 
-	static CUIRect MakeMusicPlayerRect(float AnchorX, float BaseY, float Width, float Height, float W, float H)
+	static CUIRect MakeMusicPlayerRect(const HudLayout::SModuleLayout &Layout, float Width, float Height, float W, float H, float FooterHeight)
 	{
-		// HudLayout positions are the top-left anchor for every player state. The
-		// expanded panel and changing text grow to the right without moving the
-		// compact widget when a track or media state changes.
-		const auto Rect = AmfMusicPlayerLayoutPolicy::AnchoredRect(AnchorX, BaseY, Width, Height, W, H);
+		// Older layouts store the top-left corner. They retain that position until
+		// the first rendered frame converts it to the center of the complete player.
+		const auto Rect = Layout.m_Mode == HudLayout::POSITION_MODE_CENTER ?
+			AmfMusicPlayerLayoutPolicy::CenteredRect(Layout.m_X, Layout.m_Y, W, H, FooterHeight) :
+			AmfMusicPlayerLayoutPolicy::AnchoredRect(Layout.m_X, Layout.m_Y, Width, Height, W, H);
 		return {Rect.m_X, Rect.m_Y, Rect.m_W, Rect.m_H};
+	}
+
+	static void PositionMusicPlayerMetrics(SMusicPlayerMetrics &Metrics, const HudLayout::SModuleLayout &Layout,
+		float Width, float Height, float SizeT, float FooterHeight)
+	{
+		Metrics.m_CompactRect = MakeMusicPlayerRect(Layout, Width, Height, Metrics.m_CompactW, Metrics.m_CompactH, FooterHeight);
+		Metrics.m_ExpandedRect = MakeMusicPlayerRect(Layout, Width, Height, Metrics.m_ExpandedW, Metrics.m_ExpandedH, FooterHeight);
+		Metrics.m_ViewRect = MakeMusicPlayerRect(Layout, Width, Height,
+			mix(Metrics.m_CompactW, Metrics.m_ExpandedW, SizeT), mix(Metrics.m_CompactH, Metrics.m_ExpandedH, SizeT), FooterHeight);
 	}
 
 	static float NewMusicPlayerLyricsSlotWidth(ITextRender *pTextRender, const CMusicPlayerLyrics::SFixedPair &Lines,
@@ -4558,7 +4568,7 @@ namespace
 		return Width;
 	}
 
-	static SMusicPlayerMetrics ComputeMusicPlayerMetrics(const HudLayout::SModuleLayout &Layout, float Width, float Height, float SizeT, float CompactTextSlotWidth, float DisplayedTextSlotWidth, bool MiniMode, bool ShowCover, float TextScale, bool NewStyle = false, float NewLyricsRows = 0.0f)
+	static SMusicPlayerMetrics ComputeMusicPlayerMetricsForStyle(const HudLayout::SModuleLayout &Layout, float Width, float Height, float SizeT, float CompactTextSlotWidth, float DisplayedTextSlotWidth, bool MiniMode, bool ShowCover, float TextScale, bool NewStyle, float NewLyricsRows)
 	{
 		SMusicPlayerMetrics Metrics;
 		Metrics.m_Scale = std::clamp(Layout.m_Scale / 100.0f, 0.25f, 3.0f);
@@ -4606,10 +4616,31 @@ namespace
 			ExpandedTextLeftInset, ExpandedTextRightInset, NewStyle ? 4.0f * Metrics.m_Scale * Metrics.m_WidthScale : 0.0f);
 		if(MiniMode)
 			Metrics.m_ExpandedW = std::min(Width, std::max(Metrics.m_CompactW, Metrics.m_ExpandedW));
-		Metrics.m_CompactRect = MakeMusicPlayerRect(Layout.m_X, Layout.m_Y, Width, Height, Metrics.m_CompactW, Metrics.m_CompactH);
-		Metrics.m_ExpandedRect = MakeMusicPlayerRect(Layout.m_X, Layout.m_Y, Width, Height, Metrics.m_ExpandedW, Metrics.m_ExpandedH);
-		Metrics.m_ViewRect = MakeMusicPlayerRect(Layout.m_X, Layout.m_Y, Width, Height, mix(Metrics.m_CompactW, Metrics.m_ExpandedW, SizeT), mix(Metrics.m_CompactH, Metrics.m_ExpandedH, SizeT));
+		PositionMusicPlayerMetrics(Metrics, Layout, Width, Height, SizeT, 0.0f);
 		Metrics.m_Rounding = NewStyle ? std::min(3.5f * Metrics.m_Scale, Metrics.m_ViewRect.h * 0.18f) : std::min(5.0f * Metrics.m_Scale, Metrics.m_ViewRect.h * 0.24f);
+		return Metrics;
+	}
+
+	static SMusicPlayerMetrics ComputeMusicPlayerMetrics(const HudLayout::SModuleLayout &Layout, float Width, float Height, float SizeT,
+		float CompactTextSlotWidth, float DisplayedTextSlotWidth, bool MiniMode, bool ShowCover, float TextScale,
+		bool NewStyle = false, float NewLyricsRows = 0.0f, float StyleT = -1.0f, float FooterHeight = 0.0f)
+	{
+		StyleT = StyleT < 0.0f ? (NewStyle ? 1.0f : 0.0f) : std::clamp(StyleT, 0.0f, 1.0f);
+		SMusicPlayerMetrics Metrics = ComputeMusicPlayerMetricsForStyle(Layout, Width, Height, SizeT, CompactTextSlotWidth,
+			DisplayedTextSlotWidth, MiniMode, ShowCover, TextScale, StyleT >= 0.5f, NewLyricsRows);
+		if(StyleT > 0.0f && StyleT < 1.0f)
+		{
+			const SMusicPlayerMetrics Classic = ComputeMusicPlayerMetricsForStyle(Layout, Width, Height, SizeT, CompactTextSlotWidth,
+				DisplayedTextSlotWidth, MiniMode, ShowCover, TextScale, false, NewLyricsRows);
+			const SMusicPlayerMetrics Advanced = ComputeMusicPlayerMetricsForStyle(Layout, Width, Height, SizeT, CompactTextSlotWidth,
+				DisplayedTextSlotWidth, MiniMode, ShowCover, TextScale, true, NewLyricsRows);
+			Metrics.m_CompactW = mix(Classic.m_CompactW, Advanced.m_CompactW, StyleT);
+			Metrics.m_CompactH = mix(Classic.m_CompactH, Advanced.m_CompactH, StyleT);
+			Metrics.m_ExpandedW = mix(Classic.m_ExpandedW, Advanced.m_ExpandedW, StyleT);
+			Metrics.m_ExpandedH = mix(Classic.m_ExpandedH, Advanced.m_ExpandedH, StyleT);
+			Metrics.m_Rounding = mix(Classic.m_Rounding, Advanced.m_Rounding, StyleT);
+		}
+		PositionMusicPlayerMetrics(Metrics, Layout, Width, Height, SizeT, FooterHeight);
 		return Metrics;
 	}
 
@@ -5156,6 +5187,7 @@ public:
 	AmfMusicPlayerLayoutPolicy::SAnimatedScalar m_MiniTextSlotWidthAnim;
 	AmfMusicPlayerLayoutPolicy::SAnimatedScalar m_CompactTextSlotWidthAnim;
 	AmfMusicPlayerLayoutPolicy::SAnimatedScalar m_LyricsRowsAnim;
+	AmfMusicPlayerLayoutPolicy::SAnimatedScalar m_StyleAnim;
 	AmfMusicPlayerLayoutPolicy::SAnimatedScalar m_LyricsTimerWidthAnim;
 	AmfMusicPlayerLayoutPolicy::SAnimatedScalar m_LyricsTimerHeightAnim;
 	AmfMusicPlayerLayoutPolicy::SAnimatedScalar m_LyricsTimerFollowTextAnim;
@@ -5289,6 +5321,7 @@ public:
 		m_MiniTextSlotWidthAnim = {};
 		m_CompactTextSlotWidthAnim = {};
 		m_LyricsRowsAnim = {};
+		m_StyleAnim = {};
 		m_LyricsTimerWidthAnim = {};
 		m_LyricsTimerHeightAnim = {};
 		m_LyricsTimerFollowTextAnim = {};
@@ -6323,7 +6356,8 @@ public:
 		const float AnimatedCompactTextSlotWidth = m_CompactTextSlotWidthAnim.m_Initialized ? m_CompactTextSlotWidthAnim.m_Value : CompactTextSlotWidth;
 		const float AnimatedLyricsRows = m_LyricsRowsAnim.m_Initialized ? m_LyricsRowsAnim.m_Value : (float)NewLyricsRows;
 		const float ProbeTextSlotWidth = MiniMode ? mix(AnimatedMiniTextSlotWidth, AnimatedCompactTextSlotWidth, ProbeT) : AnimatedCompactTextSlotWidth;
-		const SMusicPlayerMetrics ProbeMetrics = ComputeMusicPlayerMetrics(Layout, Width, Height, ProbeT, PositionTextSlotWidth, ProbeTextSlotWidth, MiniMode, ShowCover, TextScale, NewStyle, AnimatedLyricsRows);
+		const float ProbeStyleT = m_StyleAnim.m_Initialized ? m_StyleAnim.m_Value : (NewStyle ? 1.0f : 0.0f);
+		const SMusicPlayerMetrics ProbeMetrics = ComputeMusicPlayerMetrics(Layout, Width, Height, ProbeT, PositionTextSlotWidth, ProbeTextSlotWidth, MiniMode, ShowCover, TextScale, NewStyle, AnimatedLyricsRows, ProbeStyleT, m_LyricsTimerHeightAnim.m_Value);
 		// This is the exact pixel-snapped rect shown in the previous render pass.
 		// It is intentionally reused for both compact entry and the progressively
 		// growing expanded hit area, so render bounds and hover bounds cannot drift.
@@ -6362,6 +6396,8 @@ public:
 				MiniTextSlotWidth = std::max(MiniTextSlotWidth, NewLyricsWidth);
 			}
 		}
+		const int DurationMs = std::max(40, std::max(g_Config.m_AmfAnimDuration, g_Config.m_AmfMusicPlayerAnimationMs));
+		const float StyleT = AmfMusicPlayerLayoutPolicy::AdvanceAnimatedScalar(m_StyleAnim, NewStyle ? 1.0f : 0.0f, Delta, DurationMs);
 		if(!FreezeNonChatLayout && !HudEditorActive)
 		{
 			const bool TouchTapPending =
@@ -6378,7 +6414,6 @@ public:
 #endif
 			const float TargetExpand = TouchExpanded || (HoverCandidate && !TouchTapPending) ? 1.0f : 0.0f;
 			const float TargetGlow = HoverCandidate ? 1.0f : 0.0f;
-			const int DurationMs = std::max(40, std::max(g_Config.m_AmfAnimDuration, g_Config.m_AmfMusicPlayerAnimationMs));
 			AmfMusicPlayerLayoutPolicy::AdvanceAnimatedScalar(m_MiniTextSlotWidthAnim, MiniTextSlotWidth, Delta, DurationMs);
 			AmfMusicPlayerLayoutPolicy::AdvanceAnimatedScalar(m_CompactTextSlotWidthAnim, CompactTextSlotWidth, Delta, DurationMs);
 			AmfMusicPlayerLayoutPolicy::AdvanceAnimatedScalar(m_LyricsRowsAnim, (float)NewLyricsRows, Delta, DurationMs);
@@ -6393,7 +6428,7 @@ public:
 
 		const float SizeT = MusicPlayerExpansionProgress(m_ExpandAnim);
 		const float DisplayedTextSlotWidth = MiniMode ? mix(m_MiniTextSlotWidthAnim.m_Value, m_CompactTextSlotWidthAnim.m_Value, SizeT) : m_CompactTextSlotWidthAnim.m_Value;
-		const SMusicPlayerMetrics Metrics = ComputeMusicPlayerMetrics(Layout, Width, Height, SizeT, PositionTextSlotWidth, DisplayedTextSlotWidth, MiniMode, ShowCover, TextScale, NewStyle, m_LyricsRowsAnim.m_Initialized ? m_LyricsRowsAnim.m_Value : (float)NewLyricsRows);
+		SMusicPlayerMetrics Metrics = ComputeMusicPlayerMetrics(Layout, Width, Height, SizeT, PositionTextSlotWidth, DisplayedTextSlotWidth, MiniMode, ShowCover, TextScale, NewStyle, m_LyricsRowsAnim.m_Initialized ? m_LyricsRowsAnim.m_Value : (float)NewLyricsRows, StyleT);
 		const bool MusicTimeInFooter = LyricsEnabled && ShowMusicTime;
 		const int TimeRowCount = (MusicTimeInFooter ? 1 : 0) + (ShowServerTime ? 1 : 0);
 		const float TimeRowHeight = LyricsBelowTimerBlockHeight(Metrics.m_Scale, TextScale);
@@ -6410,6 +6445,17 @@ public:
 		AmfMusicPlayerLayoutPolicy::AdvanceAnimatedScalar(m_LyricsTimerWidthAnim, TimerWidthTarget, Delta, AnimationDurationMs);
 		const float TimerFollowTextTarget = TimeRowCount > 0 ? (MusicTimeInFooter ? 1.0f : 0.0f) : m_LyricsTimerFollowTextAnim.m_Target;
 		AmfMusicPlayerLayoutPolicy::AdvanceAnimatedScalar(m_LyricsTimerFollowTextAnim, TimerFollowTextTarget, Delta, AnimationDurationMs);
+
+		if(Layout.m_Mode != HudLayout::POSITION_MODE_CENTER)
+		{
+			// Convert a legacy top-left position once, using the actual current
+			// player size. Subsequent frames and saves use the stable center.
+			const float CenterX = Metrics.m_ViewRect.x + Metrics.m_ViewRect.w * 0.5f;
+			const float CenterY = Metrics.m_ViewRect.y + (Metrics.m_ViewRect.h + m_LyricsTimerHeightAnim.m_Value) * 0.5f;
+			HudLayout::SetPosition(HudLayout::MODULE_MUSIC_PLAYER, CenterX * HudLayout::CANVAS_WIDTH / std::max(Width, 1.0f), CenterY, HudLayout::POSITION_MODE_CENTER);
+			Layout = HudLayout::Get(HudLayout::MODULE_MUSIC_PLAYER, Width, Height);
+		}
+		PositionMusicPlayerMetrics(Metrics, Layout, Width, Height, SizeT, m_LyricsTimerHeightAnim.m_Value);
 
 		m_HudViewRect = Metrics.m_ViewRect;
 		m_HudReservation.m_Rect = m_HudViewRect;
@@ -6758,7 +6804,12 @@ CUIRect CMusicPlayer::GetHudDefaultRect() const
 		CompactTextSlotWidth = std::max(CompactTextSlotWidth, NewLyricsWidth);
 		MiniTextSlotWidth = std::max(MiniTextSlotWidth, NewLyricsWidth);
 	}
-	return ComputeMusicPlayerMetrics(Layout, Width, Height, 0.0f, CompactTextSlotWidth, MiniTextSlotWidth, MiniMode, ShowCover, TextScale, NewStyle, NewLyricsRows).m_ViewRect;
+	const bool ShowMusicTime = g_Config.m_AmfMusicPlayerShowLyrics != 0 && g_Config.m_AmfMusicPlayerShowCurrentTime != 0;
+	const bool ShowServerTime = g_Config.m_AmfMusicPlayerShowServerTime != 0 && !MusicPlayerServerTimeText(GameClient()).empty();
+	const float FooterHeight = ((ShowMusicTime ? 1 : 0) + (ShowServerTime ? 1 : 0)) * LyricsBelowTimerBlockHeight(LayoutScale, TextScale);
+	CUIRect Rect = ComputeMusicPlayerMetrics(Layout, Width, Height, 0.0f, CompactTextSlotWidth, MiniTextSlotWidth, MiniMode, ShowCover, TextScale, NewStyle, NewLyricsRows, -1.0f, FooterHeight).m_ViewRect;
+	Rect.h += FooterHeight;
+	return Rect;
 }
 
 void CMusicPlayer::RenderHudEditor(bool ForcePreview)
@@ -7014,7 +7065,9 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 	const float PositionTextSlotWidth = LyricsEnabled ? (MiniMode ? MiniTextSlotWidthBase : CompactTextSlotWidthBase) : (MiniMode ? MiniTextSlotWidth : CompactTextSlotWidth);
 	const float AnimatedLyricsRows = ForcePreview ? (float)NewLyricsRows :
 		(m_pImpl->m_LyricsRowsAnim.m_Initialized ? m_pImpl->m_LyricsRowsAnim.m_Value : (float)NewLyricsRows);
-	const SMusicPlayerMetrics Metrics = ComputeMusicPlayerMetrics(Layout, Width, Height, ExpandT, PositionTextSlotWidth, AnimatedTextSlotWidth, MiniMode, ShowCover, TextScale, NewStyle, AnimatedLyricsRows);
+	const float StyleT = ForcePreview || !m_pImpl->m_StyleAnim.m_Initialized ? (NewStyle ? 1.0f : 0.0f) : m_pImpl->m_StyleAnim.m_Value;
+	const float FooterHeight = ForcePreview ? 0.0f : m_pImpl->m_LyricsTimerHeightAnim.m_Value;
+	const SMusicPlayerMetrics Metrics = ComputeMusicPlayerMetrics(Layout, Width, Height, ExpandT, PositionTextSlotWidth, AnimatedTextSlotWidth, MiniMode, ShowCover, TextScale, NewStyle, AnimatedLyricsRows, StyleT, FooterHeight);
 	const bool CompactMiniLayout = MiniMode && ExpandT < 0.001f &&
 					       absolute(Metrics.m_ViewRect.w - Metrics.m_CompactRect.w) < 0.001f &&
 					       absolute(Metrics.m_ViewRect.h - Metrics.m_CompactRect.h) < 0.001f;
@@ -7023,7 +7076,8 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 	const float Scale = Metrics.m_Scale;
 	const float WidthScale = Metrics.m_WidthScale;
 	CUIRect View = ForcePreview || m_pImpl->m_HudViewRect.w <= 0.0f ? Metrics.m_ViewRect : m_pImpl->m_HudViewRect;
-	AmfMusicPlayerLayoutPolicy::SnapRectXToPixelGrid(PixelWidth, View.x, View.w);
+	const float ViewCenterX = View.x + View.w * 0.5f;
+	AmfMusicPlayerLayoutPolicy::SnapCenteredRectXToPixelGrid(PixelWidth, ViewCenterX, View.x, View.w);
 	if(!ForcePreview)
 	{
 		// UpdateHudReservation performs the next frame's hit test against this
@@ -7078,7 +7132,7 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 	const float VisualW = MusicPlayerVisualizerWidth(RenderMiniLayout, Scale, WidthScale, ExpandT);
 	const bool HasMusic = Snapshot.m_PlaybackState == EMusicPlaybackState::PLAYING;
 	const float VisualH = RenderMiniLayout ?
-		(NewStyle ? std::min(7.0f * Scale, std::max(0.0f, View.h - 2.0f * Scale)) : std::max(0.0f, View.h - 1.8f * Scale)) :
+		mix(std::max(0.0f, View.h - 1.8f * Scale), std::min(7.0f * Scale, std::max(0.0f, View.h - 2.0f * Scale)), StyleT) :
 		(HasMusic ? (8.2f * Scale + ExpandT * 2.1f * Scale) : (3.6f * Scale + ExpandT * 0.6f * Scale));
 	CUIRect ArtRect{};
 	CUIRect VisualRect{};
@@ -7091,7 +7145,7 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 	{
 		const float MiniVisualPad = 1.05f * Scale * WidthScale;
 		const float MiniCoverPad = 0.95f * Scale * WidthScale;
-		const float MiniArtSize = RenderCover ? std::max(0.0f, NewStyle ? std::min(8.5f * Scale, View.h - 2.0f * Scale) : View.h - 1.7f * Scale) : 0.0f;
+		const float MiniArtSize = RenderCover ? std::max(0.0f, mix(View.h - 1.7f * Scale, std::min(8.5f * Scale, View.h - 2.0f * Scale), StyleT)) : 0.0f;
 		ArtRect = {Content.x + (RenderCover ? 0.1f * Scale * WidthScale : 0.0f), View.y + (View.h - MiniArtSize) * 0.5f, MiniArtSize, MiniArtSize};
 		VisualRect = RenderVisualizer ?
 			CUIRect{View.x + View.w - 1.70f * Scale * WidthScale - VisualW, View.y + (View.h - VisualH) * 0.5f, VisualW, VisualH} :
@@ -7123,11 +7177,10 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 			const CUIRect &CompactView = Metrics.m_CompactRect;
 			CUIRect CompactContent = CompactView;
 			CompactContent.Margin(1.70f * Scale, &CompactContent);
-			const float MiniVisualH = NewStyle ?
-				std::min(7.0f * Scale, std::max(0.0f, Metrics.m_CompactH - 2.0f * Scale)) :
-				std::max(0.0f, Metrics.m_CompactH - 1.8f * Scale);
+			const float MiniVisualH = mix(std::max(0.0f, Metrics.m_CompactH - 1.8f * Scale),
+				std::min(7.0f * Scale, std::max(0.0f, Metrics.m_CompactH - 2.0f * Scale)), StyleT);
 			const float MiniArtSize = RenderCover ?
-				std::max(0.0f, NewStyle ? std::min(8.5f * Scale, Metrics.m_CompactH - 2.0f * Scale) : Metrics.m_CompactH - 1.7f * Scale) : 0.0f;
+				std::max(0.0f, mix(Metrics.m_CompactH - 1.7f * Scale, std::min(8.5f * Scale, Metrics.m_CompactH - 2.0f * Scale), StyleT)) : 0.0f;
 			const CUIRect MiniArtRect{CompactContent.x + (RenderCover ? 0.1f * Scale * WidthScale : 0.0f),
 				CompactView.y + (Metrics.m_CompactH - MiniArtSize) * 0.5f, MiniArtSize, MiniArtSize};
 			const CUIRect MiniVisualRect = RenderVisualizer ? CUIRect{

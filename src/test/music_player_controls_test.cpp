@@ -764,19 +764,27 @@ TEST(MusicPlayerLayout, FullSizeControlsStayHiddenUntilExpandedGeometryFits)
 	EXPECT_FALSE(Geometry.m_ControlsFit);
 }
 
-TEST(MusicPlayerLayout, AnchorRemainsFixedAcrossContentAndExpansion)
+TEST(MusicPlayerLayout, CenterRemainsFixedAcrossContentStyleAndExpansion)
 {
 	for(const float CanvasWidth : {400.0f, 533.333f, 711.111f})
 	{
-		for(const float Y : {25.75f, 590.0f})
+		for(const float CenterX : {0.0f, CanvasWidth * 0.5f, CanvasWidth})
 		{
-			for(const float Width : {30.0f, 104.0f, 250.0f})
+			for(const float CenterY : {25.75f, 300.0f, 590.0f})
 			{
-				for(const float Height : {10.0f, 35.5f, 60.0f})
+				for(const float Width : {30.0f, 104.0f, 250.0f})
 				{
-					const auto Rect = AmfMusicPlayerLayoutPolicy::AnchoredRect(206.312f, Y, CanvasWidth, 600.0f, Width, Height);
-					EXPECT_FLOAT_EQ(Rect.m_X, 206.312f);
-					EXPECT_FLOAT_EQ(Rect.m_Y, Y);
+					for(const float Height : {10.0f, 35.5f, 60.0f})
+					{
+						for(const float Footer : {0.0f, 9.0f, 18.0f})
+						{
+							auto Rect = AmfMusicPlayerLayoutPolicy::CenteredRect(CenterX, CenterY, Width, Height, Footer);
+							EXPECT_NEAR(Rect.m_X + Rect.m_W * 0.5f, CenterX, 0.0001f);
+							EXPECT_NEAR(Rect.m_Y + (Rect.m_H + Footer) * 0.5f, CenterY, 0.0001f);
+							AmfMusicPlayerLayoutPolicy::SnapCenteredRectXToPixelGrid(CanvasWidth / 1920.0f, CenterX, Rect.m_X, Rect.m_W);
+							EXPECT_NEAR(Rect.m_X + Rect.m_W * 0.5f, CenterX, 0.0001f);
+						}
+					}
 				}
 			}
 		}
@@ -816,7 +824,7 @@ TEST(MusicPlayerLayout, ExpandedTrackGeometryKeepsHudAnchorAcrossWindowShapes)
 			float PreviousWidth = -1.0f;
 			float PreviousHeight = -1.0f;
 			float PreviousTextCenter = -1.0f;
-			float PreviousArtX = -1.0f;
+			float PreviousArtInset = -1.0f;
 
 			for(size_t ShapeIndex = 0; ShapeIndex < aTrackShapes.size(); ++ShapeIndex)
 			{
@@ -832,11 +840,11 @@ TEST(MusicPlayerLayout, ExpandedTrackGeometryKeepsHudAnchorAcrossWindowShapes)
 					const float TextRightInset = 3.1f * Scale * WidthScale + VisualizerWidth;
 					const float ExpandedWidth = ExpandedPanelWidth(104.0f * Scale * WidthScale, AnimatedSlot,
 						TextLeftInset, TextRightInset, 4.0f * Scale * WidthScale);
-					SRect View = AnchoredRect(AnchorX, AnchorY, HudWidth, 600.0f, ExpandedWidth, ExpandedHeight);
-					SnapRectXToPixelGrid(PixelWidth, View.m_X, View.m_W);
+					SRect View = CenteredRect(AnchorX, AnchorY, ExpandedWidth, ExpandedHeight);
+					SnapCenteredRectXToPixelGrid(PixelWidth, AnchorX, View.m_X, View.m_W);
 
-					EXPECT_NEAR(View.m_X, std::round(AnchorX / PixelWidth) * PixelWidth, 0.0001f);
-					EXPECT_FLOAT_EQ(View.m_Y, AnchorY);
+					EXPECT_NEAR(View.m_X + View.m_W * 0.5f, AnchorX, 0.0001f);
+					EXPECT_NEAR(View.m_Y + View.m_H * 0.5f, AnchorY, 0.0001f);
 					if(PreviousWidth >= 0.0f && ShapeIndex > 0 && Frame > 0)
 					{
 						const float PreviousTarget = aTrackShapes[ShapeIndex - 1].m_TextSlotWidth;
@@ -865,12 +873,12 @@ TEST(MusicPlayerLayout, ExpandedTrackGeometryKeepsHudAnchorAcrossWindowShapes)
 					const float TextCenterScreenX = TextCenterX * Resolution.m_Width / HudWidth;
 					if(PreviousTextCenter >= 0.0f)
 						EXPECT_LT(std::abs(TextCenterScreenX - PreviousTextCenter), 30.0f);
-					if(PreviousArtX >= 0.0f)
-						EXPECT_FLOAT_EQ(ArtX, PreviousArtX);
+					if(PreviousArtInset >= 0.0f)
+						EXPECT_NEAR(ArtX - View.m_X, PreviousArtInset, 0.0001f);
 					PreviousWidth = View.m_W;
 					PreviousHeight = View.m_H;
 					PreviousTextCenter = TextCenterScreenX;
-					PreviousArtX = ArtX;
+					PreviousArtInset = ArtX - View.m_X;
 				}
 			}
 		}

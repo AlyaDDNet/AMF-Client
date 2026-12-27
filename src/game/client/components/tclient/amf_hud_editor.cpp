@@ -266,6 +266,15 @@ namespace
 		return Rect;
 	}
 
+	CUIRect ClampMusicPlayerCenter(CUIRect Rect, float Width, float Height)
+	{
+		const float CenterX = std::clamp(Rect.x + Rect.w * 0.5f, 0.0f, Width);
+		const float CenterY = std::clamp(Rect.y + Rect.h * 0.5f, 0.0f, Height);
+		Rect.x = CenterX - Rect.w * 0.5f;
+		Rect.y = CenterY - Rect.h * 0.5f;
+		return Rect;
+	}
+
 } // namespace
 
 void CAmfHudEditor::OnConsoleInit()
@@ -523,8 +532,14 @@ CUIRect CAmfHudEditor::GetFallbackModuleRect(HudLayout::EModule Module, bool *pH
 		switch(Module)
 		{
 		case HudLayout::MODULE_MUSIC_PLAYER:
-			Rect = {Layout.m_X, Layout.m_Y, 80.0f * Scale, 18.0f * Scale};
+		{
+			const float BoxWidth = 80.0f * Scale;
+			const float BoxHeight = 18.0f * Scale;
+			Rect = Layout.m_Mode == HudLayout::POSITION_MODE_CENTER ?
+				CUIRect{Layout.m_X - BoxWidth * 0.5f, Layout.m_Y - BoxHeight * 0.5f, BoxWidth, BoxHeight} :
+				CUIRect{Layout.m_X, Layout.m_Y, BoxWidth, BoxHeight};
 			break;
+		}
 		case HudLayout::MODULE_KEYSTROKES_KEYBOARD:
 			Rect = {Layout.m_X, Layout.m_Y, 65.0f * Scale, 88.0f * Scale};
 			break;
@@ -580,7 +595,7 @@ CUIRect CAmfHudEditor::GetFallbackModuleRect(HudLayout::EModule Module, bool *pH
 		}
 	}
 
-	return ClampToBounds(Rect, Width, Height);
+	return Module == HudLayout::MODULE_MUSIC_PLAYER ? Rect : ClampToBounds(Rect, Width, Height);
 }
 
 CAmfHudEditor::SModuleVisual CAmfHudEditor::GetModuleVisual(HudLayout::EModule Module) const
@@ -601,7 +616,12 @@ CAmfHudEditor::SModuleVisual CAmfHudEditor::GetModuleVisual(HudLayout::EModule M
 	// directly instead of an old cache. This preserves its right-edge anchor
 	// when Scale is changed in the settings popup while the module is off.
 	const bool HasStableEditorRect = Module == HudLayout::MODULE_KILLFEED;
-	if(HasLiveRect && (Visual.m_Enabled || HasStableEditorRect))
+	if(Module == HudLayout::MODULE_MUSIC_PLAYER && !Visual.m_Enabled)
+	{
+		// Recalculate from the center and current scale even when the player is off.
+		Visual.m_Rect = GameClient()->m_MusicPlayer.GetHudDefaultRect();
+	}
+	else if(HasLiveRect && (Visual.m_Enabled || HasStableEditorRect))
 	{
 		m_aLastLiveRects[Module] = Visual.m_Rect;
 		m_aLastLiveScales[Module] = CurrentScale;
@@ -629,7 +649,8 @@ CAmfHudEditor::SModuleVisual CAmfHudEditor::GetModuleVisual(HudLayout::EModule M
 	}
 
 	Visual.m_Rounding = std::clamp(Visual.m_Rounding, 2.0f, 12.0f);
-	Visual.m_Rect = ClampToBounds(Visual.m_Rect, Width, Height);
+	if(Module != HudLayout::MODULE_MUSIC_PLAYER)
+		Visual.m_Rect = ClampToBounds(Visual.m_Rect, Width, Height);
 	Visual.m_Corners = HudLayout::BackgroundCorners(IGraphics::CORNER_ALL, Visual.m_Rect.x, Visual.m_Rect.y, Visual.m_Rect.w, Visual.m_Rect.h, Width, Height);
 	return Visual;
 }
@@ -697,7 +718,12 @@ void CAmfHudEditor::ApplyDraggedPosition(HudLayout::EModule Module, const CUIRec
 		return;
 
 	const float CanvasScale = HudLayout::CANVAS_WIDTH / std::max(HudWidth(), 1.0f);
-	if(Module == HudLayout::MODULE_CHAT)
+	if(Module == HudLayout::MODULE_MUSIC_PLAYER)
+	{
+		// The editor frame includes the footer, so its center is the saved anchor.
+		HudLayout::SetPosition(Module, (Rect.x + Rect.w * 0.5f) * CanvasScale, Rect.y + Rect.h * 0.5f, HudLayout::POSITION_MODE_CENTER);
+	}
+	else if(Module == HudLayout::MODULE_CHAT)
 	{
 		// Chat is rendered upwards from its input/baseline Y. The editor rect is
 		// top-left based, so persist its bottom edge to keep the grabbed point
@@ -779,7 +805,7 @@ CUIRect CAmfHudEditor::SnapRect(const CUIRect &Rect, HudLayout::EModule DraggedM
 	if(absolute(BestDeltaY) <= SNAP_THRESHOLD)
 		Result.y += BestDeltaY;
 
-	return ClampToBounds(Result, Width, Height);
+	return DraggedModule == HudLayout::MODULE_MUSIC_PLAYER ? ClampMusicPlayerCenter(Result, Width, Height) : ClampToBounds(Result, Width, Height);
 }
 
 void CAmfHudEditor::UpdateDragging(vec2 MousePos)
@@ -792,7 +818,7 @@ void CAmfHudEditor::UpdateDragging(vec2 MousePos)
 	if(!Input()->ShiftIsPressed())
 		NewRect = SnapRect(NewRect, m_PressedModule);
 	else
-		NewRect = ClampToBounds(NewRect, HudWidth(), HudHeight());
+		NewRect = m_PressedModule == HudLayout::MODULE_MUSIC_PLAYER ? ClampMusicPlayerCenter(NewRect, HudWidth(), HudHeight()) : ClampToBounds(NewRect, HudWidth(), HudHeight());
 	ApplyDraggedPosition(m_PressedModule, NewRect);
 }
 
