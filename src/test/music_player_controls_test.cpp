@@ -906,9 +906,7 @@ TEST(MusicPlayerLayout, LyricsResizeAndQuickHoverReversalKeepTopAndHorizontalCen
 						const float LyricsRows = AdvanceAnimatedScalar(Rows, RowsTarget, 1.0f / 60.0f, 220);
 						const float FooterHeight = AdvanceAnimatedScalar(Footer, RowsTarget > 0.0f ? 8.0f : 0.0f, 1.0f / 60.0f, 220);
 						const float CompactWidth = (MiniMode ? 112.0f : 164.0f) + LyricsRows * 16.0f;
-						const float CompactBaseHeight = (MiniMode ? 10.0f : 15.5f);
-						const float CompactHeight = NewStyle ? MaximumAdvancedCompactPanelHeight(
-							CompactBaseHeight, 1.0f, 1.1f, MiniMode) : CompactBaseHeight;
+						const float CompactHeight = (MiniMode ? 10.0f : 15.5f) + (NewStyle ? LyricsRows * 6.2f : 0.0f);
 						const float ExpandedWidth = (NewStyle ? 205.0f : 190.0f) + LyricsRows * 16.0f;
 						const float ExpandedHeight = MaximumExpandedPanelHeight(1.0f, 1.1f);
 						const float Width = mix(CompactWidth, ExpandedWidth, ExpandT);
@@ -1105,8 +1103,8 @@ TEST(MusicPlayerLayout, ProductionFrameCycleKeepsAnchorAndInteractiveBoundsAcros
 						const auto GetMetrics = [&]() {
 							const float CompactWidth = (MiniMode ? 25.0f : 42.0f) * WidthScale + TextSlot.m_Value + (ShowCover ? 12.0f * WidthScale : 0.0f);
 							const float ClassicCompactHeight = (MiniMode ? 10.0f : 15.5f) * Scale;
-							const float AdvancedCompactHeight = MaximumAdvancedCompactPanelHeight(
-								ClassicCompactHeight, Scale, TextScale, MiniMode);
+							const float AdvancedCompactHeight = std::max(ClassicCompactHeight,
+								AdvancedStackHeight(Scale, TextScale, LyricsRows.m_Value, MiniMode));
 							const float CompactHeight = ClassicCompactHeight + (AdvancedCompactHeight - ClassicCompactHeight) * Style.m_Value;
 							const float ExpandedWidth = ExpandedPanelWidth(104.0f * Scale * WidthScale, TextSlot.m_Value,
 								(ShowCover ? 18.0f : 4.0f) * Scale * WidthScale, 16.0f * Scale * WidthScale, 4.0f * Scale * WidthScale * Style.m_Value);
@@ -1206,9 +1204,8 @@ TEST(MusicPlayerLayout, ProductionIdleContentChangesKeepCompletePanelCentered)
 						AdvanceAnimatedScalar(LyricsRows, Target[1], 1.0f / 60.0f, 180);
 						AdvanceAnimatedScalar(Footer, Target[2], 1.0f / 60.0f, 180);
 						const float Scale = 1.0f;
-						const float CompactBaseHeight = MiniMode ? 10.0f : 15.5f;
-						const float CompactHeight = NewStyle ? MaximumAdvancedCompactPanelHeight(
-							CompactBaseHeight, Scale, 1.1f, MiniMode) : CompactBaseHeight;
+						const float CompactHeight = NewStyle ? std::max(MiniMode ? 10.0f : 15.5f,
+							AdvancedStackHeight(Scale, 1.1f, LyricsRows.m_Value, MiniMode)) : (MiniMode ? 10.0f : 15.5f);
 						SRect Panel = PositionPlayerPanel(260.0f, 300.0f, 80.0f + TextSlot.m_Value,
 							CompactHeight, Footer.m_Value, Curtain);
 						EXPECT_NEAR(Panel.m_X + Panel.m_W * 0.5f, 260.0f, 0.001f);
@@ -1258,7 +1255,7 @@ TEST(MusicPlayerLayout, ConcurrentLyricsChangeDoesNotJumpAtCurtainRelease)
 	SCurtainTopAnchor Curtain;
 
 	const auto FrameRect = [&]() {
-		const float CompactHeight = MaximumAdvancedCompactPanelHeight(15.5f, Scale, TextScale, true);
+		const float CompactHeight = std::max(15.5f, AdvancedStackHeight(Scale, TextScale, LyricsRows.m_Value, true));
 		const float ExpandedHeight = MaximumExpandedPanelHeight(Scale, TextScale);
 		const float CompactWidth = 80.0f + TextSlot.m_Value + LyricsRows.m_Value * 8.0f;
 		const float ExpandedWidth = ExpandedPanelWidth(104.0f, TextSlot.m_Value, 18.0f, 16.0f, 4.0f);
@@ -1287,7 +1284,7 @@ TEST(MusicPlayerLayout, ConcurrentLyricsChangeDoesNotJumpAtCurtainRelease)
 		Expansion.m_Value = AdvanceExpansion(Expansion.m_Value, 0.0f, 1.0f / 60.0f, 220);
 		const SRect CurtainRect = FrameRect();
 		const bool WasCurtainActive = Curtain.m_Active;
-		const float CompactHeight = MaximumAdvancedCompactPanelHeight(15.5f, Scale, TextScale, true);
+		const float CompactHeight = std::max(15.5f, AdvancedStackHeight(Scale, TextScale, LyricsRows.m_Value, true));
 		const float CenteredCompactTop = AnchorY - (CompactHeight + Footer.m_Value) * 0.5f;
 		FinishCurtainFrame(Curtain, false, Expansion.m_Value, CenteredCompactTop);
 		Visible = FrameRect();
@@ -1345,8 +1342,8 @@ TEST(MusicPlayerLayout, HoverWithExistingLyricsKeepsTheCurrentTopFixed)
 							{
 								const float CompactBaseHeight = MiniMode ?
 									std::max(9.0f * Scale, 6.0f * Scale * TextScale + 3.0f * Scale) : 15.5f * Scale;
-								const float CompactHeight = NewStyle ? MaximumAdvancedCompactPanelHeight(
-									CompactBaseHeight, Scale, TextScale, MiniMode) : CompactBaseHeight;
+								const float CompactHeight = NewStyle ? std::max(CompactBaseHeight,
+									AdvancedStackHeight(Scale, TextScale, LyricsRows, MiniMode)) : CompactBaseHeight;
 								const float ExpandedHeight = MaximumExpandedPanelHeight(Scale, TextScale);
 								const float CompactWidth = std::min(CanvasWidth, (42.0f + LyricsRows * 8.0f) * WidthScale + 64.0f);
 								const float ExpandedWidth = std::min(CanvasWidth, ExpandedPanelWidth(104.0f * Scale * WidthScale,
@@ -1385,7 +1382,7 @@ TEST(MusicPlayerLayout, HoverWithExistingLyricsKeepsTheCurrentTopFixed)
 	}
 }
 
-TEST(MusicPlayerLayout, CompactAndExpandedHeightsReserveTwoLyricsLines)
+TEST(MusicPlayerLayout, ExpandedHeightAlwaysReservesTwoLyricsLines)
 {
 	using namespace AmfMusicPlayerLayoutPolicy;
 	struct SContentState
@@ -1416,7 +1413,6 @@ TEST(MusicPlayerLayout, CompactAndExpandedHeightsReserveTwoLyricsLines)
 					{
 						(void)SmoothHud;
 						float PreviousExpandedHeight = -1.0f;
-						float PreviousCompactHeight = -1.0f;
 						for(const SContentState &State : aStates)
 						{
 							const float ExpandedHeight = MaximumExpandedPanelHeight(Scale, TextScale);
@@ -1427,13 +1423,8 @@ TEST(MusicPlayerLayout, CompactAndExpandedHeightsReserveTwoLyricsLines)
 
 							const float CompactBaseHeight = MiniMode ?
 								std::max(9.0f * Scale, 6.0f * Scale * TextScale + 3.0f * Scale) : 15.5f * Scale;
-							const float CompactHeight = NewStyle ? MaximumAdvancedCompactPanelHeight(
-								CompactBaseHeight, Scale, TextScale, MiniMode) : CompactBaseHeight;
-							if(PreviousCompactHeight >= 0.0f)
-								EXPECT_FLOAT_EQ(CompactHeight, PreviousCompactHeight);
-							PreviousCompactHeight = CompactHeight;
-							if(NewStyle)
-								EXPECT_LE(AdvancedTextContentBottom(Scale, TextScale, State.m_LyricsRows, MiniMode), CompactHeight - 1.1f * Scale + 0.001f);
+							const float CompactHeight = NewStyle ? std::max(CompactBaseHeight,
+								AdvancedStackHeight(Scale, TextScale, State.m_LyricsRows, MiniMode)) : CompactBaseHeight;
 							EXPECT_LT(CompactHeight, ExpandedHeight);
 							EXPECT_EQ(State.m_HasMedia, State.m_PlaybackState != 0);
 						}
@@ -1462,8 +1453,8 @@ TEST(MusicPlayerLayout, ExpandedMaximumCurtainOpensDownAndClosesUpSmoothly)
 					const float AnchorY = 150.0f;
 					const float CompactBaseHeight = MiniMode ?
 						std::max(9.0f * Scale, 6.0f * Scale * TextScale + 3.0f * Scale) : 15.5f * Scale;
-					const float CompactHeight = NewStyle ? MaximumAdvancedCompactPanelHeight(
-						CompactBaseHeight, Scale, TextScale, MiniMode) : CompactBaseHeight;
+					const float CompactHeight = NewStyle ? std::max(CompactBaseHeight,
+						AdvancedStackHeight(Scale, TextScale, LyricsRows, MiniMode)) : CompactBaseHeight;
 					const float ExpandedHeight = MaximumExpandedPanelHeight(Scale, TextScale);
 					const float FooterHeight = 8.0f * Scale;
 					const float CompactWidth = 110.0f * Scale;
