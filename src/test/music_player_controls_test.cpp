@@ -1317,6 +1317,80 @@ TEST(MusicPlayerLayout, ConcurrentLyricsChangeDoesNotJumpAtCurtainRelease)
 	EXPECT_NEAR(Visible.m_Y + (Visible.m_H + Footer.m_Value) * 0.5f, AnchorY, 0.001f);
 }
 
+TEST(MusicPlayerLayout, HoverWithExistingLyricsKeepsTheCurrentTopFixed)
+{
+	using namespace AmfMusicPlayerLayoutPolicy;
+	struct SResolution
+	{
+		float m_Width;
+		float m_Height;
+	};
+	const std::array<SResolution, 4> aResolutions{{{2560.0f, 1440.0f}, {1920.0f, 1080.0f}, {1920.0f, 1440.0f}, {1280.0f, 720.0f}}};
+	constexpr float Scale = 0.8f;
+	constexpr float TextScale = 1.1f;
+
+	for(const SResolution &Resolution : aResolutions)
+	{
+		const float CanvasWidth = 600.0f * Resolution.m_Width / Resolution.m_Height;
+		const float PixelWidth = CanvasWidth / Resolution.m_Width;
+		const float WidthScale = CanvasWidth / 600.0f;
+		for(const float AnchorFraction : {0.08f, 0.5f, 0.92f})
+		{
+			const float AnchorX = CanvasWidth * AnchorFraction;
+			for(const float AnchorY : {28.0f, 150.0f, 272.0f})
+			{
+				for(const bool MiniMode : {false, true})
+				{
+					for(const bool NewStyle : {false, true})
+					{
+						for(const bool SmoothHud : {false, true})
+						{
+							(void)SmoothHud; // Player geometry is independent of global Smooth HUD.
+							for(const float LyricsRows : {0.0f, 1.0f, 2.0f})
+							{
+								const float CompactBaseHeight = MiniMode ?
+									std::max(9.0f * Scale, 6.0f * Scale * TextScale + 3.0f * Scale) : 15.5f * Scale;
+								const float CompactHeight = NewStyle ? std::max(CompactBaseHeight,
+									AdvancedStackHeight(Scale, TextScale, LyricsRows, MiniMode)) : CompactBaseHeight;
+								const float ExpandedHeight = FullSizeExpandedHeight(Scale) +
+									(NewStyle ? AdvancedControlsOffset(Scale, TextScale, LyricsRows, MiniMode) : 0.0f);
+								const float CompactWidth = std::min(CanvasWidth, (42.0f + LyricsRows * 8.0f) * WidthScale + 64.0f);
+								const float ExpandedWidth = std::min(CanvasWidth, ExpandedPanelWidth(104.0f * Scale * WidthScale,
+									70.0f + LyricsRows * 16.0f, 18.0f * Scale * WidthScale, 16.0f * Scale * WidthScale,
+									4.0f * Scale * WidthScale * (NewStyle ? 1.0f : 0.0f)));
+								constexpr float FooterHeight = 8.0f;
+								SCurtainTopAnchor Curtain;
+								SAnimatedScalar Expansion;
+								SRect Compact = ComputePlayerFrameRect(AnchorX, AnchorY, CompactWidth, CompactHeight,
+									ExpandedWidth, ExpandedHeight, ExpansionProgress(Expansion.m_Value), FooterHeight, Curtain);
+								EXPECT_NEAR(Compact.m_X + Compact.m_W * 0.5f, AnchorX, 0.001f);
+								EXPECT_NEAR(Compact.m_Y + (Compact.m_H + FooterHeight) * 0.5f, AnchorY, 0.001f);
+								const float CapturedTop = Compact.m_Y;
+
+								BeginCurtainIfNeeded(Curtain, true, Compact.m_Y, false);
+								for(int Frame = 0; Frame < 20; ++Frame)
+								{
+									Expansion.m_Value = AdvanceExpansion(Expansion.m_Value, 1.0f, 1.0f / 60.0f, 220);
+									SRect Visible = ComputePlayerFrameRect(AnchorX, AnchorY, CompactWidth, CompactHeight,
+										ExpandedWidth, ExpandedHeight, ExpansionProgress(Expansion.m_Value), FooterHeight, Curtain);
+									SnapCenteredRectXToPixelGrid(PixelWidth, AnchorX, Visible.m_X, Visible.m_W);
+									EXPECT_FLOAT_EQ(Visible.m_Y, CapturedTop);
+									EXPECT_NEAR(Visible.m_X + Visible.m_W * 0.5f, AnchorX, 0.001f);
+									EXPECT_TRUE(PointInsideBodyOrFooter(Visible,
+										{Visible.m_X, Visible.m_Y + Visible.m_H, Visible.m_W, FooterHeight}, true,
+										Visible.m_X + Visible.m_W * 0.5f, Visible.m_Y + Visible.m_H + FooterHeight * 0.5f));
+								}
+								EXPECT_FLOAT_EQ(Expansion.m_Value, 1.0f);
+								EXPECT_TRUE(Curtain.m_Active);
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
 TEST(MusicPlayerControls, MprisFullDurationSeek)
 {
 	const SSeekRange Range{0, 100000, 0, 100000, true};
