@@ -4613,10 +4613,9 @@ namespace
 			Metrics.m_CompactW = std::min(Width, Metrics.m_CompactW + 4.0f * Metrics.m_Scale * Metrics.m_WidthScale);
 		}
 
-		// Mini Player's expanded geometry remains at its established height. The
-		// standard Full Size layout uses the added lower space for the seek row.
-		Metrics.m_ExpandedH = AmfMusicPlayerLayoutPolicy::FullSizeExpandedHeight(Metrics.m_Scale) +
-			(NewStyle ? AmfMusicPlayerLayoutPolicy::AdvancedControlsOffset(Metrics.m_Scale, TextScale, std::clamp(NewLyricsRows, 0.0f, 2.0f), MiniMode) : 0.0f);
+		// Keep the outer Expanded panel at the maximum two-line lyrics height for
+		// all track states and styles. Compact geometry remains content-sized.
+		Metrics.m_ExpandedH = AmfMusicPlayerLayoutPolicy::MaximumExpandedPanelHeight(Metrics.m_Scale, TextScale);
 		const float ExpandedBaseW = 104.0f * Metrics.m_Scale * Metrics.m_WidthScale;
 		const float ExpandedArtSize = ShowCover ? std::min(Metrics.m_ExpandedH - 1.6f * Metrics.m_Scale, 13.2f * Metrics.m_Scale + 2.2f * Metrics.m_Scale) : 0.0f;
 		const float ExpandedTextLeftInset = 1.7f * Metrics.m_Scale * Metrics.m_WidthScale + ExpandedArtSize + (ShowCover ? (0.1f + 1.15f) * Metrics.m_Scale * Metrics.m_WidthScale : 0.0f);

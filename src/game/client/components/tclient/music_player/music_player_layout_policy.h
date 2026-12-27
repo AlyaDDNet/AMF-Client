@@ -221,6 +221,16 @@ inline float AdvancedControlsOffset(float Scale, float TextScale, float LyricsRo
 	return std::max(0.0f, AdvancedTextContentBottom(Scale, TextScale, LyricsRows, MiniMode) + 0.55f * Scale - 17.1f * Scale);
 }
 
+// Keep the Expanded outer panel at its two-line lyrics height in every content
+// state and style. The larger Mini/Full layout is used so changing layout mode
+// cannot change the panel's final height either.
+inline float MaximumExpandedPanelHeight(float Scale, float TextScale)
+{
+	const float MiniLyricsSpace = AdvancedControlsOffset(Scale, TextScale, 2.0f, true);
+	const float FullLyricsSpace = AdvancedControlsOffset(Scale, TextScale, 2.0f, false);
+	return FullSizeExpandedHeight(Scale) + std::max(MiniLyricsSpace, FullLyricsSpace);
+}
+
 inline float ExpandedPanelWidth(float BaseWidth, float TextSlotWidth, float LeftInset, float RightInset, float StylePadding)
 {
 	return std::max(BaseWidth, TextSlotWidth + 2.0f * std::max(LeftInset, RightInset)) + StylePadding;
