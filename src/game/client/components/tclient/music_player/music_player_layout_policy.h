@@ -216,6 +216,13 @@ inline float AdvancedStackHeight(float Scale, float TextScale, float LyricsRows,
 	return AdvancedTextContentBottom(Scale, TextScale, LyricsRows, MiniMode) + 1.1f * Scale;
 }
 
+// Keep the compact outer panel at the same size with zero, one, or two lyric
+// rows. The content rows remain conditional and are only drawn when available.
+inline float MaximumAdvancedCompactPanelHeight(float BaseHeight, float Scale, float TextScale, bool MiniMode)
+{
+	return std::max(BaseHeight, AdvancedStackHeight(Scale, TextScale, 2.0f, MiniMode));
+}
+
 inline float AdvancedControlsOffset(float Scale, float TextScale, float LyricsRows, bool MiniMode)
 {
 	return std::max(0.0f, AdvancedTextContentBottom(Scale, TextScale, LyricsRows, MiniMode) + 0.55f * Scale - 17.1f * Scale);
