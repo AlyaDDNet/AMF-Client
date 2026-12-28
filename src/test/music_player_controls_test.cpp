@@ -1059,6 +1059,84 @@ TEST(MusicPlayerLayout, LocalGeometryRetargetsWithoutJumpsAndReachesTarget)
 	EXPECT_NEAR(AdvancedControlsOffset(1.0f, 1.1f, 2.0f, false) - AdvancedControlsOffset(1.0f, 1.1f, 1.0f, false), 6.285f, 0.001f);
 }
 
+TEST(MusicPlayerLayout, FullSizeTextKeepsOneRasterSizeAndPixelAlignedGeometry)
+{
+	using namespace AmfMusicPlayerLayoutPolicy;
+	const float ExpandedFont = 15.75f;
+	for(const float Progress : {0.0f, 0.03f, 0.15f, 0.5f, 0.92f, 1.0f})
+		EXPECT_FLOAT_EQ(StableTransitionFont(19.0f, ExpandedFont, Progress), ExpandedFont);
+
+	for(const std::pair<float, float> Resolution : {std::pair<float, float>{2560.0f, 1440.0f}, {1920.0f, 1080.0f}, {1920.0f, 1440.0f}, {1280.0f, 720.0f}})
+	{
+		const float PixelWidth = 900.0f / Resolution.first;
+		const float PixelHeight = 500.0f / Resolution.second;
+		const float Font = SnapFontToPixelGrid(PixelHeight, 15.731f);
+		EXPECT_NEAR(Font / PixelHeight, roundf(Font / PixelHeight), 0.0001f);
+		SRect TextRect{100.123f, 61.456f, 137.789f, 11.345f};
+		TextRect = SnapRectToPixelGrid(PixelWidth, PixelHeight, TextRect);
+		EXPECT_NEAR(TextRect.m_X / PixelWidth, roundf(TextRect.m_X / PixelWidth), 0.0001f);
+		EXPECT_NEAR(TextRect.m_Y / PixelHeight, roundf(TextRect.m_Y / PixelHeight), 0.0001f);
+		EXPECT_NEAR((TextRect.m_X + TextRect.m_W) / PixelWidth, roundf((TextRect.m_X + TextRect.m_W) / PixelWidth), 0.0001f);
+		EXPECT_NEAR((TextRect.m_Y + TextRect.m_H) / PixelHeight, roundf((TextRect.m_Y + TextRect.m_H) / PixelHeight), 0.0001f);
+	}
+}
+
+TEST(MusicPlayerLayout, ExpansionEasesContinuouslyAndCanReverseQuickly)
+{
+	using namespace AmfMusicPlayerLayoutPolicy;
+	SExpansionAnimation Expansion;
+	EXPECT_FLOAT_EQ(AdvanceExpansionAnimation(Expansion, 0.0f, 0.0f, 0.0f, 220), 0.0f);
+	const SCurtainTopAnchor Curtain{109.0f, true};
+	const auto CheckFrameAnchor = [&](float Progress) {
+		const SRect Frame = ComputePlayerFrameRect(261.0f, 120.0f, 112.0f, 18.0f, 205.0f, 55.0f,
+			Progress, 0.0f, Curtain);
+		EXPECT_NEAR(Frame.m_X + Frame.m_W * 0.5f, 261.0f, 0.0001f);
+		EXPECT_FLOAT_EQ(Frame.m_Y, Curtain.m_TopY);
+	};
+	float Previous = Expansion.m_Value;
+	for(int Frame = 0; Frame < 7; ++Frame)
+	{
+		const float Current = AdvanceExpansionAnimation(Expansion, Previous, 1.0f, 1.0f / 60.0f, 220);
+		EXPECT_GE(Current, Previous);
+		EXPECT_LE(Current - Previous, 0.16f);
+		EXPECT_GE(Expansion.m_Velocity, 0.0f);
+		CheckFrameAnchor(Current);
+		Previous = Current;
+	}
+	const float BeforeReverse = Expansion.m_Value;
+	const float VelocityBeforeReverse = Expansion.m_Velocity;
+	const float FirstReverseFrame = AdvanceExpansionAnimation(Expansion, BeforeReverse, 0.0f, 1.0f / 60.0f, 220);
+	EXPECT_LE(std::abs(FirstReverseFrame - BeforeReverse), 0.16f);
+	EXPECT_LE(std::abs(Expansion.m_Velocity - VelocityBeforeReverse), 6.0f);
+	EXPECT_GE(FirstReverseFrame, 0.0f);
+	EXPECT_LE(FirstReverseFrame, 1.0f);
+	CheckFrameAnchor(FirstReverseFrame);
+	Previous = FirstReverseFrame;
+	bool ReversedDirection = false;
+	for(int Frame = 0; Frame < 90; ++Frame)
+	{
+		const float Current = AdvanceExpansionAnimation(Expansion, Previous, 0.0f, 1.0f / 60.0f, 220);
+		EXPECT_LE(Current, 1.0f);
+		EXPECT_GE(Current, 0.0f);
+		EXPECT_LE(std::abs(Current - Previous), 0.16f);
+		CheckFrameAnchor(Current);
+		if(Current < Previous)
+			ReversedDirection = true;
+		Previous = Current;
+	}
+	EXPECT_TRUE(ReversedDirection);
+	EXPECT_FLOAT_EQ(Expansion.m_Value, 0.0f);
+	EXPECT_FLOAT_EQ(Expansion.m_Velocity, 0.0f);
+
+	for(int Frame = 0; Frame < 90; ++Frame)
+	{
+		AdvanceExpansionAnimation(Expansion, Expansion.m_Value, 1.0f, 1.0f / 60.0f, 220);
+		CheckFrameAnchor(Expansion.m_Value);
+	}
+	EXPECT_FLOAT_EQ(Expansion.m_Value, 1.0f);
+	EXPECT_FLOAT_EQ(Expansion.m_Velocity, 0.0f);
+}
+
 TEST(MusicPlayerLayout, ProductionFrameCycleKeepsAnchorAndInteractiveBoundsAcrossResolutions)
 {
 	using namespace AmfMusicPlayerLayoutPolicy;

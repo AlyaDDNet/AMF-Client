@@ -97,10 +97,11 @@ public:
 	float PreferredTextSlotWidth(ITextRender *pTextRender, float FontSize, float MaxWidth, float Scale, float WidthScale) const;
 	void ResetAdvancedPairAnimation(bool SkipNextPairChange = false);
 
-	void Render(ITextRender *pTextRender, CUi *pUi, const CUIRect &Area, float FontSize, float Delta, float CountdownCenterX);
+	void Render(ITextRender *pTextRender, CUi *pUi, const CUIRect &Area, float FontSize, float Delta, float CountdownCenterX,
+		float PixelWidth = 0.0f, float PixelHeight = 0.0f);
 	void RenderFixedPair(ITextRender *pTextRender, CUi *pUi, const SFixedPair &Pair,
 		const CUIRect &FirstArea, const CUIRect &SecondArea, float FontSize, float Delta, float Visibility,
-		int AnimationDurationMs, const SLabelProperties &Props);
+		int AnimationDurationMs, const SLabelProperties &Props, float PixelWidth = 0.0f, float PixelHeight = 0.0f);
 
 private:
 	// Display index: -99 = none, negative values = fallback/countdown, >=0 = lyric line.

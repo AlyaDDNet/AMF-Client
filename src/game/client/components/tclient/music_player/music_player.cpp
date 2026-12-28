@@ -3913,14 +3913,9 @@ namespace
 		return Current + std::clamp(Target - Current, -Step, Step);
 	}
 
-	static float ApproachMusicPlayerExpansion(float Current, float Target, float Delta, int DurationMs)
-	{
-		return AmfMusicPlayerLayoutPolicy::AdvanceExpansion(Current, Target, Delta, DurationMs);
-	}
-
 	static float MusicPlayerExpansionProgress(float Progress)
 	{
-		return AmfMusicPlayerLayoutPolicy::ExpansionProgress(Progress);
+		return std::clamp(Progress, 0.0f, 1.0f);
 	}
 
 	static ColorRGBA MixColor(const ColorRGBA &A, const ColorRGBA &B, float t)
@@ -5147,6 +5142,7 @@ public:
 	bool m_ProviderEnabled = false;
 	int64_t m_NextProviderCreateTick = 0;
 	float m_ExpandAnim = 0.0f;
+	AmfMusicPlayerLayoutPolicy::SExpansionAnimation m_ExpansionAnim;
 	AmfMusicPlayerLayoutPolicy::SCurtainTopAnchor m_CurtainTop;
 	float m_HoverAnim = 0.0f;
 	float m_HudVisibility = 0.0f;
@@ -5319,6 +5315,7 @@ public:
 	void ResetHudState()
 	{
 		AmfMusicPlayerLayoutPolicy::ResetPlayerHoverGeometry(m_ExpandAnim, m_HoverAnim, m_CurtainTop);
+		m_ExpansionAnim = {};
 		m_HasRenderedViewRect = false;
 		m_HasRenderedLyricsTimerTabRect = false;
 #if defined(CONF_PLATFORM_ANDROID)
@@ -6434,15 +6431,17 @@ public:
 			// a collapse while the saved HUD anchor remains untouched.
 			const float CurrentTopY = m_HasRenderedViewRect ? m_RenderedViewRect.y : ProbeMetrics.m_ViewRect.y;
 			AmfMusicPlayerLayoutPolicy::CaptureCurtainTop(m_CurtainTop, CurrentTopY);
-			m_ExpandAnim = ApproachMusicPlayerExpansion(m_ExpandAnim, TargetExpand, Delta, DurationMs);
+			m_ExpandAnim = AmfMusicPlayerLayoutPolicy::AdvanceExpansionAnimation(m_ExpansionAnim, m_ExpandAnim, TargetExpand, Delta, DurationMs);
 		}
 		else if(FreezeNonChatLayout)
 		{
 			AmfMusicPlayerLayoutPolicy::ResetPlayerHoverGeometry(m_ExpandAnim, m_HoverAnim, m_CurtainTop);
+			m_ExpansionAnim = {};
 		}
 		else if(HudEditorActive)
 		{
 			AmfMusicPlayerLayoutPolicy::ResetPlayerHoverGeometry(m_ExpandAnim, m_HoverAnim, m_CurtainTop);
+			m_ExpansionAnim = {};
 			// Editor preview has different geometry from the runtime player. Never
 			// seed the next hover from a stale pre-editor render rectangle.
 			m_HasRenderedViewRect = false;
@@ -7295,7 +7294,7 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 	const std::string Artist = Snapshot.m_Artist.empty() ? Localize("Unknown artist") : Snapshot.m_Artist;
 	const float CollapsedTitleFont = (NewStyle ? 5.25f : (LyricsEnabled ? (MiniMode ? 6.0f : 5.25f) : 6.0f)) * Scale * TextScale;
 	const float ExpandedTitleFont = (NewStyle ? 5.25f : (LyricsEnabled ? (MiniMode ? 6.0f : 5.25f) : (ShowTimeline ? 6.6f : 5.25f))) * Scale * TextScale;
-	const float TitleFont = MiniFullTransition ? mix(CollapsedTitleFont, ExpandedTitleFont, ExpandT) :
+	const float TitleFont = MiniFullTransition ? AmfMusicPlayerLayoutPolicy::StableTransitionFont(CollapsedTitleFont, ExpandedTitleFont, ExpandT) :
 		(NewStyle ? 5.25f : (LyricsEnabled ? (MiniMode ? 6.0f : 5.25f) : (RenderMiniLayout ? 6.0f : (ShowTimeline ? 6.6f : 5.25f)))) * Scale * TextScale;
 	const float ArtistFont = 3.45f * Scale * TextScale;
 	const bool ShowArtist = NewStyle ? Snapshot.m_Valid :
@@ -7702,21 +7701,39 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 	AmfMusicPlayerControls::DispatchControlIfAvailable(m_pImpl->m_pProvider.get(), Clicked, NextHovered,
 		[](IMusicPlaybackProvider &Provider) { Provider.Next(); });
 
-	const CUIRect UiTextArea = HudToUiRect(LayoutTextArea, UiScreen, Width, Height);
-	const CUIRect UiTitleRect = HudToUiRect(TitleRect, UiScreen, Width, Height);
-	const CUIRect UiArtistRect = HudToUiRect(ArtistRect, UiScreen, Width, Height);
-	const CUIRect UiCurrentLyricsRect = NewStyle && NewLyricsRows > 0 ? HudToUiRect(NewCurrentLyricsRect, UiScreen, Width, Height) : CUIRect{};
-	const CUIRect UiNextLyricsRect = NewStyle && NewLyricsRows > 1 ? HudToUiRect(NewNextLyricsRect, UiScreen, Width, Height) : CUIRect{};
+	CUIRect UiTextArea = HudToUiRect(LayoutTextArea, UiScreen, Width, Height);
+	CUIRect UiTitleRect = HudToUiRect(TitleRect, UiScreen, Width, Height);
+	CUIRect UiArtistRect = HudToUiRect(ArtistRect, UiScreen, Width, Height);
+	CUIRect UiCurrentLyricsRect = NewStyle && NewLyricsRows > 0 ? HudToUiRect(NewCurrentLyricsRect, UiScreen, Width, Height) : CUIRect{};
+	CUIRect UiNextLyricsRect = NewStyle && NewLyricsRows > 1 ? HudToUiRect(NewNextLyricsRect, UiScreen, Width, Height) : CUIRect{};
+	const float UiPixelWidth = UiScreen.w / std::max(WindowSize.x, 1.0f);
+	const float UiPixelHeight = UiScreen.h / std::max(WindowSize.y, 1.0f);
+	const auto SnapTextRect = [&](CUIRect &Rect) {
+		const auto Snapped = AmfMusicPlayerLayoutPolicy::SnapRectToPixelGrid(UiPixelWidth, UiPixelHeight,
+			{Rect.x, Rect.y, Rect.w, Rect.h});
+		Rect = {Snapped.m_X, Snapped.m_Y, Snapped.m_W, Snapped.m_H};
+	};
+	const auto SnapTextX = [UiPixelWidth](float X) { return UiPixelWidth > 0.0f ? roundf(X / UiPixelWidth) * UiPixelWidth : X; };
+	const auto SnapTextY = [UiPixelHeight](float Y) { return UiPixelHeight > 0.0f ? roundf(Y / UiPixelHeight) * UiPixelHeight : Y; };
+	const auto SnapTextFont = [UiPixelHeight](float FontSize) { return AmfMusicPlayerLayoutPolicy::SnapFontToPixelGrid(UiPixelHeight, FontSize); };
+	SnapTextRect(UiTextArea);
+	SnapTextRect(UiTitleRect);
+	SnapTextRect(UiArtistRect);
+	if(UiCurrentLyricsRect.w > 0.0f)
+		SnapTextRect(UiCurrentLyricsRect);
+	if(UiNextLyricsRect.w > 0.0f)
+		SnapTextRect(UiNextLyricsRect);
 
 	SLabelProperties Props;
 	Props.m_EllipsisAtEnd = true;
 	Props.m_MaxWidth = UiTextArea.w;
 
 	Ui()->MapScreen();
-	const float UiTitleFont = TitleFont * UiFontScale;
+	const float UiTitleFont = SnapTextFont(TitleFont * UiFontScale);
 	if(LyricsEnabled && !NewStyle)
 	{
-		m_pImpl->m_Lyrics.Render(TextRender(), Ui(), UiTitleRect, UiTitleFont, Delta, UiTitleRect.x + UiTitleRect.w * 0.5f);
+		m_pImpl->m_Lyrics.Render(TextRender(), Ui(), UiTitleRect, UiTitleFont, Delta,
+			SnapTextX(UiTitleRect.x + UiTitleRect.w * 0.5f), UiPixelWidth, UiPixelHeight);
 	}
 	else
 	{
@@ -7732,12 +7749,12 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 				CUIRect ClipRect = UiTitleRect;
 				Ui()->ClipEnable(&ClipRect);
 				const float CenteredX = ClipRect.x + (ClipRect.w - TitleWidth) * 0.5f;
-				TextRender()->Text(CenteredX, ClipRect.y + (ClipRect.h - UiTitleFont) * 0.5f, UiTitleFont, Title.c_str(), -1.0f);
+				TextRender()->Text(SnapTextX(CenteredX), SnapTextY(ClipRect.y + (ClipRect.h - UiTitleFont) * 0.5f), UiTitleFont, Title.c_str(), -1.0f);
 				Ui()->ClipDisable();
 			}
 			else
 			{
-				TextRender()->Text(UiTitleRect.x + (UiTitleRect.w - TitleWidth) * 0.5f, UiTitleRect.y + (UiTitleRect.h - UiTitleFont) * 0.5f, UiTitleFont, Title.c_str(), -1.0f);
+				TextRender()->Text(SnapTextX(UiTitleRect.x + (UiTitleRect.w - TitleWidth) * 0.5f), SnapTextY(UiTitleRect.y + (UiTitleRect.h - UiTitleFont) * 0.5f), UiTitleFont, Title.c_str(), -1.0f);
 			}
 		}
 		else if(TitleWidth > UiTitleRect.w)
@@ -7745,12 +7762,12 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 			CUIRect ClipRect = UiTitleRect;
 			Ui()->ClipEnable(&ClipRect);
 			const float RightAlignedX = ClipRect.x + ClipRect.w - TitleWidth;
-			TextRender()->Text(RightAlignedX, ClipRect.y + (ClipRect.h - UiTitleFont) * 0.5f, UiTitleFont, Title.c_str(), -1.0f);
+			TextRender()->Text(SnapTextX(RightAlignedX), SnapTextY(ClipRect.y + (ClipRect.h - UiTitleFont) * 0.5f), UiTitleFont, Title.c_str(), -1.0f);
 			Ui()->ClipDisable();
 		}
 		else
 		{
-			TextRender()->Text(UiTitleRect.x + UiTitleRect.w - TitleWidth, UiTitleRect.y + (UiTitleRect.h - UiTitleFont) * 0.5f, UiTitleFont, Title.c_str(), -1.0f);
+			TextRender()->Text(SnapTextX(UiTitleRect.x + UiTitleRect.w - TitleWidth), SnapTextY(UiTitleRect.y + (UiTitleRect.h - UiTitleFont) * 0.5f), UiTitleFont, Title.c_str(), -1.0f);
 		}
 	}
 	else
@@ -7778,7 +7795,7 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 				const float MoveT = std::clamp((BackT - PauseTime) / std::max(TravelTime, 0.001f), 0.0f, 1.0f);
 				Offset = -Overflow * (1.0f - EaseInOutCubic(MoveT));
 			}
-			TextRender()->Text(ClipRect.x + Offset, ClipRect.y + (ClipRect.h - UiTitleFont) * 0.5f, UiTitleFont, Title.c_str(), -1.0f);
+			TextRender()->Text(SnapTextX(ClipRect.x + Offset), SnapTextY(ClipRect.y + (ClipRect.h - UiTitleFont) * 0.5f), UiTitleFont, Title.c_str(), -1.0f);
 			Ui()->ClipDisable();
 		}
 		else
@@ -7789,38 +7806,43 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 	}
 	if(DrawLyricsTimerTab)
 	{
-		const CUIRect UiTimeTab = HudToUiRect(LyricsTimerTab, UiScreen, Width, Height);
-		const float TimerFont = LyricsBelowTimerFont(Scale, TextScale) * UiFontScale;
+		CUIRect UiTimeTab = HudToUiRect(LyricsTimerTab, UiScreen, Width, Height);
+		SnapTextRect(UiTimeTab);
+		const float TimerFont = SnapTextFont(LyricsBelowTimerFont(Scale, TextScale) * UiFontScale);
 		const float RowHeight = UiTimeTab.h / std::max(1, TimeRowCount);
 		int Row = 0;
 		TextRender()->TextColor(WithAlpha(ColorRGBA(1.0f, 1.0f, 1.0f, 1.0f), 0.92f * Visibility));
 		if(MusicTimeInFooter)
 		{
-			const CUIRect RowRect = {UiTimeTab.x, UiTimeTab.y + RowHeight * Row++, UiTimeTab.w, RowHeight};
+			CUIRect RowRect = {UiTimeTab.x, UiTimeTab.y + RowHeight * Row++, UiTimeTab.w, RowHeight};
+			SnapTextRect(RowRect);
 			Ui()->DoLabel(&RowRect, MusicPlayerCurrentTimeText(DisplayPositionMs, Snapshot).c_str(), TimerFont, TEXTALIGN_MC);
 		}
 		if(ShowServerTime)
 		{
-			const CUIRect RowRect = {UiTimeTab.x, UiTimeTab.y + RowHeight * Row++, UiTimeTab.w, RowHeight};
+			CUIRect RowRect = {UiTimeTab.x, UiTimeTab.y + RowHeight * Row++, UiTimeTab.w, RowHeight};
+			SnapTextRect(RowRect);
 			Ui()->DoLabel(&RowRect, ServerTimeText.c_str(), TimerFont, TEXTALIGN_MC);
 		}
 	}
 	if(ShowArtist)
 	{
 		TextRender()->TextColor(WithAlpha(MixColor(Palette.m_Light, ColorRGBA(0.78f, 0.81f, 0.86f, 1.0f), 0.35f), 0.94f * (NewStyle ? 1.0f : TextT) * Visibility));
-		Ui()->DoLabel(&UiArtistRect, Artist.c_str(), ArtistFont * UiFontScale, TEXTALIGN_MC, Props);
+		Ui()->DoLabel(&UiArtistRect, Artist.c_str(), SnapTextFont(ArtistFont * UiFontScale), TEXTALIGN_MC, Props);
 	}
 	if(!NewLyricsVisible)
 		m_pImpl->m_Lyrics.ResetAdvancedPairAnimation();
 	if(NewLyricsRows > 0)
 		m_pImpl->m_Lyrics.RenderFixedPair(TextRender(), Ui(), NewLyrics, UiCurrentLyricsRect, UiNextLyricsRect,
-			NewCurrentLyricsFont * UiFontScale, Delta, Visibility,
-			std::max(g_Config.m_AmfAnimDuration, 40), Props);
+			SnapTextFont(NewCurrentLyricsFont * UiFontScale), Delta, Visibility,
+			std::max(g_Config.m_AmfAnimDuration, 40), Props, UiPixelWidth, UiPixelHeight);
 	if(ShowSeekBar)
 	{
-		const float TimeFont = 1.35f * Scale * UiFontScale;
-		const CUIRect UiSeekTimeLeft = HudToUiRect(CurrentTimeRect, UiScreen, Width, Height);
-		const CUIRect UiSeekTimeRight = HudToUiRect(TotalTimeRect, UiScreen, Width, Height);
+		const float TimeFont = SnapTextFont(1.35f * Scale * UiFontScale);
+		CUIRect UiSeekTimeLeft = HudToUiRect(CurrentTimeRect, UiScreen, Width, Height);
+		CUIRect UiSeekTimeRight = HudToUiRect(TotalTimeRect, UiScreen, Width, Height);
+		SnapTextRect(UiSeekTimeLeft);
+		SnapTextRect(UiSeekTimeRight);
 		const std::string CurrentTime = MusicPlayerCurrentTimeText(SeekDisplayPositionMs, Snapshot);
 		const std::string TotalTime = AmfMusicPlayerControls::FormatTime(Snapshot.m_DurationMs);
 		TextRender()->TextColor(WithAlpha(ColorRGBA(0.88f, 0.91f, 0.96f, 1.0f), (Snapshot.m_CanSeek ? 0.9f : 0.52f) * Visibility * FullSizeSeekAlpha));
@@ -7830,7 +7852,8 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 	if(ShowVolume)
 	{
 		const CUIRect UiVolumeIconRect = HudToUiRect(VolumeIconRect, UiScreen, Width, Height);
-		const CUIRect UiVolumeValueRect = HudToUiRect(VolumeValueRect, UiScreen, Width, Height);
+		CUIRect UiVolumeValueRect = HudToUiRect(VolumeValueRect, UiScreen, Width, Height);
+		SnapTextRect(UiVolumeValueRect);
 		TextRender()->SetFontPreset(EFontPreset::ICON_FONT);
 		TextRender()->TextColor(WithAlpha(ColorRGBA(225.0f / 255.0f, 228.0f / 255.0f, 234.0f / 255.0f, 1.0f),
 			(VolumeValueAvailable ? 1.0f : 0.48f) * Visibility * FullSizeVolumeAlpha));
@@ -7840,7 +7863,7 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 		{
 			TextRender()->TextColor(WithAlpha(ColorRGBA(225.0f / 255.0f, 228.0f / 255.0f, 234.0f / 255.0f, 1.0f), Visibility * FullSizeVolumeAlpha));
 			const std::string VolumePercent = AmfMusicPlayerControls::FormatVolumePercent(VolumeValueAvailable, VolumeDisplayValue);
-			Ui()->DoLabel(&UiVolumeValueRect, VolumePercent.c_str(), 1.75f * Scale * UiFontScale, TEXTALIGN_MC);
+			Ui()->DoLabel(&UiVolumeValueRect, VolumePercent.c_str(), SnapTextFont(1.75f * Scale * UiFontScale), TEXTALIGN_MC);
 		}
 	}
 	auto RenderButtonIcon = [&](const CUIRect &Rect, const char *pIcon, bool Enabled, bool Hovered, float Alpha) {

@@ -670,39 +670,52 @@ CMusicPlayerLyrics::SFixedPair CMusicPlayerLyrics::CurrentFixedPair() const
 
 void CMusicPlayerLyrics::RenderFixedPair(ITextRender *pTextRender, CUi *pUi, const SFixedPair &Pair,
 	const CUIRect &FirstArea, const CUIRect &SecondArea, float FontSize, float Delta, float Visibility,
-	int AnimationDurationMs, const SLabelProperties &Props)
+	int AnimationDurationMs, const SLabelProperties &Props, float PixelWidth, float PixelHeight)
 {
 	if(pTextRender == nullptr || pUi == nullptr || Pair.m_pFirst == nullptr || Pair.m_FirstLineIndex < 0 ||
 		FirstArea.w <= 0.0f || FirstArea.h <= 0.0f)
 		return;
 	if(m_vColorSplits.capacity() < 3)
 		m_vColorSplits.reserve(3);
+	const auto Snap = [](float PixelSize, float Coordinate) {
+		return PixelSize > 0.0f ? roundf(Coordinate / PixelSize) * PixelSize : Coordinate;
+	};
+	const auto SnapArea = [&](const CUIRect &Area) {
+		const float Left = Snap(PixelWidth, Area.x);
+		const float Top = Snap(PixelHeight, Area.y);
+		const float Right = Snap(PixelWidth, Area.x + Area.w);
+		const float Bottom = Snap(PixelHeight, Area.y + Area.h);
+		return CUIRect{Left, Top, std::max(PixelWidth, Right - Left), std::max(PixelHeight, Bottom - Top)};
+	};
 
 	auto DrawUpcoming = [&](const SLine *pLine, const CUIRect &Area) {
 		if(pLine == nullptr || Area.w <= 0.0f || Area.h <= 0.0f)
 			return;
+		CUIRect TextArea = SnapArea(Area);
 		pTextRender->TextColor(LYRICS_UPCOMING_COLOR.WithAlpha(0.94f * Visibility));
-		pUi->DoLabel(&Area, pLine->m_Text.c_str(), FontSize, TEXTALIGN_MC, Props);
+		pUi->DoLabel(&TextArea, pLine->m_Text.c_str(), FontSize, TEXTALIGN_MC, Props);
 	};
 	auto DrawPassed = [&](const SLine *pLine, const CUIRect &Area) {
 		if(pLine == nullptr || Area.w <= 0.0f || Area.h <= 0.0f)
 			return;
+		CUIRect TextArea = SnapArea(Area);
 		pTextRender->TextColor(LYRICS_PASSED_COLOR);
-		pUi->DoLabel(&Area, pLine->m_Text.c_str(), FontSize, TEXTALIGN_MC, Props);
+		pUi->DoLabel(&TextArea, pLine->m_Text.c_str(), FontSize, TEXTALIGN_MC, Props);
 	};
 	auto DrawActive = [&](int LineIndex, int64_t PositionMs, const CUIRect &Area) {
 		if(LineIndex < 0 || LineIndex >= (int)m_vLines.size() || Area.w <= 0.0f || Area.h <= 0.0f)
 			return;
+		const CUIRect TextArea = SnapArea(Area);
 		EnsureLayout(pTextRender, FontSize, LineIndex);
 		if(!m_LayoutValid || m_vCharMetrics.empty())
 			return;
 
 		const float ProgressChars = LineProgress(LineIndex, PositionMs) * (float)m_vCharMetrics.size();
-		const float CenterX = Area.x + Area.w * 0.5f;
-		const float TextStartX = ComputeTextStartX(Area.x, Area.w, CenterX, PlayheadXInLine(ProgressChars));
-		const float GlyphOverflow = std::max(0.0f, (m_LayoutMaxCharacterHeight - Area.h) * 0.5f);
+		const float CenterX = TextArea.x + TextArea.w * 0.5f;
+		const float TextStartX = Snap(PixelWidth, ComputeTextStartX(TextArea.x, TextArea.w, CenterX, PlayheadXInLine(ProgressChars)));
+		const float GlyphOverflow = std::max(0.0f, (m_LayoutMaxCharacterHeight - TextArea.h) * 0.5f);
 		const float DescenderOverflow = std::max(0.0f, -m_LayoutMinCharacterBearingY);
-		CUIRect Clip = Area;
+		CUIRect Clip = TextArea;
 		Clip.y -= GlyphOverflow;
 		Clip.h += GlyphOverflow * 2.0f + DescenderOverflow;
 		pUi->ClipEnable(&Clip);
@@ -710,8 +723,8 @@ void CMusicPlayerLyrics::RenderFixedPair(ITextRender *pTextRender, CUi *pUi, con
 		CTextCursor Cursor;
 		Cursor.m_FontSize = FontSize;
 		Cursor.m_Flags = TEXTFLAG_RENDER;
-		const float TextY = Area.y + (Area.h - m_LayoutMaxCharacterHeight) * 0.5f -
-			(m_LayoutTextHeight - m_LayoutMaxCharacterHeight);
+		const float TextY = Snap(PixelHeight, TextArea.y + (TextArea.h - m_LayoutMaxCharacterHeight) * 0.5f -
+			(m_LayoutTextHeight - m_LayoutMaxCharacterHeight));
 		Cursor.SetPosition(vec2(TextStartX, TextY));
 		Cursor.m_vColorSplits = m_vColorSplits;
 		pTextRender->TextColor(LYRICS_UPCOMING_COLOR);
@@ -1241,7 +1254,8 @@ float CMusicPlayerLyrics::ComputeTextStartX(float AreaLeft, float AreaWidth, flo
 	return std::clamp(IdealStartX, MinStartX, MaxStartX);
 }
 
-void CMusicPlayerLyrics::Render(ITextRender *pTextRender, CUi *pUi, const CUIRect &Area, float FontSize, float Delta, float CountdownCenterX)
+void CMusicPlayerLyrics::Render(ITextRender *pTextRender, CUi *pUi, const CUIRect &Area, float FontSize, float Delta, float CountdownCenterX,
+	float PixelWidth, float PixelHeight)
 {
 	if(pTextRender == nullptr || pUi == nullptr || Area.w <= 0.0f || Area.h <= 0.0f)
 		return;
@@ -1310,6 +1324,9 @@ void CMusicPlayerLyrics::Render(ITextRender *pTextRender, CUi *pUi, const CUIRec
 
 	if(m_CurrentLineIndex == LINE_NONE)
 		return;
+	const auto Snap = [](float PixelSize, float Coordinate) {
+		return PixelSize > 0.0f ? roundf(Coordinate / PixelSize) * PixelSize : Coordinate;
+	};
 
 	EnsureLayout(pTextRender, FontSize, m_CurrentLineIndex);
 	if(!m_LayoutValid || m_vCharMetrics.empty())
@@ -1415,7 +1432,7 @@ void CMusicPlayerLyrics::Render(ITextRender *pTextRender, CUi *pUi, const CUIRec
 			CTextCursor Cursor;
 			Cursor.m_FontSize = FontSize;
 			Cursor.m_Flags = TEXTFLAG_RENDER;
-			Cursor.SetPosition(vec2(DrawX, Y));
+			Cursor.SetPosition(vec2(Snap(PixelWidth, DrawX), Snap(PixelHeight, Y)));
 			Cursor.m_vColorSplits = m_vColorSplits;
 			pTextRender->TextColor(LYRICS_UPCOMING_COLOR.WithAlpha(Alpha));
 			pTextRender->TextEx(&Cursor, pText, -1);

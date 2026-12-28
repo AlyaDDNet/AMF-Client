@@ -105,6 +105,13 @@ struct SAnimatedScalar
 	bool m_Initialized = false;
 };
 
+struct SExpansionAnimation
+{
+	float m_Value = 0.0f;
+	float m_Velocity = 0.0f;
+	bool m_Initialized = false;
+};
+
 // Player geometry always follows its own animation, independently of Smooth HUD.
 inline float AdvanceAnimatedScalar(SAnimatedScalar &Animation, float Target, float Delta, int DurationMs)
 {
@@ -136,6 +143,47 @@ inline float AdvanceAnimatedScalar(SAnimatedScalar &Animation, float Target, flo
 	return Animation.m_Value;
 }
 
+// Critically damped expansion keeps velocity through quick hover reversals.
+// Unlike restarting a smoothstep segment, changing direction does not inject a
+// stop at the reversal frame. The scalar still approaches exact endpoints.
+inline float AdvanceExpansionAnimation(SExpansionAnimation &Animation, float Current, float Target, float Delta, int DurationMs)
+{
+	if(!Animation.m_Initialized)
+	{
+		Animation.m_Value = std::clamp(Current, 0.0f, 1.0f);
+		Animation.m_Initialized = true;
+	}
+	Target = std::clamp(Target, 0.0f, 1.0f);
+	const float FrameDelta = std::min(std::max(Delta, 0.0f), 0.035f);
+	if(FrameDelta <= 0.0f)
+		return Animation.m_Value;
+
+	const float Duration = std::max(DurationMs, 40) / 1000.0f;
+	const float Omega = 4.0f / Duration;
+	const float Offset = Animation.m_Value - Target;
+	const float Temp = (Animation.m_Velocity + Omega * Offset) * FrameDelta;
+	const float Decay = expf(-Omega * FrameDelta);
+	const float NewOffset = (Offset + Temp) * Decay;
+	const float NewVelocity = (Animation.m_Velocity - Omega * Temp) * Decay;
+	const float NewValue = Target + NewOffset;
+	if((Target - Animation.m_Value) * (Target - NewValue) <= 0.0f)
+	{
+		Animation.m_Value = Target;
+		Animation.m_Velocity = 0.0f;
+	}
+	else
+	{
+		Animation.m_Value = std::clamp(NewValue, 0.0f, 1.0f);
+		Animation.m_Velocity = NewVelocity;
+	}
+	if(std::abs(Target - Animation.m_Value) < 0.0005f && std::abs(Animation.m_Velocity) < 0.005f)
+	{
+		Animation.m_Value = Target;
+		Animation.m_Velocity = 0.0f;
+	}
+	return Animation.m_Value;
+}
+
 inline float AdvanceExpansion(float Current, float Target, float Delta, int DurationMs)
 {
 	const float Duration = std::max(DurationMs, 40) / 1000.0f;
@@ -148,6 +196,33 @@ inline float ExpansionProgress(float Progress)
 {
 	Progress = std::clamp(Progress, 0.0f, 1.0f);
 	return Progress * Progress * (3.0f - 2.0f * Progress);
+}
+
+inline float StableTransitionFont(float CompactFont, float ExpandedFont, float TransitionProgress)
+{
+	(void)CompactFont;
+	(void)TransitionProgress;
+	return ExpandedFont;
+}
+
+inline SRect SnapRectToPixelGrid(float PixelWidth, float PixelHeight, const SRect &Rect)
+{
+	if(PixelWidth <= 0.0f || PixelHeight <= 0.0f)
+		return Rect;
+	const float Left = roundf(Rect.m_X / PixelWidth) * PixelWidth;
+	const float Top = roundf(Rect.m_Y / PixelHeight) * PixelHeight;
+	const float Right = roundf((Rect.m_X + Rect.m_W) / PixelWidth) * PixelWidth;
+	const float Bottom = roundf((Rect.m_Y + Rect.m_H) / PixelHeight) * PixelHeight;
+	const float Width = Rect.m_W > 0.0f ? std::max(PixelWidth, Right - Left) : 0.0f;
+	const float Height = Rect.m_H > 0.0f ? std::max(PixelHeight, Bottom - Top) : 0.0f;
+	return {Left, Top, Width, Height};
+}
+
+inline float SnapFontToPixelGrid(float PixelSize, float FontSize)
+{
+	if(PixelSize <= 0.0f || FontSize <= 0.0f)
+		return FontSize;
+	return std::max(PixelSize, roundf(FontSize / PixelSize) * PixelSize);
 }
 
 inline void SnapCenteredRectXToPixelGrid(float PixelWidth, float CenterX, float &X, float &W)
