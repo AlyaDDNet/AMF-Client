@@ -670,7 +670,7 @@ CMusicPlayerLyrics::SFixedPair CMusicPlayerLyrics::CurrentFixedPair() const
 
 void CMusicPlayerLyrics::RenderFixedPair(ITextRender *pTextRender, CUi *pUi, const SFixedPair &Pair,
 	const CUIRect &FirstArea, const CUIRect &SecondArea, float FontSize, float Delta, float Visibility,
-	int AnimationDurationMs, const SLabelProperties &Props, float PixelWidth, float PixelHeight)
+	int AnimationDurationMs, float PixelWidth, float PixelHeight)
 {
 	if(pTextRender == nullptr || pUi == nullptr || Pair.m_pFirst == nullptr || Pair.m_FirstLineIndex < 0 ||
 		FirstArea.w <= 0.0f || FirstArea.h <= 0.0f)
@@ -688,47 +688,66 @@ void CMusicPlayerLyrics::RenderFixedPair(ITextRender *pTextRender, CUi *pUi, con
 		return CUIRect{Left, Top, std::max(PixelWidth, Right - Left), std::max(PixelHeight, Bottom - Top)};
 	};
 
-	auto DrawUpcoming = [&](const SLine *pLine, const CUIRect &Area) {
-		if(pLine == nullptr || Area.w <= 0.0f || Area.h <= 0.0f)
-			return;
-		CUIRect TextArea = SnapArea(Area);
-		pTextRender->TextColor(LYRICS_UPCOMING_COLOR.WithAlpha(0.94f * Visibility));
-		pUi->DoLabel(&TextArea, pLine->m_Text.c_str(), FontSize, TEXTALIGN_MC, Props);
-	};
-	auto DrawPassed = [&](const SLine *pLine, const CUIRect &Area) {
-		if(pLine == nullptr || Area.w <= 0.0f || Area.h <= 0.0f)
-			return;
-		CUIRect TextArea = SnapArea(Area);
-		pTextRender->TextColor(LYRICS_PASSED_COLOR);
-		pUi->DoLabel(&TextArea, pLine->m_Text.c_str(), FontSize, TEXTALIGN_MC, Props);
-	};
-	auto DrawActive = [&](int LineIndex, int64_t PositionMs, const CUIRect &Area) {
+	auto DrawLine = [&](int LineIndex, const CUIRect &Area, int ColorMode, int64_t PositionMs) {
 		if(LineIndex < 0 || LineIndex >= (int)m_vLines.size() || Area.w <= 0.0f || Area.h <= 0.0f)
 			return;
 		const CUIRect TextArea = SnapArea(Area);
-		EnsureLayout(pTextRender, FontSize, LineIndex);
-		if(!m_LayoutValid || m_vCharMetrics.empty())
-			return;
+		const char *pText = m_vLines[LineIndex].m_Text.c_str();
+		float TextWidth = 0.0f;
+		float TextHeight = 0.0f;
+		float MaxCharacterHeight = 0.0f;
+		float MinCharacterBearingY = 0.0f;
+		if(ColorMode == 0)
+		{
+			EnsureLayout(pTextRender, FontSize, LineIndex);
+			if(!m_LayoutValid || m_vCharMetrics.empty())
+				return;
+			pText = m_LayoutText.c_str();
+			TextWidth = m_BaseLineWidth;
+			TextHeight = m_LayoutTextHeight;
+			MaxCharacterHeight = m_LayoutMaxCharacterHeight;
+			MinCharacterBearingY = m_LayoutMinCharacterBearingY;
+		}
+		else
+			TextWidth = CachedTextWidth(pTextRender, FontSize, pText, -1, -1.0f,
+				&TextHeight, &MaxCharacterHeight, &MinCharacterBearingY);
+		const float TextWidthLimit = AmfMusicLyricsLayoutPolicy::StableLineTextWidthLimit(TextArea.w, PixelWidth);
+		const bool NeedsEllipsis = AmfMusicLyricsLayoutPolicy::StableLineNeedsEllipsis(TextWidth, TextArea.w, PixelWidth);
+		if(NeedsEllipsis)
+			TextWidth = pTextRender->TextWidth(FontSize, pText, -1, TextWidthLimit, TEXTFLAG_ELLIPSIS_AT_END);
 
-		const float ProgressChars = LineProgress(LineIndex, PositionMs) * (float)m_vCharMetrics.size();
-		const float CenterX = TextArea.x + TextArea.w * 0.5f;
-		const float TextStartX = Snap(PixelWidth, ComputeTextStartX(TextArea.x, TextArea.w, CenterX, PlayheadXInLine(ProgressChars)));
-		const float GlyphOverflow = std::max(0.0f, (m_LayoutMaxCharacterHeight - TextArea.h) * 0.5f);
-		const float DescenderOverflow = std::max(0.0f, -m_LayoutMinCharacterBearingY);
+		const float TextStartX = AmfMusicLyricsLayoutPolicy::StableCenteredLineTextX(
+			TextArea.x, TextArea.w, TextWidth, PixelWidth);
+		const float GlyphOverflow = std::max(0.0f, (MaxCharacterHeight - TextArea.h) * 0.5f);
+		const float DescenderOverflow = std::max(0.0f, -MinCharacterBearingY);
 		CUIRect Clip = TextArea;
 		Clip.y -= GlyphOverflow;
 		Clip.h += GlyphOverflow * 2.0f + DescenderOverflow;
 		pUi->ClipEnable(&Clip);
-		BuildColorSplits(ProgressChars, 1.0f, m_vColorSplits);
+
+		if(ColorMode == 0)
+		{
+			const float ProgressChars = LineProgress(LineIndex, PositionMs) * (float)m_vCharMetrics.size();
+			BuildColorSplits(ProgressChars, 1.0f, m_vColorSplits);
+			pTextRender->TextColor(LYRICS_UPCOMING_COLOR);
+		}
+		else
+		{
+			const ColorRGBA TextColor = ColorMode == 1 ? LYRICS_UPCOMING_COLOR.WithAlpha(0.94f * Visibility) : LYRICS_PASSED_COLOR;
+			m_vColorSplits.clear();
+			m_vColorSplits.emplace_back(0, -1, TextColor);
+			pTextRender->TextColor(TextColor);
+		}
+
 		CTextCursor Cursor;
 		Cursor.m_FontSize = FontSize;
-		Cursor.m_Flags = TEXTFLAG_RENDER;
-		const float TextY = Snap(PixelHeight, TextArea.y + (TextArea.h - m_LayoutMaxCharacterHeight) * 0.5f -
-			(m_LayoutTextHeight - m_LayoutMaxCharacterHeight));
+		Cursor.m_Flags = TEXTFLAG_RENDER | (NeedsEllipsis ? TEXTFLAG_ELLIPSIS_AT_END : 0);
+		Cursor.m_LineWidth = NeedsEllipsis ? TextWidthLimit : -1.0f;
+		const float TextY = AmfMusicLyricsLayoutPolicy::StableLineTextY(
+			TextArea.y, TextArea.h, TextHeight, MaxCharacterHeight, PixelHeight);
 		Cursor.SetPosition(vec2(TextStartX, TextY));
 		Cursor.m_vColorSplits = m_vColorSplits;
-		pTextRender->TextColor(LYRICS_UPCOMING_COLOR);
-		pTextRender->TextEx(&Cursor, m_LayoutText.c_str(), -1);
+		pTextRender->TextEx(&Cursor, pText, -1);
 		pUi->ClipDisable();
 	};
 
@@ -741,23 +760,23 @@ void CMusicPlayerLyrics::RenderFixedPair(ITextRender *pTextRender, CUi *pUi, con
 		const int SecondIndex = FirstIndex + 1;
 		if(Completed)
 		{
-			DrawPassed(RenderPairData.m_pFirst, FirstLineArea);
-			DrawPassed(RenderPairData.m_pSecond, SecondLineArea);
+			DrawLine(FirstIndex, FirstLineArea, 2, RenderPairData.m_PositionMs);
+			DrawLine(SecondIndex, SecondLineArea, 2, RenderPairData.m_PositionMs);
 		}
 		else if(RenderPairData.m_ActiveLineIndex == FirstIndex)
 		{
-			DrawActive(FirstIndex, RenderPairData.m_PositionMs, FirstLineArea);
-			DrawUpcoming(RenderPairData.m_pSecond, SecondLineArea);
+			DrawLine(FirstIndex, FirstLineArea, 0, RenderPairData.m_PositionMs);
+			DrawLine(SecondIndex, SecondLineArea, 1, RenderPairData.m_PositionMs);
 		}
 		else if(RenderPairData.m_pSecond != nullptr && RenderPairData.m_ActiveLineIndex == SecondIndex)
 		{
-			DrawPassed(RenderPairData.m_pFirst, FirstLineArea);
-			DrawActive(SecondIndex, RenderPairData.m_PositionMs, SecondLineArea);
+			DrawLine(FirstIndex, FirstLineArea, 2, RenderPairData.m_PositionMs);
+			DrawLine(SecondIndex, SecondLineArea, 0, RenderPairData.m_PositionMs);
 		}
 		else
 		{
-			DrawUpcoming(RenderPairData.m_pFirst, FirstLineArea);
-			DrawUpcoming(RenderPairData.m_pSecond, SecondLineArea);
+			DrawLine(FirstIndex, FirstLineArea, 1, RenderPairData.m_PositionMs);
+			DrawLine(SecondIndex, SecondLineArea, 1, RenderPairData.m_PositionMs);
 		}
 	};
 

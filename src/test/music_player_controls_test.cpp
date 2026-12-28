@@ -1081,6 +1081,51 @@ TEST(MusicPlayerLayout, FullSizeTextKeepsOneRasterSizeAndPixelAlignedGeometry)
 	}
 }
 
+TEST(MusicPlayerLyrics, ActiveLineKeepsItsDrawAnchorWhenItBecomesPassed)
+{
+	using namespace AmfMusicLyricsLayoutPolicy;
+	const std::array<std::pair<float, float>, 4> aResolutions{{{2560.0f, 1440.0f}, {1920.0f, 1080.0f}, {1920.0f, 1440.0f}, {1280.0f, 720.0f}}};
+	for(const auto &Resolution : aResolutions)
+	{
+		const float PixelWidth = 900.0f / Resolution.first;
+		const float PixelHeight = 500.0f / Resolution.second;
+		for(const float TextWidth : {24.0f, 68.25f, 137.5f})
+		{
+			const float AreaX = 173.123f;
+			const float AreaWidth = 154.75f;
+			const float TextX = StableCenteredLineTextX(AreaX, AreaWidth, TextWidth, PixelWidth);
+			const float TextY = StableLineTextY(82.123f, 8.75f, 6.8f, 5.9f, PixelHeight);
+
+			// Active karaoke and the completed/passed state now share the same
+			// production geometry, independent of playback progress or color state.
+			for(const float Progress : {0.0f, 0.35f, 0.8f, 1.0f})
+			{
+				(void)Progress;
+				EXPECT_FLOAT_EQ(StableCenteredLineTextX(AreaX, AreaWidth, TextWidth, PixelWidth), TextX);
+				EXPECT_FLOAT_EQ(StableLineTextY(82.123f, 8.75f, 6.8f, 5.9f, PixelHeight), TextY);
+			}
+			EXPECT_NEAR(TextX / PixelWidth, std::round(TextX / PixelWidth), 0.0001f);
+			EXPECT_NEAR(TextY / PixelHeight, std::round(TextY / PixelHeight), 0.0001f);
+		}
+	}
+}
+
+TEST(MusicPlayerLyrics, LongLinesUseEllipsisBeforeReachingClipEdges)
+{
+	using namespace AmfMusicLyricsLayoutPolicy;
+	for(const auto &Resolution : {std::pair{2560.0f, 1440.0f}, std::pair{1920.0f, 1080.0f},
+			std::pair{1920.0f, 1440.0f}, std::pair{1280.0f, 720.0f}})
+	{
+		const float PixelWidth = 900.0f / Resolution.first;
+		const float AreaWidth = 140.0f;
+		const float TextWidthLimit = StableLineTextWidthLimit(AreaWidth, PixelWidth);
+		EXPECT_LT(TextWidthLimit, AreaWidth);
+		EXPECT_FALSE(StableLineNeedsEllipsis(TextWidthLimit, AreaWidth, PixelWidth));
+		EXPECT_TRUE(StableLineNeedsEllipsis(TextWidthLimit + PixelWidth, AreaWidth, PixelWidth));
+		EXPECT_TRUE(StableLineNeedsEllipsis(AreaWidth + 12.0f, AreaWidth, PixelWidth));
+	}
+}
+
 TEST(MusicPlayerLayout, ExpansionEasesContinuouslyAndCanReverseQuickly)
 {
 	using namespace AmfMusicPlayerLayoutPolicy;

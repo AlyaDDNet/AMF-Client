@@ -8,6 +8,7 @@
 #include <game/client/ui_rect.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstdint>
 #include <memory>
@@ -37,6 +38,32 @@ namespace AmfMusicLyricsPolicy
 inline bool HasResolvableTrack(bool HasTitle, bool HasArtist, bool HasLocalSyncedLyrics)
 {
 	return HasTitle && (HasArtist || HasLocalSyncedLyrics);
+}
+}
+
+namespace AmfMusicLyricsLayoutPolicy
+{
+inline float StableCenteredLineTextX(float AreaX, float AreaWidth, float TextWidth, float PixelWidth)
+{
+	const float X = AreaX + (AreaWidth - TextWidth) * 0.5f;
+	return PixelWidth > 0.0f ? std::round(X / PixelWidth) * PixelWidth : X;
+}
+
+inline float StableLineTextWidthLimit(float AreaWidth, float PixelWidth)
+{
+	const float EdgePadding = PixelWidth > 0.0f ? PixelWidth * 1.5f : 0.0f;
+	return std::max(0.0f, AreaWidth - EdgePadding * 2.0f);
+}
+
+inline bool StableLineNeedsEllipsis(float TextWidth, float AreaWidth, float PixelWidth)
+{
+	return TextWidth > StableLineTextWidthLimit(AreaWidth, PixelWidth) + 0.001f;
+}
+
+inline float StableLineTextY(float AreaY, float AreaHeight, float TextHeight, float MaxCharacterHeight, float PixelHeight)
+{
+	const float Y = AreaY + (AreaHeight - MaxCharacterHeight) * 0.5f - (TextHeight - MaxCharacterHeight);
+	return PixelHeight > 0.0f ? std::round(Y / PixelHeight) * PixelHeight : Y;
 }
 }
 
@@ -101,7 +128,7 @@ public:
 		float PixelWidth = 0.0f, float PixelHeight = 0.0f);
 	void RenderFixedPair(ITextRender *pTextRender, CUi *pUi, const SFixedPair &Pair,
 		const CUIRect &FirstArea, const CUIRect &SecondArea, float FontSize, float Delta, float Visibility,
-		int AnimationDurationMs, const SLabelProperties &Props, float PixelWidth = 0.0f, float PixelHeight = 0.0f);
+		int AnimationDurationMs, float PixelWidth = 0.0f, float PixelHeight = 0.0f);
 
 private:
 	// Display index: -99 = none, negative values = fallback/countdown, >=0 = lyric line.

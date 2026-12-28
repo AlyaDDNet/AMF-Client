@@ -5517,7 +5517,9 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 		CUIRect KogContent;
 		KogCard.Margin(8.0f, &KogContent);
 		KogContent.HSplitTop(HeadlineHeight, &Label, &KogContent);
-		Ui()->DoLabel(&Label, TCLocalize("KoG.tw Player Statistics", "AMF Client"), HeadlineFontSize, TEXTALIGN_ML);
+		CUIRect KogTitle = Label;
+		DrawRunStatisticsBetaBadge(Graphics(), Ui(), TextRender(), &KogTitle, MarginSmall);
+		Ui()->DoLabel(&KogTitle, TCLocalize("KoG.tw Player Statistics", "AMF Client"), HeadlineFontSize, TEXTALIGN_ML);
 		KogContent.HSplitTop(MarginExtraSmall, nullptr, &KogContent);
 		CUIRect KogInputRow, NicknameLabel, KogInputArea, KogInput, KogSearch;
 		KogContent.HSplitTop(LineSize, &KogInputRow, &KogContent);

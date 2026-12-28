@@ -7835,7 +7835,7 @@ void CMusicPlayer::RenderMusicPlayer(bool ForcePreview)
 	if(NewLyricsRows > 0)
 		m_pImpl->m_Lyrics.RenderFixedPair(TextRender(), Ui(), NewLyrics, UiCurrentLyricsRect, UiNextLyricsRect,
 			SnapTextFont(NewCurrentLyricsFont * UiFontScale), Delta, Visibility,
-			std::max(g_Config.m_AmfAnimDuration, 40), Props, UiPixelWidth, UiPixelHeight);
+			std::max(g_Config.m_AmfAnimDuration, 40), UiPixelWidth, UiPixelHeight);
 	if(ShowSeekBar)
 	{
 		const float TimeFont = SnapTextFont(1.35f * Scale * UiFontScale);
