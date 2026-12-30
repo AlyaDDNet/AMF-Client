@@ -1,6 +1,6 @@
 <div align="center">
 
-# AMF Client — Nova Edition
+# AMF Client 2.1 — Nova Edition
 
 ### Comfort. Control. Quality.
 
