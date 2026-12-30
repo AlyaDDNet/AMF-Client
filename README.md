@@ -10,7 +10,7 @@
 [![GitHub Downloads](https://img.shields.io/github/downloads/AlyaDDNet/AMF-Client/total?label=Downloads)](https://github.com/AlyaDDNet/AMF-Client/releases)
 [![GitHub Stars](https://img.shields.io/github/stars/AlyaDDNet/AMF-Client?style=flat&label=Stars)](https://github.com/AlyaDDNet/AMF-Client/stargazers)
 
-**[Download AMF Client](https://github.com/AlyaDDNet/AMF-Client/releases/latest)** · **[Official Website](https://alyaddnet.github.io/amfclient/)** · **[Source Code](https://github.com/AlyaDDNet/AMF-Client)**
+**[Download AMF Client 2.1](https://github.com/AlyaDDNet/AMF-Client/releases/tag/v2.1.0)** · **[Official Website](https://alyaddnet.github.io/amfclient/)** · **[Discord](https://discord.gg/AMdcSWnUuG)** · **[Source Code](https://github.com/AlyaDDNet/AMF-Client/tree/fd8047d7915729b537222866d7b71d3cb929e99b)**
 
 </div>
 
@@ -22,7 +22,7 @@
 
 Whether you're practicing difficult maps, playing with a team, or adjusting the client to your preferences, AMF Client aims to make the experience more comfortable and informative.
 
-> **Version note:** The public release and the current development source may differ. Features under active development are not necessarily included in the [latest published download](https://github.com/AlyaDDNet/AMF-Client/releases/latest).
+> **v2.1.0 source:** [`fd8047d7915729b537222866d7b71d3cb929e99b`](https://github.com/AlyaDDNet/AMF-Client/tree/fd8047d7915729b537222866d7b71d3cb929e99b).
 
 ## Key Features
 
@@ -57,14 +57,25 @@ Includes performance-oriented settings and client refinements intended to improv
 
 ## Download & Installation
 
-**Get the latest public version:** [AMF Client Releases](https://github.com/AlyaDDNet/AMF-Client/releases/latest)
+Download the AMF Client 2.1.0 Nova Edition package for your platform:
 
-1. Open the latest release page.
-2. Download the Windows Portable archive provided for that release.
-3. Extract the archive to a folder of your choice.
-4. Launch the client executable included in the extracted package.
+- [Windows x64 Portable ZIP](https://github.com/AlyaDDNet/AMF-Client/releases/download/v2.1.0/AMFClient-2.1.0-Nova-Windows-x64-Release-Portable.zip)
+- [Linux x86_64 Portable TAR.GZ](https://github.com/AlyaDDNet/AMF-Client/releases/download/v2.1.0/AMFClient-2.1.0-Nova-Linux-x86_64-Release-Portable.tar.gz)
+- [Android Universal APK](https://github.com/AlyaDDNet/AMF-Client/releases/download/v2.1.0/AMFClient-2.1.0-Nova-Android-Universal-Release.apk)
 
-> **Important:** Download AMF Client from the official repository or its linked website. Local development builds can contain newer changes than the public release.
+### Windows
+
+Download and extract the Portable ZIP, then launch `DDNet.exe` from the extracted folder.
+
+### Linux
+
+Download and extract the x86_64 TAR.GZ, then start the included `DDNet` launcher from the extracted client directory. Keep the launcher and packaged runtime files together.
+
+### Android
+
+Download and install the Universal APK on an Android device. The APK is for Android only and cannot be installed on iPhone or iPad.
+
+For source and release details, see the [v2.1.0 release](https://github.com/AlyaDDNet/AMF-Client/releases/tag/v2.1.0).
 
 ## Screenshots
 
@@ -96,7 +107,7 @@ cmake --build build --config Release --target game-client game-server amfclient-
 
 Vulkan builds require the Vulkan SDK, including `glslangValidator`. If it is unavailable, configure with `-DVULKAN=OFF` instead. Available targets and dependencies can vary with the source revision and local toolchain.
 
-For Linux and macOS build prerequisites, refer to [docs/BUILDING.md](docs/BUILDING.md) and the relevant CMake configuration. **A successful source build is not a promise that an official binary is currently published for that platform.**
+For Linux build prerequisites, refer to [docs/BUILDING.md](docs/BUILDING.md). AMF Client 2.1.0 also provides a published Linux x86_64 Portable package and an Android Universal APK.
 
 ## Credits & Acknowledgments
 
@@ -124,6 +135,7 @@ Copyright © 2026 alya? — applicable rights and terms are described in the rel
 - [AMF Client GitHub Repository](https://github.com/AlyaDDNet/AMF-Client)
 - [AMF Client Releases](https://github.com/AlyaDDNet/AMF-Client/releases)
 - [AMF Client Website](https://alyaddnet.github.io/amfclient/)
+- [AMF Client Discord](https://discord.gg/AMdcSWnUuG)
 - [DDNet Official Website](https://ddnet.org/)
 - [DDNet Source Code](https://github.com/ddnet/ddnet)
 - [BestClient Website](https://bestclient.fun/)
