@@ -8,14 +8,20 @@ from pathlib import Path
 
 repo_root = Path(__file__).resolve().parent.parent
 git_executable = sys.argv[2] if len(sys.argv) > 2 else "git"
+git_environment = os.environ.copy()
+for name in tuple(git_environment):
+    if name == "GIT_CONFIG_COUNT" or re.fullmatch(r"GIT_CONFIG_(?:KEY|VALUE)_\d+", name):
+        del git_environment[name]
 try:
     full_hash = subprocess.check_output(
         [git_executable, "-C", str(repo_root), "rev-parse", "--verify", "HEAD^{commit}"],
+        env=git_environment,
         stderr=subprocess.PIPE,
         text=True,
     ).strip().lower()
     git_hash = subprocess.check_output(
         [git_executable, "-C", str(repo_root), "rev-parse", "--short=32", "HEAD"],
+        env=git_environment,
         stderr=subprocess.PIPE,
         text=True,
     ).strip().lower()
