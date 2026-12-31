@@ -21,6 +21,7 @@
 #include <game/client/components/scoreboard.h>
 #include <game/client/gameclient.h>
 #include <game/client/components/tclient/amf_aspect_ratio_policy.h>
+#include <game/client/components/tclient/fast_input_lifecycle.h>
 #include <game/collision.h>
 #include <game/localization.h>
 
@@ -460,8 +461,7 @@ int CControls::SnapInput(int *pData)
 	}
 	else
 	{
-		m_FastInputHookAction = false;
-		m_FastInputFireAction = false;
+		AmfFastInputLifecycle::ResetActionFlags(m_FastInputHookAction, m_FastInputFireAction);
 
 		vec2 Target = m_aMousePos[g_Config.m_ClDummy];
 
@@ -927,50 +927,27 @@ bool CControls::CheckNewInput()
 			ApplyInputDebounce(Dummy, TestInput);
 		}
 
-		if(m_aFastInput[Dummy].m_Direction != TestInput.m_Direction)
-			NewInput[Dummy] = true;
-		if(m_aFastInput[Dummy].m_Hook != TestInput.m_Hook)
-			NewInput[Dummy] = true;
-		if(m_aFastInput[Dummy].m_Fire != TestInput.m_Fire)
-			NewInput[Dummy] = true;
-		if(m_aFastInput[Dummy].m_Jump != TestInput.m_Jump)
-			NewInput[Dummy] = true;
-		if(m_aFastInput[Dummy].m_NextWeapon != TestInput.m_NextWeapon)
-			NewInput[Dummy] = true;
-		if(m_aFastInput[Dummy].m_PrevWeapon != TestInput.m_PrevWeapon)
-			NewInput[Dummy] = true;
-		if(m_aFastInput[Dummy].m_WantedWeapon != TestInput.m_WantedWeapon)
+		if(AmfFastInputLifecycle::HasDiscreteInputChanged(m_aFastInput[Dummy], TestInput))
 			NewInput[Dummy] = true;
 
 		// Before the hook input is sent, allow its aim to be repredicted on mouse movement.
-		const bool RefreshHookAim = g_Config.m_TcFastInputRepredictHook && !g_Config.m_ClSubTickAiming &&
-			Dummy == g_Config.m_ClDummy && TestInput.m_Hook && !m_aLastData[Dummy].m_Hook;
-		bool SetMousePos = RefreshHookAim;
+		const bool RefreshHookAim = AmfFastInputLifecycle::ShouldRefreshHookAim(
+			g_Config.m_TcFastInputRepredictHook, g_Config.m_ClSubTickAiming, Dummy, g_Config.m_ClDummy,
+			TestInput.m_Hook != 0, m_aLastData[Dummy].m_Hook != 0);
 		// We need to be careful about how we manage the mouse position to avoid mispredicted hooks and fires
 		// on the first tick that they activate before we know what mouse position we actually sent to the server
-		if(Dummy == g_Config.m_ClDummy)
-		{
-			if(m_aFastInput[Dummy].m_Hook == 0 && TestInput.m_Hook == 1)
-			{
-				m_FastInputHookAction = true;
-				SetMousePos = true;
-			}
-			if(m_aFastInput[Dummy].m_Fire != TestInput.m_Fire && TestInput.m_Fire % 2 == 1)
-			{
-				m_FastInputFireAction = true;
-				SetMousePos = true;
-			}
-			if(!m_FastInputHookAction && !m_FastInputFireAction)
-			{
-				SetMousePos = true;
-			}
-		}
+		const bool SetMousePos = AmfFastInputLifecycle::ShouldSetMousePosition(
+			Dummy == g_Config.m_ClDummy,
+			m_aFastInput[Dummy].m_Hook == 0 && TestInput.m_Hook == 1,
+			m_aFastInput[Dummy].m_Fire != TestInput.m_Fire && TestInput.m_Fire % 2 == 1,
+			m_FastInputHookAction, m_FastInputFireAction, RefreshHookAim);
 
 		if(SetMousePos)
 		{
 			TestInput.m_TargetX = (int)m_aMousePos[Dummy].x;
 			TestInput.m_TargetY = (int)m_aMousePos[Dummy].y;
-			if(RefreshHookAim && (TestInput.m_TargetX != m_aFastInput[Dummy].m_TargetX || TestInput.m_TargetY != m_aFastInput[Dummy].m_TargetY))
+			if(AmfFastInputLifecycle::ShouldRepredictHookAim(RefreshHookAim, TestInput.m_TargetX, TestInput.m_TargetY,
+				m_aFastInput[Dummy].m_TargetX, m_aFastInput[Dummy].m_TargetY))
 				NewInput[Dummy] = true;
 		}
 		else

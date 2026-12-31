@@ -68,7 +68,7 @@ static_assert(std::size(s_aExpectedAmf) == 363); // Includes the own cat animati
 #else
 static_assert(std::size(s_aExpectedAmf) == 362); // cl_impact_history_preview remains debug-only.
 #endif
-static_assert(std::size(s_aExpectedTClient) == 185);
+static_assert(std::size(s_aExpectedTClient) == 186);
 
 void CollectConfigVariable(const SConfigVariable *pVariable, void *pUserData)
 {

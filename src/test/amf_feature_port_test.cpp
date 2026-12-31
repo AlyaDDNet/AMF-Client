@@ -11,6 +11,7 @@
 #include <game/client/components/tclient/amf_aspect_ratio_policy.h>
 #include <game/client/components/tclient/amf_translate_policy.h>
 #include <game/client/components/tclient/amf_bestclient_port_policy.h>
+#include <game/client/components/tclient/fast_input_lifecycle.h>
 #include <game/client/components/tclient/amf_pickup_visual_policy.h>
 #include <game/client/components/tclient/amf_fps_display_policy.h>
 #include <game/client/components/tclient/warlist_algorithms.h>
@@ -200,6 +201,75 @@ TEST(AmfBestClientPort, FastInputRepredictsOnlyWhenInputChanges)
 	EXPECT_FALSE(Checked);
 	EXPECT_FALSE(AmfBestClientPortPolicy::ShouldRepredictFastInput(true, [] { return false; }));
 	EXPECT_TRUE(AmfBestClientPortPolicy::ShouldRepredictFastInput(true, [] { return true; }));
+}
+
+TEST(AmfFastInputLifecycle, ActionFlagsResetAndHeldInputsKeepTheirCapturedAim)
+{
+	bool HookAction = false;
+	bool FireAction = false;
+
+	EXPECT_TRUE(AmfFastInputLifecycle::ShouldSetMousePosition(true, true, false, HookAction, FireAction, false));
+	EXPECT_TRUE(HookAction);
+	EXPECT_FALSE(AmfFastInputLifecycle::ShouldSetMousePosition(true, false, false, HookAction, FireAction, false));
+
+	AmfFastInputLifecycle::ResetActionFlags(HookAction, FireAction);
+	EXPECT_FALSE(HookAction);
+	EXPECT_FALSE(FireAction);
+	EXPECT_TRUE(AmfFastInputLifecycle::ShouldSetMousePosition(true, false, false, HookAction, FireAction, false));
+
+	EXPECT_TRUE(AmfFastInputLifecycle::ShouldSetMousePosition(true, false, true, HookAction, FireAction, false));
+	EXPECT_TRUE(FireAction);
+	EXPECT_FALSE(AmfFastInputLifecycle::ShouldSetMousePosition(true, false, false, HookAction, FireAction, false));
+
+	AmfFastInputLifecycle::ResetActionFlags(HookAction, FireAction);
+	EXPECT_FALSE(HookAction);
+	EXPECT_FALSE(FireAction);
+	EXPECT_TRUE(AmfFastInputLifecycle::ShouldSetMousePosition(true, false, false, HookAction, FireAction, false));
+}
+
+TEST(AmfFastInputLifecycle, HookAimRefreshRequiresEnabledLocalFirstHookWithoutSubTickAiming)
+{
+	EXPECT_TRUE(AmfFastInputLifecycle::ShouldRefreshHookAim(true, false, 0, 0, true, false));
+	EXPECT_FALSE(AmfFastInputLifecycle::ShouldRefreshHookAim(false, false, 0, 0, true, false));
+	EXPECT_FALSE(AmfFastInputLifecycle::ShouldRefreshHookAim(true, true, 0, 0, true, false));
+	EXPECT_FALSE(AmfFastInputLifecycle::ShouldRefreshHookAim(true, false, 1, 0, true, false));
+	EXPECT_FALSE(AmfFastInputLifecycle::ShouldRefreshHookAim(true, false, 0, 0, false, false));
+	EXPECT_FALSE(AmfFastInputLifecycle::ShouldRefreshHookAim(true, false, 0, 0, true, true));
+}
+
+TEST(AmfFastInputLifecycle, CursorMovementRepredictsOnlyChangedHookAim)
+{
+	EXPECT_FALSE(AmfFastInputLifecycle::ShouldRepredictHookAim(false, 120, 0, 100, 0));
+	EXPECT_FALSE(AmfFastInputLifecycle::ShouldRepredictHookAim(true, 100, 0, 100, 0));
+	EXPECT_TRUE(AmfFastInputLifecycle::ShouldRepredictHookAim(true, 120, 0, 100, 0));
+	EXPECT_TRUE(AmfFastInputLifecycle::ShouldRepredictHookAim(true, 100, 20, 100, 0));
+}
+
+TEST(AmfFastInputLifecycle, WeaponChangesRemainDiscreteFastInputChanges)
+{
+	struct CInputState
+	{
+		int m_Direction = 0;
+		int m_Hook = 0;
+		int m_Fire = 0;
+		int m_Jump = 0;
+		int m_NextWeapon = 0;
+		int m_PrevWeapon = 0;
+		int m_WantedWeapon = 0;
+	};
+
+	CInputState FastInput;
+	CInputState TestInput;
+	EXPECT_FALSE(AmfFastInputLifecycle::HasDiscreteInputChanged(FastInput, TestInput));
+
+	TestInput.m_NextWeapon = 1;
+	EXPECT_TRUE(AmfFastInputLifecycle::HasDiscreteInputChanged(FastInput, TestInput));
+	TestInput = FastInput;
+	TestInput.m_PrevWeapon = 1;
+	EXPECT_TRUE(AmfFastInputLifecycle::HasDiscreteInputChanged(FastInput, TestInput));
+	TestInput = FastInput;
+	TestInput.m_WantedWeapon = 5;
+	EXPECT_TRUE(AmfFastInputLifecycle::HasDiscreteInputChanged(FastInput, TestInput));
 }
 
 TEST(AmfBestClientPort, ConfiguredInputRepredictionPreservesSaikoPlusLegacyPolicy)

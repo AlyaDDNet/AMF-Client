@@ -3105,6 +3105,7 @@ if(CLIENT)
     components/tclient/custom_communities.cpp
     components/tclient/custom_communities.h
     components/tclient/data_version.h
+    components/tclient/fast_input_lifecycle.h
     components/tclient/fast_practice.cpp
     components/tclient/fast_practice.h
     components/tclient/impact/impact_checkpoint_policy.h
