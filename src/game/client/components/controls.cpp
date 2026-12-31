@@ -460,6 +460,9 @@ int CControls::SnapInput(int *pData)
 	}
 	else
 	{
+		m_FastInputHookAction = false;
+		m_FastInputFireAction = false;
+
 		vec2 Target = m_aMousePos[g_Config.m_ClDummy];
 
 		if(g_Config.m_ClSubTickAiming && m_aMousePosOnAction[g_Config.m_ClDummy] != vec2(0.0f, 0.0f))
@@ -939,7 +942,10 @@ bool CControls::CheckNewInput()
 		if(m_aFastInput[Dummy].m_WantedWeapon != TestInput.m_WantedWeapon)
 			NewInput[Dummy] = true;
 
-		bool SetMousePos = false;
+		// Before the hook input is sent, allow its aim to be repredicted on mouse movement.
+		const bool RefreshHookAim = g_Config.m_TcFastInputRepredictHook && !g_Config.m_ClSubTickAiming &&
+			Dummy == g_Config.m_ClDummy && TestInput.m_Hook && !m_aLastData[Dummy].m_Hook;
+		bool SetMousePos = RefreshHookAim;
 		// We need to be careful about how we manage the mouse position to avoid mispredicted hooks and fires
 		// on the first tick that they activate before we know what mouse position we actually sent to the server
 		if(Dummy == g_Config.m_ClDummy)
@@ -964,6 +970,8 @@ bool CControls::CheckNewInput()
 		{
 			TestInput.m_TargetX = (int)m_aMousePos[Dummy].x;
 			TestInput.m_TargetY = (int)m_aMousePos[Dummy].y;
+			if(RefreshHookAim && (TestInput.m_TargetX != m_aFastInput[Dummy].m_TargetX || TestInput.m_TargetY != m_aFastInput[Dummy].m_TargetY))
+				NewInput[Dummy] = true;
 		}
 		else
 		{
