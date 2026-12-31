@@ -92,6 +92,7 @@ TEST(LocalizationRuntime, AmfLabelsResolveFromStagedRuntimeCatalogs)
 	const char *pCatStyleKey = "Cat Style";
 	const char *pCatClassicKey = "Classic";
 	const char *pCatLunarKey = "Lunar";
+	const char *pCatFestiveKey = "Festive";
 
 	CLocalizationDatabase English;
 	EXPECT_STREQ(Lookup(English, pSpotifyKey, "AMF Client"), "Low Priority Spotify | SoundCloud");
@@ -100,6 +101,7 @@ TEST(LocalizationRuntime, AmfLabelsResolveFromStagedRuntimeCatalogs)
 	EXPECT_STREQ(Lookup(English, pCatStyleKey, "AMF Client"), pCatStyleKey);
 	EXPECT_STREQ(Lookup(English, pCatClassicKey, "AMF Client"), pCatClassicKey);
 	EXPECT_STREQ(Lookup(English, pCatLunarKey, "AMF Client"), pCatLunarKey);
+	EXPECT_STREQ(Lookup(English, pCatFestiveKey, "AMF Client Cat Style"), pCatFestiveKey);
 
 	for(const auto &[pLanguage, pSpotify, pDiscord, pHooks, pEffects] : {
 		std::tuple<const char *, const char *, const char *, const char *, const char *>{
@@ -125,6 +127,12 @@ TEST(LocalizationRuntime, AmfLabelsResolveFromStagedRuntimeCatalogs)
 		EXPECT_STREQ(Lookup(Database, pCatStyleKey, "AMF Client"), pCatStyle);
 		EXPECT_STREQ(Lookup(Database, pCatClassicKey, "AMF Client Cat Style"), pCatClassic);
 		EXPECT_STREQ(Lookup(Database, pCatLunarKey, "AMF Client Cat Style"), pCatLunar);
+		const char *pCatFestive = pLanguage == std::string("russian") ? "Праздничный" : "Святковий";
+		EXPECT_STREQ(Lookup(Database, pCatFestiveKey, "AMF Client Cat Style"), pCatFestive);
+
+		const std::string TClientPath = std::string("data/tclient/languages/") + pLanguage + ".txt";
+		ASSERT_TRUE(Database.Load(TClientPath.c_str(), pStorage.get(), nullptr)) << TClientPath;
+		EXPECT_STREQ(Lookup(Database, pCatFestiveKey, "AMF Client Cat Style"), pCatFestive);
 	}
 }
 

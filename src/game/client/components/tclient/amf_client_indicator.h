@@ -29,10 +29,14 @@ public:
 
 private:
 	bool UseLunarTexture() const;
+	bool UseFestiveTexture() const;
 	IGraphics::CTextureHandle m_ClassicTexture;
 	IGraphics::CTextureHandle m_LunarTexture;
+	IGraphics::CTextureHandle m_FestiveTexture;
 	float m_LunarAspect = 1.0f;
 	vec2 m_LunarTexelInset = vec2(0.0f, 0.0f);
+	float m_FestiveAspect = 1.0f;
+	vec2 m_FestiveTexelInset = vec2(0.0f, 0.0f);
 	mutable bool m_aDebugRenderedWorld[MAX_CLIENTS];
 };
 

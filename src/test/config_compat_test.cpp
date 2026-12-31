@@ -431,21 +431,24 @@ TEST(ConfigCompatibility, HookTipSettingDefaultsOnAndPersistsWhenDisabled)
 	Rig.CleanupTestFilesOnSuccess();
 }
 
-TEST(ConfigCompatibility, IndicatorCatStyleDefaultsClassicAndPersistsAcrossRestart)
+TEST(ConfigCompatibility, IndicatorCatStyleDefaultsFestiveAndPreservesSavedStylesAcrossRestart)
 {
 	CConfigTestRig Rig;
 	ASSERT_TRUE(Rig.Ready());
-	EXPECT_EQ(DefaultConfig::AmfClientIndicatorCatStyle, 0);
+	EXPECT_EQ(DefaultConfig::AmfClientIndicatorCatStyle, 2);
 
-	g_Config.m_AmfClientIndicatorCatStyle = 1;
-	ASSERT_TRUE(Rig.ConfigManager()->Save());
-	const std::string Saved = ReadStorageFile(Rig.Storage(), "settings_amfclient.cfg");
-	ASSERT_NE(Saved.find("amf_client_indicator_cat_style 1"), std::string::npos);
+	for(const int Style : {0, 1})
+	{
+		g_Config.m_AmfClientIndicatorCatStyle = Style;
+		ASSERT_TRUE(Rig.ConfigManager()->Save());
+		const std::string Saved = ReadStorageFile(Rig.Storage(), "settings_amfclient.cfg");
+		ASSERT_NE(Saved.find("amf_client_indicator_cat_style " + std::to_string(Style)), std::string::npos);
 
-	g_Config.m_AmfClientIndicatorCatStyle = 0;
-	Rig.Restart();
-	ASSERT_TRUE(Rig.LoadAllConfigDomains());
-	EXPECT_EQ(g_Config.m_AmfClientIndicatorCatStyle, 1);
+		g_Config.m_AmfClientIndicatorCatStyle = 0;
+		Rig.Restart();
+		ASSERT_TRUE(Rig.LoadAllConfigDomains());
+		EXPECT_EQ(g_Config.m_AmfClientIndicatorCatStyle, Style);
+	}
 	Rig.CleanupTestFilesOnSuccess();
 }
 

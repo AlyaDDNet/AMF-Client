@@ -6104,7 +6104,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			CUIRect CatStyleLabel, CatStyleDropDown;
 			Button.VSplitLeft(std::min(175.0f, Button.w * 0.45f), &CatStyleLabel, &CatStyleDropDown);
 			Ui()->DoLabel(&CatStyleLabel, TCLocalize("Cat Style", "AMF Client"), 12.0f, TEXTALIGN_ML);
-			std::array<const char *, 2> aIndicatorCatStyleNames = {TCLocalize("Classic", "AMF Client Cat Style"), TCLocalize("Lunar", "AMF Client Cat Style")};
+			std::array<const char *, 3> aIndicatorCatStyleNames = {TCLocalize("Classic", "AMF Client Cat Style"), TCLocalize("Lunar", "AMF Client Cat Style"), TCLocalize("Festive", "AMF Client Cat Style")};
 			static CUi::SDropDownState s_IndicatorCatStyleDropDownState;
 			static CScrollRegion s_IndicatorCatStyleDropDownScrollRegion;
 			s_IndicatorCatStyleDropDownState.m_SelectionPopupContext.m_pScrollRegion = &s_IndicatorCatStyleDropDownScrollRegion;
@@ -6112,7 +6112,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 			{
 				g_Config.m_AmfClientIndicatorCatStyle = Ui()->DoDropDown(
 					&CatStyleDropDown,
-					std::clamp(g_Config.m_AmfClientIndicatorCatStyle, 0, 1),
+					std::clamp(g_Config.m_AmfClientIndicatorCatStyle, 0, 2),
 					aIndicatorCatStyleNames.data(),
 					aIndicatorCatStyleNames.size(),
 					s_IndicatorCatStyleDropDownState);
@@ -6122,7 +6122,7 @@ void CMenus::RenderSettingsAmfClient(CUIRect MainView)
 				CatStyleDropDown.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.25f * IndicatorSettingsProgress), IGraphics::CORNER_ALL, 4.0f);
 				CUIRect ReadOnlyDropDown = CatStyleDropDown;
 				ReadOnlyDropDown.Margin(5.0f, &ReadOnlyDropDown);
-				const int CatStyle = std::clamp(g_Config.m_AmfClientIndicatorCatStyle, 0, 1);
+				const int CatStyle = std::clamp(g_Config.m_AmfClientIndicatorCatStyle, 0, 2);
 				Ui()->DoLabel(&ReadOnlyDropDown, aIndicatorCatStyleNames[CatStyle], 12.0f, TEXTALIGN_ML);
 			}
 

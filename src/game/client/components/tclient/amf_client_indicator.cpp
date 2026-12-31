@@ -10,6 +10,7 @@
 
 static constexpr const char *AMF_INDICATOR_TEXTURE_PATH = "amfclient/amf_cat.png";
 static constexpr const char *AMF_INDICATOR_LUNAR_TEXTURE_PATH = "amfclient/amf_cat_lunar.png";
+static constexpr const char *AMF_INDICATOR_FESTIVE_TEXTURE_PATH = "amfclient/amf_cat_festive.png";
 static constexpr float AMF_INDICATOR_ASPECT = 327.0f / 287.0f;
 static constexpr float AMF_INDICATOR_U1 = 378.0f / 1024.0f;
 static constexpr float AMF_INDICATOR_V1 = 619.0f / 1536.0f;
@@ -50,6 +51,22 @@ void CAmfClientIndicator::OnInit()
 		else if(g_Config.m_AmfPresenceDebug)
 			log_info("amf_presence", "AMF indicator PNG loaded path='%s'", AMF_INDICATOR_LUNAR_TEXTURE_PATH);
 	}
+
+	CImageInfo FestiveImage;
+	if(!Graphics()->LoadPng(FestiveImage, AMF_INDICATOR_FESTIVE_TEXTURE_PATH, IStorage::TYPE_ALL))
+		log_warn("amf_client", "Failed to load optional AMF Client indicator texture '%s'; Classic will be used.", AMF_INDICATOR_FESTIVE_TEXTURE_PATH);
+	else
+	{
+		if(FestiveImage.m_Height > 0)
+			m_FestiveAspect = static_cast<float>(FestiveImage.m_Width) / static_cast<float>(FestiveImage.m_Height);
+		if(FestiveImage.m_Width > 1 && FestiveImage.m_Height > 1)
+			m_FestiveTexelInset = vec2(0.5f / FestiveImage.m_Width, 0.5f / FestiveImage.m_Height);
+		m_FestiveTexture = Graphics()->LoadTextureRawMove(FestiveImage, 0, AMF_INDICATOR_FESTIVE_TEXTURE_PATH);
+		if(!m_FestiveTexture.IsValid())
+			log_warn("amf_client", "Failed to create optional AMF Client indicator texture '%s'; Classic will be used.", AMF_INDICATOR_FESTIVE_TEXTURE_PATH);
+		else if(g_Config.m_AmfPresenceDebug)
+			log_info("amf_presence", "AMF indicator PNG loaded path='%s'", AMF_INDICATOR_FESTIVE_TEXTURE_PATH);
+	}
 }
 
 void CAmfClientIndicator::OnShutdown()
@@ -58,6 +75,8 @@ void CAmfClientIndicator::OnShutdown()
 		Graphics()->UnloadTexture(&m_ClassicTexture);
 	if(m_LunarTexture.IsValid())
 		Graphics()->UnloadTexture(&m_LunarTexture);
+	if(m_FestiveTexture.IsValid())
+		Graphics()->UnloadTexture(&m_FestiveTexture);
 }
 
 bool CAmfClientIndicator::UseLunarTexture() const
@@ -65,8 +84,15 @@ bool CAmfClientIndicator::UseLunarTexture() const
 	return AmfClientIndicatorPolicy::UsesLunarTexture(g_Config.m_AmfClientIndicatorCatStyle, m_LunarTexture.IsValid());
 }
 
+bool CAmfClientIndicator::UseFestiveTexture() const
+{
+	return AmfClientIndicatorPolicy::UsesFestiveTexture(g_Config.m_AmfClientIndicatorCatStyle, m_FestiveTexture.IsValid());
+}
+
 IGraphics::CTextureHandle CAmfClientIndicator::Texture() const
 {
+	if(UseFestiveTexture())
+		return m_FestiveTexture;
 	return UseLunarTexture() ? m_LunarTexture : m_ClassicTexture;
 }
 
@@ -169,7 +195,8 @@ bool CAmfClientIndicator::LayoutName(const CUIRect &Available, int ClientId, flo
 void CAmfClientIndicator::RenderIcon(const CUIRect &Rect, float Alpha) const
 {
 	const bool Lunar = UseLunarTexture();
-	const IGraphics::CTextureHandle &SelectedTexture = Lunar ? m_LunarTexture : m_ClassicTexture;
+	const bool Festive = UseFestiveTexture();
+	const IGraphics::CTextureHandle &SelectedTexture = Festive ? m_FestiveTexture : (Lunar ? m_LunarTexture : m_ClassicTexture);
 	if(!SelectedTexture.IsValid())
 		return;
 
@@ -178,14 +205,18 @@ void CAmfClientIndicator::RenderIcon(const CUIRect &Rect, float Alpha) const
 	Graphics()->SetColor(1.0f, 1.0f, 1.0f, Alpha);
 	if(Lunar)
 		Graphics()->QuadsSetSubset(m_LunarTexelInset.x, m_LunarTexelInset.y, 1.0f - m_LunarTexelInset.x, 1.0f - m_LunarTexelInset.y);
+	else if(Festive)
+		Graphics()->QuadsSetSubset(m_FestiveTexelInset.x, m_FestiveTexelInset.y, 1.0f - m_FestiveTexelInset.x, 1.0f - m_FestiveTexelInset.y);
 	else
 		Graphics()->QuadsSetSubset(AMF_INDICATOR_U1, AMF_INDICATOR_V1, AMF_INDICATOR_U2, AMF_INDICATOR_V2);
 	// Keep the shared layout box and center, but fit each image at its native
 	// aspect ratio so Lunar is never stretched to match Classic's sprite crop.
-	const float Aspect = Lunar ? m_LunarAspect : AMF_INDICATOR_ASPECT;
+	const float Aspect = Festive ? m_FestiveAspect : (Lunar ? m_LunarAspect : AMF_INDICATOR_ASPECT);
 	AmfClientIndicatorPolicy::SIconRect IconRect = AmfClientIndicatorPolicy::FitTextureAspect(Rect.x, Rect.y, Rect.w, Rect.h, Aspect);
 	if(Lunar)
 		IconRect = AmfClientIndicatorPolicy::ScaleAroundCenter(IconRect, AmfClientIndicatorPolicy::LUNAR_VISIBLE_AREA_SCALE);
+	else if(Festive)
+		IconRect = AmfClientIndicatorPolicy::ScaleAroundCenter(IconRect, AmfClientIndicatorPolicy::FESTIVE_VISIBLE_AREA_SCALE);
 	const IGraphics::CQuadItem Quad(
 		IconRect.m_X,
 		IconRect.m_Y,

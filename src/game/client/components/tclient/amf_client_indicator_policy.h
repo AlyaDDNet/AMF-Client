@@ -7,9 +7,13 @@ namespace AmfClientIndicatorPolicy
 {
 constexpr int CAT_STYLE_CLASSIC = 0;
 constexpr int CAT_STYLE_LUNAR = 1;
+constexpr int CAT_STYLE_FESTIVE = 2;
 // Alpha-weighted visible-area match between the Classic UV crop (327x287)
 // and the Lunar image (1238x1229). This preserves Lunar's native aspect ratio.
 constexpr float LUNAR_VISIBLE_AREA_SCALE = 1.17357755f;
+// Alpha-weighted visible-area match between the Classic UV crop and the
+// Festive image (1254x1254). This preserves the Festive image's native aspect.
+constexpr float FESTIVE_VISIBLE_AREA_SCALE = 1.16620689f;
 
 inline bool IsLocalClientId(int ClientId, int MainClientId, int DummyClientId)
 {
@@ -84,6 +88,11 @@ inline float NameplateIconHeight(float NameplateFontSize)
 inline bool UsesLunarTexture(int Style, bool LunarTextureAvailable)
 {
 	return Style == CAT_STYLE_LUNAR && LunarTextureAvailable;
+}
+
+inline bool UsesFestiveTexture(int Style, bool FestiveTextureAvailable)
+{
+	return Style == CAT_STYLE_FESTIVE && FestiveTextureAvailable;
 }
 }
 

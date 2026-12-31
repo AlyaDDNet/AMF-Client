@@ -1163,6 +1163,10 @@ Classic
 Lunar
 == Місячний
 
+[AMF Client Cat Style]
+Festive
+== Святковий
+
 [AMF Client]
 Preview
 == Попередній перегляд

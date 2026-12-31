@@ -6495,6 +6495,10 @@ Classic
 Lunar
 == Місячний
 
+[AMF Client Cat Style]
+Festive
+== Святковий
+
 [AMF Client]
 Nickname
 == Нікнейм

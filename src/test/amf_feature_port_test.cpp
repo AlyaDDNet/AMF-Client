@@ -1118,12 +1118,16 @@ TEST(AmfFeaturePort, HookTipPolicyPreservesCurrentDefaultAndAllowsDisablingTipEf
 	EXPECT_FALSE(AmfHookTipPolicy::IsTipEnabled(0));
 }
 
-TEST(AmfFeaturePort, ClientIndicatorCatStyleDefaultsToClassicAndSwitchesWithFallback)
+TEST(AmfFeaturePort, ClientIndicatorCatStyleDefaultsToFestiveAndSwitchesWithFallback)
 {
-	EXPECT_EQ(DefaultConfig::AmfClientIndicatorCatStyle, AmfClientIndicatorPolicy::CAT_STYLE_CLASSIC);
+	EXPECT_EQ(DefaultConfig::AmfClientIndicatorCatStyle, AmfClientIndicatorPolicy::CAT_STYLE_FESTIVE);
 	EXPECT_FALSE(AmfClientIndicatorPolicy::UsesLunarTexture(AmfClientIndicatorPolicy::CAT_STYLE_CLASSIC, true));
 	EXPECT_TRUE(AmfClientIndicatorPolicy::UsesLunarTexture(AmfClientIndicatorPolicy::CAT_STYLE_LUNAR, true));
 	EXPECT_FALSE(AmfClientIndicatorPolicy::UsesLunarTexture(AmfClientIndicatorPolicy::CAT_STYLE_LUNAR, false));
+	EXPECT_FALSE(AmfClientIndicatorPolicy::UsesFestiveTexture(AmfClientIndicatorPolicy::CAT_STYLE_CLASSIC, true));
+	EXPECT_FALSE(AmfClientIndicatorPolicy::UsesFestiveTexture(AmfClientIndicatorPolicy::CAT_STYLE_LUNAR, true));
+	EXPECT_TRUE(AmfClientIndicatorPolicy::UsesFestiveTexture(AmfClientIndicatorPolicy::CAT_STYLE_FESTIVE, true));
+	EXPECT_FALSE(AmfClientIndicatorPolicy::UsesFestiveTexture(AmfClientIndicatorPolicy::CAT_STYLE_FESTIVE, false));
 }
 
 TEST(AmfFeaturePort, ClientIndicatorVisibilitySettingsAreIndependentForSelfAndOtherPlayers)
@@ -1155,24 +1159,33 @@ TEST(AmfFeaturePort, ClientIndicatorVisibilitySettingsAreIndependentForSelfAndOt
 	EXPECT_FALSE(AmfClientIndicatorPolicy::MigrateLegacyHideSelf(Position, HideSelf));
 }
 
-TEST(AmfFeaturePort, ClientIndicatorStylesFitTheSameBoundsWithoutDistortingLunar)
+TEST(AmfFeaturePort, ClientIndicatorStylesFitTheSameBoundsWithoutDistortion)
 {
 	constexpr float ClassicAspect = 327.0f / 287.0f;
 	constexpr float LunarAspect = 1238.0f / 1229.0f;
+	constexpr float FestiveAspect = 1.0f;
 	constexpr float ClassicAlphaAreaPerHeightSquared = 0.7766455541f;
 	constexpr float LunarAlphaAreaPerHeightSquared = 0.5638963356f;
+	constexpr float FestiveAlphaAreaPerHeightSquared = 0.5710467337f;
 	for(const float Scale : {0.5f, 1.0f, 2.0f})
 	{
 		const auto Classic = AmfClientIndicatorPolicy::FitTextureAspect(14.0f, 9.0f, 327.0f * Scale, 287.0f * Scale, ClassicAspect);
 		const auto LunarFitted = AmfClientIndicatorPolicy::FitTextureAspect(14.0f, 9.0f, 327.0f * Scale, 287.0f * Scale, LunarAspect);
 		const auto Lunar = AmfClientIndicatorPolicy::ScaleAroundCenter(LunarFitted, AmfClientIndicatorPolicy::LUNAR_VISIBLE_AREA_SCALE);
+		const auto FestiveFitted = AmfClientIndicatorPolicy::FitTextureAspect(14.0f, 9.0f, 327.0f * Scale, 287.0f * Scale, FestiveAspect);
+		const auto Festive = AmfClientIndicatorPolicy::ScaleAroundCenter(FestiveFitted, AmfClientIndicatorPolicy::FESTIVE_VISIBLE_AREA_SCALE);
 		EXPECT_NEAR(Classic.m_Width / Classic.m_Height, ClassicAspect, 0.0001f);
 		EXPECT_NEAR(Lunar.m_Width / Lunar.m_Height, LunarAspect, 0.0001f);
+		EXPECT_NEAR(Festive.m_Width / Festive.m_Height, FestiveAspect, 0.0001f);
 		EXPECT_FLOAT_EQ(Classic.m_X + Classic.m_Width / 2.0f, Lunar.m_X + Lunar.m_Width / 2.0f);
 		EXPECT_FLOAT_EQ(Classic.m_Y + Classic.m_Height / 2.0f, Lunar.m_Y + Lunar.m_Height / 2.0f);
+		EXPECT_FLOAT_EQ(Classic.m_X + Classic.m_Width / 2.0f, Festive.m_X + Festive.m_Width / 2.0f);
+		EXPECT_FLOAT_EQ(Classic.m_Y + Classic.m_Height / 2.0f, Festive.m_Y + Festive.m_Height / 2.0f);
 		const float ClassicVisibleArea = ClassicAlphaAreaPerHeightSquared * Classic.m_Height * Classic.m_Height / (Scale * Scale);
 		const float LunarVisibleArea = LunarAlphaAreaPerHeightSquared * Lunar.m_Height * Lunar.m_Height / (Scale * Scale);
+		const float FestiveVisibleArea = FestiveAlphaAreaPerHeightSquared * Festive.m_Height * Festive.m_Height / (Scale * Scale);
 		EXPECT_NEAR(ClassicVisibleArea, LunarVisibleArea, 0.02f);
+		EXPECT_NEAR(ClassicVisibleArea, FestiveVisibleArea, 0.02f);
 	}
 	EXPECT_TRUE(AmfClientIndicatorPolicy::PreviewIconOnLeft(0));
 	EXPECT_FALSE(AmfClientIndicatorPolicy::PreviewIconOnLeft(1));

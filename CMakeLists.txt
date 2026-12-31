@@ -2127,6 +2127,7 @@ set(EXPECTED_DATA
 
 list(APPEND EXPECTED_DATA
   amfclient/amf_cat.png
+  amfclient/amf_cat_festive.png
   amfclient/amf_cat_lunar.png
   amfclient/gui_settings.png
   amfclient/keystrokes/mouse.png

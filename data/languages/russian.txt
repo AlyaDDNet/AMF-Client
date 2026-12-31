@@ -6478,6 +6478,10 @@ Classic
 Lunar
 == Лунный
 
+[AMF Client Cat Style]
+Festive
+== Праздничный
+
 [AMF Client]
 Nickname
 == Никнейм
