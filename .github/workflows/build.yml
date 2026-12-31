@@ -32,7 +32,7 @@ on:
       android_version_code:
         description: Optional Android versionCode override for the signed Release APK
         required: false
-        default: ''
+        default: '20023'
         type: string
       source_sha:
         description: Optional source commit to package
@@ -56,10 +56,10 @@ jobs:
         LINUX_ONLY: ${{ inputs.linux_only }}
       run: |
         matrix='{"include":[
-          {"name":"ubuntu-latest-fancy","os":"ubuntu-latest","cmake-args":"-G Ninja","cmake-args-release":"-DIPO=ON","cmake-init-env":"CXXFLAGS=-Werror","cmake-warning-args":"-Wno-error=non-target-directive","package-file":"*-linux_x86_64.tar.xz"},
+          {"name":"ubuntu-latest-fancy","os":"ubuntu-latest","cmake-args":"-G Ninja","cmake-args-release":"-DIPO=ON","cmake-init-env":"CXXFLAGS=-Werror","cmake-warning-args":"-Wno-error=non-target-directive","package-file":"*-Nova-Linux-x86_64.tar.xz"},
           {"name":"macOS-latest","os":"macOS-latest","cmake-args":"-G Ninja","cmake-args-release":"-DIPO=ON","cmake-init-env":"CXXFLAGS=-Werror","cmake-warning-args":"-Wno-error=non-target-directive","package-file":"*-macos.dmg"},
-          {"name":"windows-latest","os":"windows-latest","cmake-args":"-A x64 -DEXCEPTION_HANDLING=ON -DVULKAN=ON","cmake-args-package":"-A x64 -DEXCEPTION_HANDLING=ON -DVULKAN=ON","package-target-package":"package_default","package-file-package":"AMFClient-2.1.0-Nova-Portable.zip","cmake-init-env":"CXXFLAGS=/WX LDFLAGS=/WX","cmake-warning-args":"-Wno-error=non-target-directive","package-file":"*-win64.zip","executable-suffix":".exe"},
-          {"name":"ubuntu-22.04","os":"ubuntu-22.04","cmake-path":"/usr/bin/","cmake-args":"-G \"Unix Makefiles\" -DTEST_MYSQL=ON -DPRECOMPILE_HEADERS=OFF -DAMF_BUILD_RELOCATABLE_PORTABLE=ON","cmake-args-package":"-G \"Unix Makefiles\" -DPRECOMPILE_HEADERS=OFF -DAMF_BUILD_RELOCATABLE_PORTABLE=ON","package-target-package":"package_tar_gz","package-file-package":"AMFClient-2.1.0-linux_x86_64.tar.gz","cmake-args-release":"-DIPO=ON","cmake-init-env":"CXXFLAGS=-Werror","cmake-init-env-package":"CXXFLAGS=","gtest-env":"GTEST_FILTER=-*SQLite*","package-file":"*-linux_x86_64.tar.xz"},
+          {"name":"windows-latest","os":"windows-latest","cmake-args":"-A x64 -DEXCEPTION_HANDLING=ON -DVULKAN=ON","cmake-args-package":"-A x64 -DEXCEPTION_HANDLING=ON -DVULKAN=ON","package-target-package":"package_default","package-file-package":"AMFClient-2.1.1-Nova-Portable.zip","cmake-init-env":"CXXFLAGS=/WX LDFLAGS=/WX","cmake-warning-args":"-Wno-error=non-target-directive","package-file":"*-win64.zip","executable-suffix":".exe"},
+          {"name":"ubuntu-22.04","os":"ubuntu-22.04","cmake-path":"/usr/bin/","cmake-args":"-G \"Unix Makefiles\" -DTEST_MYSQL=ON -DPRECOMPILE_HEADERS=OFF -DAMF_BUILD_RELOCATABLE_PORTABLE=ON","cmake-args-package":"-G \"Unix Makefiles\" -DPRECOMPILE_HEADERS=OFF -DAMF_BUILD_RELOCATABLE_PORTABLE=ON","package-target-package":"package_tar_gz","package-file-package":"AMFClient-2.1.1-Nova-Linux-x86_64.tar.gz","cmake-args-release":"-DIPO=ON","cmake-init-env":"CXXFLAGS=-Werror","cmake-init-env-package":"CXXFLAGS=","gtest-env":"GTEST_FILTER=-*SQLite*","package-file":"*-Nova-Linux-x86_64.tar.xz"},
           {"name":"windows-latest-mingw","os":"windows-latest","cmake-args":"-G Ninja -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DEXCEPTION_HANDLING=ON -DCMAKE_RC_COMPILER=windres -DCMAKE_AR=ar -DVULKAN=ON","cmake-init-env":"CXXFLAGS=-Werror LDFLAGS=-Werror","cmake-warning-args":"-Wno-error=non-target-directive","package-file":"*-win64.zip","executable-suffix":".exe","workaround-issue10203-run-after-configure":"rm libwinpthread-1.dll"}
         ]}'
         if [[ "$LINUX_ONLY" == "true" ]]; then
@@ -389,7 +389,7 @@ jobs:
       shell: bash
       run: |
         set -euo pipefail
-        package="$GITHUB_WORKSPACE/release/artifacts/AMFClient-2.1.0-linux_x86_64.tar.gz"
+        package="$GITHUB_WORKSPACE/release/artifacts/AMFClient-2.1.1-Nova-Linux-x86_64.tar.gz"
         stage="$(mktemp -d "$RUNNER_TEMP/amf-linux-package-XXXXXX")"
         tar -xzf "$package" -C "$stage"
         root="$(find "$stage" -mindepth 1 -maxdepth 1 -type d -print -quit)"
@@ -503,17 +503,22 @@ jobs:
             echo 'android_version_code must be an integer between 1 and 2100000000.' >&2
             exit 1
           fi
+          if (( AMF_ANDROID_VERSION_CODE <= 20022 )); then
+            echo 'android_version_code must be greater than the last published AMF APK code 20022.' >&2
+            exit 1
+          fi
           export TW_VERSION_CODE="$AMF_ANDROID_VERSION_CODE"
         fi
         bash scripts/android/cmake_android.sh all AMFClient org.amfclient.nova Release build-android
         mkdir -p artifacts
-        cp build-android/AMFClient.apk artifacts/AMFClient-2.1.0-Nova-Android.apk
+        cp build-android/AMFClient.apk artifacts/AMFClient-2.1.1-Nova-Android.apk
         apksigner="$ANDROID_HOME/build-tools/36.1.0/apksigner"
         test -x "$apksigner"
-        "$apksigner" verify --verbose --print-certs artifacts/AMFClient-2.1.0-Nova-Android.apk > "$RUNNER_TEMP/AMF-ANDROID-SIGNING.txt"
+        "$apksigner" verify --verbose --print-certs artifacts/AMFClient-2.1.1-Nova-Android.apk > "$RUNNER_TEMP/AMF-ANDROID-SIGNING.txt"
         grep -Fq 'Signer #1 certificate SHA-256 digest: 12f0c720cab4c700459b728159bc0ce65422accc701df9e13776ca6e9c8b353e' "$RUNNER_TEMP/AMF-ANDROID-SIGNING.txt"
-        expected_version_code="${AMF_ANDROID_VERSION_CODE:-$(awk '/#define DDNET_VERSION_NUMBER/ { print $3; exit }' src/game/version.h)}"
-        "$ANDROID_HOME/build-tools/36.1.0/aapt" dump badging artifacts/AMFClient-2.1.0-Nova-Android.apk | grep -F "package: name='org.amfclient.nova' versionCode='$expected_version_code'"
+        expected_version_code="${AMF_ANDROID_VERSION_CODE:-$(awk '/#define AMF_CLIENT_ANDROID_VERSION_CODE/ { print $3; exit }' src/game/version.h)}"
+        "$ANDROID_HOME/build-tools/36.1.0/aapt" dump badging artifacts/AMFClient-2.1.1-Nova-Android.apk | grep -F "package: name='org.amfclient.nova' versionCode='$expected_version_code'"
+        "$ANDROID_HOME/build-tools/36.1.0/aapt" dump badging artifacts/AMFClient-2.1.1-Nova-Android.apk | grep -F "versionName='2.1.1'"
 
     - name: Upload Artifacts
       uses: actions/upload-artifact@v6

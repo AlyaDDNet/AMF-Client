@@ -41,9 +41,9 @@ TEST(UpdaterLaunchPolicy, ArchiveCopyRootSupportsFlatAndSingleFolderZips)
 	using UpdaterLaunchPolicy::SArchiveTopLevelEntry;
 	const std::wstring Extract = L"C:\\AMF staging\\extract";
 	EXPECT_EQ(UpdaterLaunchPolicy::ResolveArchiveCopyRoot(Extract, {{L"DDNet.exe", false}, {L"data", true}}), Extract);
-	EXPECT_EQ(UpdaterLaunchPolicy::ResolveArchiveCopyRoot(Extract, {{L"AMFClient-2.1.0-Nova-Portable", true}}),
-		L"C:\\AMF staging\\extract\\AMFClient-2.1.0-Nova-Portable");
-	EXPECT_EQ(UpdaterLaunchPolicy::ResolveArchiveCopyRoot(Extract, std::vector<SArchiveTopLevelEntry>{{L"AMFClient-2.1.0-Nova-Portable", true}, {L"README.txt", false}}), Extract);
+	EXPECT_EQ(UpdaterLaunchPolicy::ResolveArchiveCopyRoot(Extract, {{L"AMFClient-2.1.1-Nova-Portable", true}}),
+		L"C:\\AMF staging\\extract\\AMFClient-2.1.1-Nova-Portable");
+	EXPECT_EQ(UpdaterLaunchPolicy::ResolveArchiveCopyRoot(Extract, std::vector<SArchiveTopLevelEntry>{{L"AMFClient-2.1.1-Nova-Portable", true}, {L"README.txt", false}}), Extract);
 }
 
 TEST(UpdaterVersionPolicy, ReleaseTwoOneIsNewerThanTwoZeroOne)
@@ -65,7 +65,7 @@ TEST(UpdaterReleasePolicy, SeparatesCurrentVersionMissingPackageAndInvalidManife
 TEST(UpdaterArchivePolicy, RejectsWin32NormalizedPathTraversalAndDeviceNames)
 {
 	auto IsSafe = [](std::string Name) { return UpdaterArchivePolicy::IsSafeRelativeEntryName(Name); };
-	EXPECT_TRUE(IsSafe("AMFClient-2.1.0-Nova-Portable/DDNet.exe"));
+	EXPECT_TRUE(IsSafe("AMFClient-2.1.1-Nova-Portable/DDNet.exe"));
 	EXPECT_TRUE(IsSafe("data/assets/cat_logo.png"));
 	EXPECT_TRUE(IsSafe("data/assets/"));
 	EXPECT_FALSE(IsSafe("../outside.exe"));

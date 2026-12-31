@@ -14,7 +14,7 @@ on:
         default: '49212615310'
         type: string
       test_run_id:
-        description: Run containing the disposable Windows 2.1.1 asset
+        description: Run containing the disposable Windows 2.1.2 asset
         required: true
         default: '49344134312'
         type: string
@@ -64,12 +64,12 @@ jobs:
           $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Any, 443)
           try { $listener.Start(); $listener.Stop() } catch { throw 'Port 443 is already occupied on the ephemeral runner; isolated release fixture cannot bind.' }
           Add-Content -LiteralPath $hosts "`r`n127.0.0.1 api.github.com github.com amf-client-presence.amfclient.workers.dev # AMF updater E2E"
-          $target = Resolve-Path 'artifacts/target/AMFClient-2.1.1-Nova-Portable.zip'
+          $target = Resolve-Path 'artifacts/target/AMFClient-2.1.2-Nova-Portable.zip'
           $fixtureLog = Join-Path $evidence 'fixture-server.log'
           $fixtureStdout = Join-Path $evidence 'fixture-process.out.log'
           $fixtureStderr = Join-Path $evidence 'fixture-process.err.log'
           $modeFile = Join-Path $evidence 'fixture-mode.txt'
-          $server = Start-Process python -WindowStyle Hidden -PassThru -RedirectStandardOutput $fixtureStdout -RedirectStandardError $fixtureStderr -ArgumentList @('scripts/ci/updater_v2_fixture_server.py','--asset',$target.Path,'--name','AMFClient-2.1.1-Nova-Portable.zip','--version','2.1.1','--cert',$cert,'--key',$key,'--mode-file',$modeFile,'--log',$fixtureLog,'--delay-ms','120')
+          $server = Start-Process python -WindowStyle Hidden -PassThru -RedirectStandardOutput $fixtureStdout -RedirectStandardError $fixtureStderr -ArgumentList @('scripts/ci/updater_v2_fixture_server.py','--asset',$target.Path,'--name','AMFClient-2.1.2-Nova-Portable.zip','--version','2.1.2','--cert',$cert,'--key',$key,'--mode-file',$modeFile,'--log',$fixtureLog,'--delay-ms','120')
           try {
             $env:HTTP_PROXY = ''; $env:HTTPS_PROXY = ''; $env:ALL_PROXY = ''
             $env:http_proxy = ''; $env:https_proxy = ''; $env:all_proxy = ''

@@ -71,8 +71,8 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir -p "$TEST/install" "$TEST/target"
-tar -xzf "$KIT/base/AMFClient-2.1.0-Nova-Updater-Manual-Base.tar.gz" --strip-components=1 -C "$TEST/install"
-tar -xzf "$KIT/target/AMFClient-2.1.1-Nova-Linux-x86_64.tar.gz" --strip-components=1 -C "$TEST/target"
+tar -xzf "$KIT/base/AMFClient-2.1.1-Nova-Updater-Manual-Base.tar.gz" --strip-components=1 -C "$TEST/install"
+tar -xzf "$KIT/target/AMFClient-2.1.2-Nova-Linux-x86_64.tar.gz" --strip-components=1 -C "$TEST/target"
 PROFILE="$TEST/profile/.local/share/ddnet"
 mkdir -p "$PROFILE" "$TEST/install/data/assets"
 SOURCE_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
@@ -105,8 +105,8 @@ printf '%s\n' "$HOST_LINE" | sudo tee -a /etc/hosts >/dev/null
 sudo iptables -t nat -A "${RULE[@]}"
 printf 'normal\n' > "$TEST/fixture-mode.txt"
 python3 "$KIT/fixture/updater_v2_fixture_server.py" \
-  --asset "$KIT/target/AMFClient-2.1.1-Nova-Linux-x86_64.tar.gz" \
-  --name AMFClient-2.1.1-Nova-Linux-x86_64.tar.gz --version 2.1.1 \
+  --asset "$KIT/target/AMFClient-2.1.2-Nova-Linux-x86_64.tar.gz" \
+  --name AMFClient-2.1.2-Nova-Linux-x86_64.tar.gz --version 2.1.2 \
   --cert "$CERT" --key "$KEY" \
   --mode-file "$TEST/fixture-mode.txt" --log "$TEST/fixture-server.log" --bind 127.0.0.1 --port 8443 --delay-ms 120 > "$TEST/fixture-process.log" 2>&1 &
 SERVER_PID=$!
@@ -116,13 +116,13 @@ for _ in $(seq 1 40); do
 done
 curl --noproxy '*' --fail --silent --cacert "$CERT" 'https://api.github.com/repos/AlyaDDNet/AMF-Client/releases?per_page=10' >/dev/null
 echo "Isolated HTTPS fixture is active. AMF will not contact public GitHub or Presence while this test is running."
-echo "Starting the 2.1.0 test install. Use the in-client Check, Download, and Restart/Update buttons."
+echo "Starting the 2.1.1 test install. Use the in-client Check, Download, and Restart/Update buttons."
 env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy \
   HOME="$TEST/profile" XDG_DATA_HOME="$TEST/profile/.local/share" \
   AMF_TEST_FIXTURE_CA="$CERT" LD_PRELOAD="$KIT/fixture/linux_fixture_ca.so" \
   CURL_CA_BUNDLE="$CERT" SSL_CERT_FILE="$CERT" \
   /usr/bin/env bash -c 'cd "$1" && exec "$2"' _ "$TEST/install" "$TEST/install/DDNet"
-echo "The original client closed. Check that the updater reopened 2.1.1, verify it, then close the relaunched client."
+echo "The original client closed. Check that the updater reopened 2.1.2, verify it, then close the relaunched client."
 read -r -p "Press Enter only after closing the relaunched client to verify files and clean up: " _
 python3 "$KIT/verify-linux-updater.py" verify-update --test-root "$TEST" --before "$TEST/profile-before.json"
 echo "Manual update fixture finished. Temporary host and firewall routing are now being removed."
@@ -215,18 +215,18 @@ for relative in manifest:
         raise SystemExit(f"Target distribution SHA-256 mismatch or missing file: {relative}")
     checked += 1
 if (install / "amf_distribution_manifest.txt").read_bytes() != (target / "amf_distribution_manifest.txt").read_bytes():
-    raise SystemExit("Installed ownership manifest differs from the 2.1.1 target")
-if (install / "amf-updater-e2e-added.txt").read_text() != "added by 2.1.1\n":
+    raise SystemExit("Installed ownership manifest differs from the 2.1.2 target")
+if (install / "amf-updater-e2e-added.txt").read_text() != "added by 2.1.2\n":
     raise SystemExit("New-file marker is missing")
-if (install / "amf-updater-e2e-replaced.txt").read_text() != "replaced by 2.1.1\n":
+if (install / "amf-updater-e2e-replaced.txt").read_text() != "replaced by 2.1.2\n":
     raise SystemExit("Replacement marker was not updated")
 if (install / "amf-updater-e2e-obsolete.txt").exists():
     raise SystemExit("Obsolete distribution-owned marker was not removed")
 if (install / "data/assets/amf-updater-e2e-user.marker").read_text() != "user-created resource must survive\n":
     raise SystemExit("Untracked user resource was not preserved")
 client = install / "DDNet"
-if b"2.1.1" not in client.read_bytes():
-    raise SystemExit("Installed client executable does not contain the 2.1.1 version string")
+if b"2.1.2" not in client.read_bytes():
+    raise SystemExit("Installed client executable does not contain the 2.1.2 version string")
 if list(install.glob(".amf-update-transaction-*")) or list(install.rglob("*.amf-update-new-*")):
     raise SystemExit("An incomplete update transaction or staged replacement remains")
 if (install / "update/amfclient-release.tar.gz").exists():
@@ -247,7 +247,7 @@ if before["impact_history"] is not None:
     if current_impact is None or not json_contains(before["impact_history"], current_impact):
         raise SystemExit("Pre-existing Impact history records or values changed during update")
 impact_status = "pre-existing Impact history preserved semantically" if before["impact_history"] is not None else "no pre-existing Impact history was present to compare"
-result = f"PASS: {checked} installed package files match target SHA-256; version string 2.1.1; add/replace/delete markers correct; untracked user resource preserved; config values, binds and HUD commands preserved semantically; {impact_status}; ownership manifest updated; no partial transaction remains.\n"
+result = f"PASS: {checked} installed package files match target SHA-256; version string 2.1.2; add/replace/delete markers correct; untracked user resource preserved; config values, binds and HUD commands preserved semantically; {impact_status}; ownership manifest updated; no partial transaction remains.\n"
 (args.test_root / "manual-verification.txt").write_text(result, encoding="utf-8")
 print(result, end="")
 ''', encoding="utf-8")
@@ -270,20 +270,20 @@ def main() -> None:
 	args.output.mkdir(parents=True, exist_ok=True)
 	with tempfile.TemporaryDirectory(prefix="amf-linux-updater-manual-") as temporary:
 		work = Path(temporary)
-		# CMake may give the disposable 2.1.1 test package the same directory
-		# name as the 2.1.0 package. Keep their staging roots distinct.
+		# CMake may give the disposable 2.1.2 test package the same directory
+		# name as the 2.1.1 package. Keep their staging roots distinct.
 		base = work / f"base-{base_source.name}"
 		target = work / f"target-{target_source.name}"
 		shutil.copytree(base_source, base)
 		shutil.copytree(target_source, target)
-		(base / REPLACED).write_text("original 2.1.0 distribution file\n", encoding="utf-8")
+		(base / REPLACED).write_text("original 2.1.1 distribution file\n", encoding="utf-8")
 		(base / OBSOLETE).write_text("old distribution-owned file; expected to be removed\n", encoding="utf-8")
 		refresh_manifest(base)
-		(target / REPLACED).write_text("replaced by 2.1.1\n", encoding="utf-8")
-		(target / ADDED).write_text("added by 2.1.1\n", encoding="utf-8")
+		(target / REPLACED).write_text("replaced by 2.1.2\n", encoding="utf-8")
+		(target / ADDED).write_text("added by 2.1.2\n", encoding="utf-8")
 		refresh_manifest(target)
-		base_archive = work / "AMFClient-2.1.0-Nova-Updater-Manual-Base.tar.gz"
-		target_archive = work / "AMFClient-2.1.1-Nova-Linux-x86_64.tar.gz"
+		base_archive = work / "AMFClient-2.1.1-Nova-Updater-Manual-Base.tar.gz"
+		target_archive = work / "AMFClient-2.1.2-Nova-Linux-x86_64.tar.gz"
 		make_archive(base, base_archive)
 		make_archive(target, target_archive)
 		kit = args.output / "AMFClient-Linux-Updater-Manual-Test-Kit.zip"
@@ -292,7 +292,7 @@ def main() -> None:
 			output.write(target_archive, "target/" + target_archive.name)
 			output.write(args.fixture_server.resolve(strict=True), "fixture/updater_v2_fixture_server.py")
 			output.write(args.fixture_ca_shim.resolve(strict=True), "fixture/linux_fixture_ca.so")
-			output.writestr("README.txt", """AMF Linux Updater V2 manual test (isolated, not a public release)\n\nThe kit uses a disposable local HTTPS fixture and never uploads or publishes an update. The test profile and installation are created under ~/AMF-Updater-Manual-Test, separate from your normal AMF data. Before launch, the script copies the existing DDNet settings, AMF settings, HUD layout and Impact history into that isolated profile. If a settings file is absent, it creates a small test-only config; it does not invent Impact history. The original profile is never modified.\n\n1. Extract this ZIP in Ubuntu.\n2. Open a Terminal in the extracted folder and run: bash run-manual-e2e.sh\n3. Enter your Ubuntu password only when sudo requests it. The script temporarily maps the three update hostnames to this VM and redirects their local HTTPS traffic to a loopback-only fixture. It generates a short-lived local certificate and scopes its trust to the AMF process, so TLS validation remains enabled and the system CA store is not changed. Presence endpoints are blocked locally.\n4. In the launched 2.1.0 client, use Check for updates, Download, then Restart/Update. Confirm the update in the client UI. Do not close the terminal while updating.\n5. Confirm the client reopens as 2.1.1, inspect settings/HUD/Impact and the file markers, then close the relaunched client and press Enter in the terminal. The script verifies installed SHA-256s and semantic preservation of config values, binds, HUD entries and any pre-existing Impact history, then removes the temporary host mapping and firewall rule.\n\nIf interrupted, run `sudo iptables -t nat -D OUTPUT -d 127.0.0.1/32 -p tcp --dport 443 -j REDIRECT --to-ports 8443` if that exact rule exists, and remove only the line ending `# AMF-UPDATER-E2E` from /etc/hosts.\n\nThe local fixture certificate and private key are generated for this test only, are not included in the ZIP, and are removed during cleanup. Never trust or reuse them for production.\n""")
+			output.writestr("README.txt", """AMF Linux Updater V2 manual test (isolated, not a public release)\n\nThe kit uses a disposable local HTTPS fixture and never uploads or publishes an update. The test profile and installation are created under ~/AMF-Updater-Manual-Test, separate from your normal AMF data. Before launch, the script copies the existing DDNet settings, AMF settings, HUD layout and Impact history into that isolated profile. If a settings file is absent, it creates a small test-only config; it does not invent Impact history. The original profile is never modified.\n\n1. Extract this ZIP in Ubuntu.\n2. Open a Terminal in the extracted folder and run: bash run-manual-e2e.sh\n3. Enter your Ubuntu password only when sudo requests it. The script temporarily maps the three update hostnames to this VM and redirects their local HTTPS traffic to a loopback-only fixture. It generates a short-lived local certificate and scopes its trust to the AMF process, so TLS validation remains enabled and the system CA store is not changed. Presence endpoints are blocked locally.\n4. In the launched 2.1.1 client, use Check for updates, Download, then Restart/Update. Confirm the update in the client UI. Do not close the terminal while updating.\n5. Confirm the client reopens as 2.1.2, inspect settings/HUD/Impact and the file markers, then close the relaunched client and press Enter in the terminal. The script verifies installed SHA-256s and semantic preservation of config values, binds, HUD entries and any pre-existing Impact history, then removes the temporary host mapping and firewall rule.\n\nIf interrupted, run `sudo iptables -t nat -D OUTPUT -d 127.0.0.1/32 -p tcp --dport 443 -j REDIRECT --to-ports 8443` if that exact rule exists, and remove only the line ending `# AMF-UPDATER-E2E` from /etc/hosts.\n\nThe local fixture certificate and private key are generated for this test only, are not included in the ZIP, and are removed during cleanup. Never trust or reuse them for production.\n""")
 			write_manual_runner(work / "run-manual-e2e.sh")
 			write_verifier(work / "verify-linux-updater.py")
 			for name in ("run-manual-e2e.sh", "verify-linux-updater.py"):

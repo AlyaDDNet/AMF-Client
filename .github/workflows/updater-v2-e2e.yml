@@ -54,7 +54,7 @@ jobs:
           foreach ($name in @('exchndl.dll','dbgcore.dll','dbghelp.dll','mgwhelp.dll','symsrv.dll')) { Copy-Item (Join-Path $source $name) $destination -ErrorAction Stop }
           choco install tesseract --no-progress -y
           python -m pip install --disable-pip-version-check pyautogui pytesseract psutil cryptography
-      - name: Build disposable AMF 2.1.1 client package
+      - name: Build disposable AMF 2.1.2 client package
         shell: pwsh
         run: |
           python scripts/ci/updater_v2_prepare_test_version.py
@@ -63,8 +63,8 @@ jobs:
           $package = Get-ChildItem build/e2e -Recurse -File -Filter '*Portable.zip' | Select-Object -First 1
           if (-not $package) { throw 'No target portable ZIP was produced.' }
           New-Item -ItemType Directory -Force artifacts/target | Out-Null
-          Copy-Item $package.FullName artifacts/target/AMFClient-2.1.1-Nova-Portable.zip
-          Set-Content artifacts/target/build-version.txt '2.1.1 isolated E2E; not a release asset'
+          Copy-Item $package.FullName artifacts/target/AMFClient-2.1.2-Nova-Portable.zip
+          Set-Content artifacts/target/build-version.txt '2.1.2 isolated E2E; not a release asset'
       - uses: actions/upload-artifact@v6
         with:
           name: updater-v2-windows-test-asset
@@ -85,8 +85,8 @@ jobs:
           $hostsBackup = Join-Path $env:RUNNER_TEMP 'hosts.before'
           Copy-Item $hosts $hostsBackup
           Add-Content -LiteralPath $hosts "`r`n127.0.0.1 api.github.com github.com amf-client-presence.amfclient.workers.dev # AMF updater E2E"
-          $target = Resolve-Path 'artifacts/target/AMFClient-2.1.1-Nova-Portable.zip'
-          $server = Start-Process python -WindowStyle Hidden -PassThru -ArgumentList @('scripts/ci/updater_v2_fixture_server.py','--asset',$target.Path,'--name','AMFClient-2.1.1-Nova-Portable.zip','--version','2.1.1','--cert',$cert,'--key',$key,'--mode-file',(Join-Path $evidence 'fixture-mode.txt'),'--log',(Join-Path $evidence 'fixture-server.log'),'--delay-ms','120')
+          $target = Resolve-Path 'artifacts/target/AMFClient-2.1.2-Nova-Portable.zip'
+          $server = Start-Process python -WindowStyle Hidden -PassThru -ArgumentList @('scripts/ci/updater_v2_fixture_server.py','--asset',$target.Path,'--name','AMFClient-2.1.2-Nova-Portable.zip','--version','2.1.2','--cert',$cert,'--key',$key,'--mode-file',(Join-Path $evidence 'fixture-mode.txt'),'--log',(Join-Path $evidence 'fixture-server.log'),'--delay-ms','120')
           try {
             $ready = $false
             for ($i = 0; $i -lt 40; $i++) { try { Invoke-WebRequest 'https://api.github.com/repos/AlyaDDNet/AMF-Client/releases?per_page=10' -UseBasicParsing | Out-Null; $ready = $true; break } catch { Start-Sleep -Milliseconds 500 } }
@@ -144,13 +144,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y binutils cmake ninja-build pkg-config patchelf dpkg-dev libvulkan1 libdbus-1-dev libpulse-dev libsdl2-dev libglew-dev libfreetype6-dev libpng-dev libsqlite3-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libx264-dev libnotify-dev libogg-dev libopus-dev libopusfile-dev libwavpack-dev libcurl4-openssl-dev xvfb xauth xdotool scrot tesseract-ocr python3-tk
           python3 -m pip install --user pyautogui pytesseract psutil cryptography pillow
-      - name: Build disposable AMF 2.1.1 client package
+      - name: Build disposable AMF 2.1.2 client package
         run: |
           python3 scripts/ci/updater_v2_prepare_test_version.py
           cmake -S . -B build/e2e -G Ninja -DCMAKE_BUILD_TYPE=Release -DPREFER_BUNDLED_LIBS=ON -DVULKAN=ON -DAMF_BUILD_RELOCATABLE_PORTABLE=ON
           cmake --build build/e2e --target everything package_default --parallel 2
           mkdir -p stage target artifacts/target
-          package=$(find build/e2e -maxdepth 1 -type f -name '*linux_x86_64.tar.xz' -print -quit)
+          package=$(find build/e2e -maxdepth 1 -type f -name '*Nova-Linux-x86_64.tar.xz' -print -quit)
           test -n "$package"
           tar -xf "$package" -C stage
           root=$(find stage -type f -name DDNet -perm -u+x -print -quit | xargs -r dirname)
@@ -158,9 +158,9 @@ jobs:
           python3 scripts/ci/bundle_linux_ffmpeg.py --root "$root"
           python3 scripts/ci/check_linux_elf.py --root "$root" --report artifacts/target/elf-audit.txt
           python3 scripts/ci/test_linux_updater.py --updater "$root/amfclient-updater-v2" | tee artifacts/target/linux-updater-negative-tests.txt
-          name='AMFClient-2.1.1-Nova-Linux-x86_64.tar.gz'
+          name='AMFClient-2.1.2-Nova-Linux-x86_64.tar.gz'
           tar -czf "artifacts/target/$name" -C "$(dirname "$root")" "$(basename "$root")"
-          printf '2.1.1 isolated E2E; not a release asset\n' > artifacts/target/build-version.txt
+          printf '2.1.2 isolated E2E; not a release asset\n' > artifacts/target/build-version.txt
       - uses: actions/upload-artifact@v6
         with:
           name: updater-v2-linux-test-asset
@@ -177,9 +177,9 @@ jobs:
           sudo install -m 0644 "$cert" /usr/local/share/ca-certificates/amf-updater-e2e.crt
           sudo update-ca-certificates
           printf '127.0.0.1 api.github.com github.com amf-client-presence.amfclient.workers.dev # AMF updater E2E\n' | sudo tee -a /etc/hosts >/dev/null
-          target='artifacts/target/AMFClient-2.1.1-Nova-Linux-x86_64.tar.gz'
+          target='artifacts/target/AMFClient-2.1.2-Nova-Linux-x86_64.tar.gz'
           umask 022
-          sudo python3 scripts/ci/updater_v2_fixture_server.py --asset "$target" --name 'AMFClient-2.1.1-Nova-Linux-x86_64.tar.gz' --version 2.1.1 --cert "$cert" --key "$key" --mode-file artifacts/linux-e2e/fixture-mode.txt --log artifacts/linux-e2e/fixture-server.log --delay-ms 120 > artifacts/linux-e2e/fixture-process.log 2>&1 &
+          sudo python3 scripts/ci/updater_v2_fixture_server.py --asset "$target" --name 'AMFClient-2.1.2-Nova-Linux-x86_64.tar.gz' --version 2.1.2 --cert "$cert" --key "$key" --mode-file artifacts/linux-e2e/fixture-mode.txt --log artifacts/linux-e2e/fixture-server.log --delay-ms 120 > artifacts/linux-e2e/fixture-process.log 2>&1 &
           server_pid=$!
           cleanup() { sudo kill "$server_pid" 2>/dev/null || true; }
           trap cleanup EXIT
@@ -242,8 +242,8 @@ jobs:
           TW_KEY_PW: ${{ secrets.AMF_ANDROID_KEYSTORE_PASSWORD }}
           TW_KEY_KEY_PW: ${{ secrets.AMF_ANDROID_KEY_PASSWORD }}
           TW_KEY_ALIAS: ${{ secrets.AMF_ANDROID_KEY_ALIAS }}
-          TW_VERSION_CODE: '20022'
-          TW_VERSION_NAME: '2.1.1 Updater E2E'
+          TW_VERSION_CODE: '20024'
+          TW_VERSION_NAME: '2.1.2 Updater E2E'
         run: |
           set +x
           set -euo pipefail
@@ -258,7 +258,7 @@ jobs:
           unset ANDROID_SDK_ROOT
           bash scripts/android/cmake_android.sh all AMFClient org.amfclient.nova Release build-android-e2e
           mkdir -p artifacts/android-e2e
-          cp build-android-e2e/AMFClient.apk artifacts/android-e2e/AMFClient-2.1.1-Nova-Android.apk
+          cp build-android-e2e/AMFClient.apk artifacts/android-e2e/AMFClient-2.1.2-Nova-Android.apk
           sdkmanager=$(find "$ANDROID_HOME" -type f -name sdkmanager -print -quit)
           test -n "$sdkmanager"
           set +e
@@ -267,8 +267,8 @@ jobs:
           set -e
           if [ "${sdkmanager_status[1]}" -ne 0 ] || { [ "${sdkmanager_status[0]}" -ne 0 ] && [ "${sdkmanager_status[0]}" -ne 1 ] && [ "${sdkmanager_status[0]}" -ne 141 ]; }; then echo 'Android sdkmanager failed.'; exit 1; fi
           tools="$ANDROID_HOME/build-tools/36.1.0"
-          "$tools/apksigner" verify --verbose --print-certs artifacts/android-e2e/AMFClient-2.1.1-Nova-Android.apk > artifacts/android-e2e/signing.txt
-          "$tools/zipalign" -c -P 16 -v 4 artifacts/android-e2e/AMFClient-2.1.1-Nova-Android.apk
+          "$tools/apksigner" verify --verbose --print-certs artifacts/android-e2e/AMFClient-2.1.2-Nova-Android.apk > artifacts/android-e2e/signing.txt
+          "$tools/zipalign" -c -P 16 -v 4 artifacts/android-e2e/AMFClient-2.1.2-Nova-Android.apk
           base_apk=$(find base -type f -name 'AMFClient-2.1.0-Nova-Android.apk' -print -quit)
           test -n "$base_apk"
           "$tools/apksigner" verify --verbose --print-certs "$base_apk" > artifacts/android-e2e/base-signing.txt
@@ -277,8 +277,8 @@ jobs:
           test -n "$base_signer" && test "$base_signer" = "$target_signer"
           analyzer=$(find "$ANDROID_HOME" -type f -name apkanalyzer -print -quit)
           test -n "$analyzer"
-          code=$("$analyzer" manifest version-code artifacts/android-e2e/AMFClient-2.1.1-Nova-Android.apk)
-          test "$code" -gt 20021
+          code=$("$analyzer" manifest version-code artifacts/android-e2e/AMFClient-2.1.2-Nova-Android.apk)
+          test "$code" -gt 20022
           unset TW_KEY_PW TW_KEY_KEY_PW TW_KEY_ALIAS TW_VERSION_CODE TW_VERSION_NAME
           rm -f "$TW_KEY_NAME"
       - uses: actions/upload-artifact@v6
@@ -316,9 +316,9 @@ jobs:
           set -euo pipefail
           cert="$RUNNER_TEMP/amf-e2e.crt"; key="$RUNNER_TEMP/amf-e2e.key"
           python3 scripts/ci/updater_v2_make_tls_fixture.py --cert "$cert" --key "$key"
-          target=artifacts/android-e2e/AMFClient-2.1.1-Nova-Android.apk
+          target=artifacts/android-e2e/AMFClient-2.1.2-Nova-Android.apk
           umask 022
-          sudo python3 scripts/ci/updater_v2_fixture_server.py --asset "$target" --name 'AMFClient-2.1.1-Nova-Android.apk' --version 2.1.1 --cert "$cert" --key "$key" --mode-file artifacts/android-e2e/fixture-mode.txt --log artifacts/android-e2e/fixture-server.log --delay-ms 120 > artifacts/android-e2e/fixture-process.log 2>&1 &
+          sudo python3 scripts/ci/updater_v2_fixture_server.py --asset "$target" --name 'AMFClient-2.1.2-Nova-Android.apk' --version 2.1.2 --cert "$cert" --key "$key" --mode-file artifacts/android-e2e/fixture-mode.txt --log artifacts/android-e2e/fixture-server.log --delay-ms 120 > artifacts/android-e2e/fixture-process.log 2>&1 &
           echo $! > "$RUNNER_TEMP/amf-e2e-server.pid"
       - name: Run rooted AOSP emulator, real AMF update UI, and Android package installer
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
@@ -346,7 +346,7 @@ jobs:
             adb reboot
             adb wait-for-device
             sleep 10
-            bash scripts/ci/updater_v2_android_e2e.py --base-apk "$(find base -type f -name 'AMFClient-2.1.0-Nova-Android.apk' -print -quit)" --target-apk artifacts/android-e2e/AMFClient-2.1.1-Nova-Android.apk --fixture-mode-file artifacts/android-e2e/fixture-mode.txt --evidence artifacts/android-e2e/runtime
+            bash scripts/ci/updater_v2_android_e2e.py --base-apk "$(find base -type f -name 'AMFClient-2.1.0-Nova-Android.apk' -print -quit)" --target-apk artifacts/android-e2e/AMFClient-2.1.2-Nova-Android.apk --fixture-mode-file artifacts/android-e2e/fixture-mode.txt --evidence artifacts/android-e2e/runtime
       - uses: actions/upload-artifact@v6
         if: always()
         with:

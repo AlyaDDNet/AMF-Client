@@ -59,9 +59,9 @@ if(AMF_CLIENT_VERSION_LINE MATCHES "^#define AMF_CLIENT_VERSION \"([0-9]+)\\.([0
 else()
   message(FATAL_ERROR "Couldn't parse AMF_CLIENT_VERSION from src/game/version.h")
 endif()
-if(AMF_CLIENT_VERSION_MAJOR STREQUAL "2" AND AMF_CLIENT_VERSION_MINOR STREQUAL "1" AND AMF_CLIENT_VERSION_PATCH STREQUAL "0")
+if(AMF_CLIENT_VERSION_MAJOR STREQUAL "2" AND AMF_CLIENT_VERSION_MINOR STREQUAL "1")
   # The public 2.0.1 updater rejects packages whose manifest omits its legacy updater filename.
-  # This one bridge package carries the protected v2 binary under that compatibility name.
+  # AMF 2.1 packages keep the protected v2 binary under that compatibility name.
   set(AMF_LEGACY_UPDATER_COMPATIBILITY_ALIAS TRUE)
 else()
   set(AMF_LEGACY_UPDATER_COMPATIBILITY_ALIAS FALSE)
@@ -4466,6 +4466,8 @@ endif()
 set(CPACK_PACKAGE_FILE_NAME ${CPACK_PACKAGE_NAME}-${CPACK_PACKAGE_VERSION}-${CPACK_SYSTEM_NAME})
 if(TARGET_OS STREQUAL "windows")
   set(CPACK_PACKAGE_FILE_NAME "AMFClient-${AMF_CLIENT_VERSION_LABEL}-Nova-Portable")
+elseif(TARGET_OS STREQUAL "linux")
+  set(CPACK_PACKAGE_FILE_NAME "AMFClient-${AMF_CLIENT_VERSION_LABEL}-Nova-Linux-${ARCHITECTURE}")
 endif()
 set(CPACK_ARCHIVE_PORTABLE_FILE_NAME ${CPACK_PACKAGE_FILE_NAME})
 set(CPACK_SOURCE_PACKAGE_FILE_NAME ${CPACK_PACKAGE_NAME}-${CPACK_PACKAGE_VERSION}-src)

@@ -3,7 +3,7 @@ set -euo pipefail
 mkdir -p artifacts/android-runtime/screenshots
 adb wait-for-device
 cp artifacts/upgrade-test/ANDROID-UPGRADE-TEST.txt artifacts/android-runtime/
-adb install artifacts/apk/AMFClient-2.1.0-Nova-Android.apk
+adb install artifacts/apk/AMFClient-2.1.1-Nova-Android.apk
 app_files='/sdcard/Android/data/org.amfclient.nova/files'
 # Avoid Android 15's immersive-mode confirmation dialog in the headless
 # emulator. Its confirmation window can ANR on software-rendered CI runners

@@ -14,7 +14,7 @@ on:
         default: '49212615310'
         type: string
       test_run_id:
-        description: Run containing the disposable signed Android 2.1.1 APK
+        description: Run containing the disposable signed Android 2.1.2 APK
         required: true
         default: '49344134312'
         type: string
@@ -54,10 +54,10 @@ jobs:
           set -euo pipefail
           cert="$RUNNER_TEMP/amf-e2e.crt"; key="$RUNNER_TEMP/amf-e2e.key"
           python3 scripts/ci/updater_v2_make_tls_fixture.py --cert "$cert" --key "$key"
-          target=artifacts/android-e2e/AMFClient-2.1.1-Nova-Android.apk
+          target=artifacts/android-e2e/AMFClient-2.1.2-Nova-Android.apk
           test -s "$target"
           umask 022
-          sudo python3 scripts/ci/updater_v2_fixture_server.py --asset "$target" --name 'AMFClient-2.1.1-Nova-Android.apk' --version 2.1.1 --cert "$cert" --key "$key" --mode-file artifacts/android-e2e/fixture-mode.txt --log artifacts/android-e2e/fixture-server.log --delay-ms 120 > artifacts/android-e2e/fixture-process.log 2>&1 &
+          sudo python3 scripts/ci/updater_v2_fixture_server.py --asset "$target" --name 'AMFClient-2.1.2-Nova-Android.apk' --version 2.1.2 --cert "$cert" --key "$key" --mode-file artifacts/android-e2e/fixture-mode.txt --log artifacts/android-e2e/fixture-server.log --delay-ms 120 > artifacts/android-e2e/fixture-process.log 2>&1 &
           echo $! > "$RUNNER_TEMP/amf-e2e-server.pid"
       - name: Run actual AMF UI update and Android installer
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
@@ -88,7 +88,7 @@ jobs:
             adb reboot
             adb wait-for-device
             sleep 10
-            bash scripts/ci/updater_v2_android_e2e.py --base-apk "$(find base -type f -name 'AMFClient-2.1.0-Nova-Android.apk' -print -quit)" --target-apk artifacts/android-e2e/AMFClient-2.1.1-Nova-Android.apk --fixture-mode-file artifacts/android-e2e/fixture-mode.txt --evidence artifacts/android-e2e/runtime
+            bash scripts/ci/updater_v2_android_e2e.py --base-apk "$(find base -type f -name 'AMFClient-2.1.0-Nova-Android.apk' -print -quit)" --target-apk artifacts/android-e2e/AMFClient-2.1.2-Nova-Android.apk --fixture-mode-file artifacts/android-e2e/fixture-mode.txt --evidence artifacts/android-e2e/runtime
       - uses: actions/upload-artifact@v6
         if: always()
         with:

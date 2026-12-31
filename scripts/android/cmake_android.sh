@@ -95,8 +95,8 @@ export TW_KEY_ALIAS=$DEFAULT_KEY_ALIAS
 
 ANDROID_VERSION_CODE=1
 if [ -z ${TW_VERSION_CODE+x} ]; then
-	ANDROID_VERSION_CODE=$(grep '#define DDNET_VERSION_NUMBER' src/game/version.h | awk '{print $3}')
-	if [ -z ${ANDROID_VERSION_CODE+x} ]; then
+	ANDROID_VERSION_CODE=$(grep '#define AMF_CLIENT_ANDROID_VERSION_CODE' src/game/version.h | awk '{print $3}')
+	if [ -z "$ANDROID_VERSION_CODE" ]; then
 		ANDROID_VERSION_CODE=1
 	fi
 	log_warn "Did not pass a version code, using default: ${ANDROID_VERSION_CODE}"
@@ -108,7 +108,7 @@ export TW_VERSION_CODE=$ANDROID_VERSION_CODE
 
 ANDROID_VERSION_NAME="1.0"
 if [ -z ${TW_VERSION_NAME+x} ]; then
-	ANDROID_VERSION_NAME="$(grep '#define GAME_RELEASE_VERSION_INTERNAL' src/game/version.h | awk '{print $3}')"
+	ANDROID_VERSION_NAME="$(grep '#define AMF_CLIENT_VERSION ' src/game/version.h | awk -F'"' '{print $2}')"
 	if [ -z ${ANDROID_VERSION_NAME+x} ]; then
 		ANDROID_VERSION_NAME="1.0"
 	fi

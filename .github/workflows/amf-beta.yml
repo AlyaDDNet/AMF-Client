@@ -71,7 +71,7 @@ jobs:
       - name: Validate portable and server map smoke
         shell: pwsh
         run: |
-          $package = Get-ChildItem build/release -Filter 'AMFClient-2.1.0-Nova-Portable.zip' -Recurse | Select-Object -First 1
+          $package = Get-ChildItem build/release -Filter 'AMFClient-2.1.1-Nova-Portable.zip' -Recurse | Select-Object -First 1
           if (-not $package) { throw 'CPack did not produce the Windows portable ZIP.' }
           $stage = Join-Path $env:RUNNER_TEMP 'portable-smoke'
           Expand-Archive -LiteralPath $package.FullName -DestinationPath $stage
@@ -80,7 +80,7 @@ jobs:
           $root = $client.Directory.FullName
           python scripts/ci/check_distribution_package.py --platform windows --root $root
           New-Item -ItemType Directory -Force artifacts | Out-Null
-          Copy-Item $package.FullName artifacts/AMFClient-2.1.0-Nova-Portable.zip
+          Copy-Item $package.FullName artifacts/AMFClient-2.1.1-Nova-Portable.zip
           Set-Content artifacts/BUILD-COMMIT.txt $env:GITHUB_SHA
           Set-Content artifacts/windows-client-runtime-limit.txt 'The Windows hosted runner has no usable graphics backend; no Windows client runtime launch is claimed. Linux Xvfb performs the real client/server handshake.'
           $cfg = Join-Path $env:RUNNER_TEMP 'amf-server-smoke.cfg'
@@ -215,7 +215,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p stage artifacts
-          package=$(find build/linux -maxdepth 1 -type f -name '*linux_x86_64.tar.xz' -print -quit)
+          package=$(find build/linux -maxdepth 1 -type f -name '*Nova-Linux-x86_64.tar.xz' -print -quit)
           test -n "$package"
           tar -xf "$package" -C stage
           client=$(find "$GITHUB_WORKSPACE/stage" -type f -name DDNet -perm -u+x -print -quit)
@@ -291,7 +291,7 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           root_parent=$(dirname "$root")
           package_root=$(basename "$root")
-          tar -czf artifacts/AMFClient-2.1.0-Nova-Linux-x86_64.tar.gz -C "$root_parent" "$package_root"
+          tar -czf artifacts/AMFClient-2.1.1-Nova-Linux-x86_64.tar.gz -C "$root_parent" "$package_root"
           echo "$GITHUB_SHA" > artifacts/BUILD-COMMIT.txt
           cp cfg-parity.json artifacts/
       - uses: actions/upload-artifact@v6
@@ -346,7 +346,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p stage "artifacts/linux-runtime-${{ matrix.id }}"
-          tar -xzf staging/linux/AMFClient-2.1.0-Nova-Linux-x86_64.tar.gz -C stage
+          tar -xzf staging/linux/AMFClient-2.1.1-Nova-Linux-x86_64.tar.gz -C stage
           root=$(find "$PWD/stage" -type f -name DDNet -perm -u+x -print -quit | xargs -r dirname)
           test -n "$root"
           bash scripts/ci/test_linux_distro_runtime.sh '${{ matrix.id }}' '${{ matrix.image }}' "$root" "$PWD/artifacts/linux-runtime-${{ matrix.id }}"
@@ -411,7 +411,7 @@ jobs:
           unset ANDROID_SDK_ROOT
           bash scripts/android/cmake_android.sh all AMFClient org.amfclient.nova Release build-android
           mkdir -p artifacts/android
-          cp build-android/AMFClient.apk artifacts/android/AMFClient-2.1.0-Nova-Android.apk
+          cp build-android/AMFClient.apk artifacts/android/AMFClient-2.1.1-Nova-Android.apk
           printf '%s\n' "$AMF_SOURCE_SHA" > artifacts/android/BUILD-COMMIT.txt
           sdkmanager=$(find "$ANDROID_HOME" -type f -name sdkmanager -print -quit)
           test -n "$sdkmanager"
@@ -425,9 +425,9 @@ jobs:
           fi
 
           tools="$ANDROID_HOME/build-tools/36.1.0"
-          apk="$PWD/artifacts/android/AMFClient-2.1.0-Nova-Android.apk"
+          apk="$PWD/artifacts/android/AMFClient-2.1.1-Nova-Android.apk"
           "$tools/apksigner" verify --verbose --print-certs "$apk" > artifacts/android/ANDROID-SIGNING.txt
-          "$tools/zipalign" -c -P 16 -v 4 artifacts/android/AMFClient-2.1.0-Nova-Android.apk
+          "$tools/zipalign" -c -P 16 -v 4 artifacts/android/AMFClient-2.1.1-Nova-Android.apk
           analyzer=$(find "$ANDROID_HOME" -type f -name apkanalyzer -print -quit)
           test -n "$analyzer"
           first_code=$("$analyzer" manifest version-code "$apk")
@@ -474,7 +474,7 @@ jobs:
           echo "Using NDK ELF inspection tool: $llvm_readelf"
           native_elf_dir="$RUNNER_TEMP/android-native-elf"
           mkdir -p "$native_elf_dir"
-          unzip -q artifacts/android/AMFClient-2.1.0-Nova-Android.apk 'lib/*/*.so' -d "$native_elf_dir"
+          unzip -q artifacts/android/AMFClient-2.1.1-Nova-Android.apk 'lib/*/*.so' -d "$native_elf_dir"
           python3 - "$llvm_readelf" "$native_elf_dir" artifacts/android/ANDROID-NATIVE-LOAD-ALIGNMENT.txt <<'PY'
           import pathlib, re, subprocess, sys
           readelf = sys.argv[1]
@@ -501,11 +501,11 @@ jobs:
           report.write_text('\n'.join(lines) + '\n', encoding='utf-8')
           print('\n'.join(lines))
           PY
-          test "$("$analyzer" manifest application-id artifacts/android/AMFClient-2.1.0-Nova-Android.apk)" = "org.amfclient.nova"
-          "$analyzer" manifest min-sdk artifacts/android/AMFClient-2.1.0-Nova-Android.apk | tee artifacts/android/ANDROID-MANIFEST.txt
-          "$analyzer" manifest target-sdk artifacts/android/AMFClient-2.1.0-Nova-Android.apk | tee -a artifacts/android/ANDROID-MANIFEST.txt
-          "$analyzer" manifest permissions artifacts/android/AMFClient-2.1.0-Nova-Android.apk | tee -a artifacts/android/ANDROID-MANIFEST.txt
-          "$analyzer" manifest print artifacts/android/AMFClient-2.1.0-Nova-Android.apk > "$RUNNER_TEMP/AMF-AndroidManifest.xml"
+          test "$("$analyzer" manifest application-id artifacts/android/AMFClient-2.1.1-Nova-Android.apk)" = "org.amfclient.nova"
+          "$analyzer" manifest min-sdk artifacts/android/AMFClient-2.1.1-Nova-Android.apk | tee artifacts/android/ANDROID-MANIFEST.txt
+          "$analyzer" manifest target-sdk artifacts/android/AMFClient-2.1.1-Nova-Android.apk | tee -a artifacts/android/ANDROID-MANIFEST.txt
+          "$analyzer" manifest permissions artifacts/android/AMFClient-2.1.1-Nova-Android.apk | tee -a artifacts/android/ANDROID-MANIFEST.txt
+          "$analyzer" manifest print artifacts/android/AMFClient-2.1.1-Nova-Android.apk > "$RUNNER_TEMP/AMF-AndroidManifest.xml"
           python3 - "$RUNNER_TEMP/AMF-AndroidManifest.xml" artifacts/android/ANDROID-MANIFEST.txt <<'PY'
           import sys
           import xml.etree.ElementTree as ET
@@ -559,12 +559,12 @@ jobs:
               report.write(f'ServerService foreground type: {foreground_type}\nServerService subtype: {subtype}\n')
           print('Validated launcher activity and service-scoped special-use declaration')
           PY
-          unzip -Z1 artifacts/android/AMFClient-2.1.0-Nova-Android.apk | grep '^lib/' | cut -d/ -f2 | sort -u >> artifacts/android/ANDROID-MANIFEST.txt
-          unzip -Z1 artifacts/android/AMFClient-2.1.0-Nova-Android.apk | grep -E '^lib/arm64-v8a/libDDNet.so$'
-          unzip -Z1 artifacts/android/AMFClient-2.1.0-Nova-Android.apk | grep -E '^lib/armeabi-v7a/libDDNet.so$'
-          unzip -Z1 artifacts/android/AMFClient-2.1.0-Nova-Android.apk | grep -E '^lib/x86/libDDNet.so$'
-          unzip -Z1 artifacts/android/AMFClient-2.1.0-Nova-Android.apk | grep -E '^lib/x86_64/libDDNet.so$'
-          (cd artifacts/android && zip -9 AMFClient-2.1.0-Nova-Android.zip AMFClient-2.1.0-Nova-Android.apk BUILD-COMMIT.txt ANDROID-MANIFEST.txt)
+          unzip -Z1 artifacts/android/AMFClient-2.1.1-Nova-Android.apk | grep '^lib/' | cut -d/ -f2 | sort -u >> artifacts/android/ANDROID-MANIFEST.txt
+          unzip -Z1 artifacts/android/AMFClient-2.1.1-Nova-Android.apk | grep -E '^lib/arm64-v8a/libDDNet.so$'
+          unzip -Z1 artifacts/android/AMFClient-2.1.1-Nova-Android.apk | grep -E '^lib/armeabi-v7a/libDDNet.so$'
+          unzip -Z1 artifacts/android/AMFClient-2.1.1-Nova-Android.apk | grep -E '^lib/x86/libDDNet.so$'
+          unzip -Z1 artifacts/android/AMFClient-2.1.1-Nova-Android.apk | grep -E '^lib/x86_64/libDDNet.so$'
+          (cd artifacts/android && zip -9 AMFClient-2.1.1-Nova-Android.zip AMFClient-2.1.1-Nova-Android.apk BUILD-COMMIT.txt ANDROID-MANIFEST.txt)
       - uses: actions/upload-artifact@v6
         with:
           name: amf-android-apk
@@ -596,7 +596,7 @@ jobs:
           name: amf-android-upgrade-smoke
           path: artifacts/upgrade-test
       - name: Unpack Android package
-        run: unzip -o artifacts/AMFClient-2.1.0-Nova-Android.zip -d artifacts/apk
+        run: unzip -o artifacts/AMFClient-2.1.1-Nova-Android.zip -d artifacts/apk
       - name: Enable KVM when the runner provides it, otherwise allow TCG
         shell: bash
         run: |
@@ -643,7 +643,7 @@ jobs:
       - name: Build source archive
         run: |
           mkdir -p artifacts
-          python3 scripts/ci/package_source.py --repo . --output artifacts/AMFClient-2.1.0-Nova-Source.zip
+          python3 scripts/ci/package_source.py --repo . --output artifacts/AMFClient-2.1.1-Nova-Source.zip
           echo "$GITHUB_SHA" > artifacts/BUILD-COMMIT.txt
       - uses: actions/upload-artifact@v6
         with:
@@ -723,11 +723,11 @@ jobs:
           sha="$AMF_SOURCE_SHA"
           for f in staging/windows/BUILD-COMMIT.txt staging/linux/BUILD-COMMIT.txt staging/android/BUILD-COMMIT.txt staging/source/BUILD-COMMIT.txt; do test "$(tr -d '\r\n' < "$f")" = "$sha"; done
           mkdir -p bundle
-          cp staging/windows/AMFClient-2.1.0-Nova-Portable.zip bundle/
-          cp staging/linux/AMFClient-2.1.0-Nova-Linux-x86_64.tar.gz bundle/
-          cp staging/android/AMFClient-2.1.0-Nova-Android.apk bundle/
-          cp staging/android/AMFClient-2.1.0-Nova-Android.zip bundle/
-          cp staging/source/AMFClient-2.1.0-Nova-Source.zip bundle/
+          cp staging/windows/AMFClient-2.1.1-Nova-Portable.zip bundle/
+          cp staging/linux/AMFClient-2.1.1-Nova-Linux-x86_64.tar.gz bundle/
+          cp staging/android/AMFClient-2.1.1-Nova-Android.apk bundle/
+          cp staging/android/AMFClient-2.1.1-Nova-Android.zip bundle/
+          cp staging/source/AMFClient-2.1.1-Nova-Source.zip bundle/
           cp staging/linux/linux-dependencies.txt bundle/ 2>/dev/null || true
           cp staging/linux/linux-elf-audit.txt bundle/
           cp docs/linux-runtime-requirements.md bundle/LINUX-RUNTIME-REQUIREMENTS.md
@@ -845,12 +845,12 @@ jobs:
 
           The functional parity document distinguishes shared-source/build coverage from runtime-confirmed behavior. No physical Android device, retail Windows 10/11 installation, or external MPRIS media session is claimed as tested.
           EOF
-          (cd bundle && sha256sum AMFClient-2.1.0-Nova-Source.zip AMFClient-2.1.0-Nova-Portable.zip AMFClient-2.1.0-Nova-Linux-x86_64.tar.gz AMFClient-2.1.0-Nova-Android.apk AMFClient-2.1.0-Nova-Android.zip > SHA256SUMS.txt)
+          (cd bundle && sha256sum AMFClient-2.1.1-Nova-Source.zip AMFClient-2.1.1-Nova-Portable.zip AMFClient-2.1.1-Nova-Linux-x86_64.tar.gz AMFClient-2.1.1-Nova-Android.apk AMFClient-2.1.1-Nova-Android.zip > SHA256SUMS.txt)
           (cd bundle && sha256sum -c SHA256SUMS.txt)
-          unzip -t bundle/AMFClient-2.1.0-Nova-Source.zip >/dev/null
-          unzip -t bundle/AMFClient-2.1.0-Nova-Portable.zip >/dev/null
-          unzip -t bundle/AMFClient-2.1.0-Nova-Android.zip >/dev/null
-          test -s bundle/AMFClient-2.1.0-Nova-Android.apk
+          unzip -t bundle/AMFClient-2.1.1-Nova-Source.zip >/dev/null
+          unzip -t bundle/AMFClient-2.1.1-Nova-Portable.zip >/dev/null
+          unzip -t bundle/AMFClient-2.1.1-Nova-Android.zip >/dev/null
+          test -s bundle/AMFClient-2.1.1-Nova-Android.apk
           test -s bundle/FINAL-REPORT.md
           test -s bundle/ANDROID-RUNTIME-LOGCAT.txt
           test -s bundle/ANDROID-EMULATOR-LOGCAT.txt
@@ -863,17 +863,17 @@ jobs:
           test -s bundle/WINDOWS-CLIENT-RUNTIME-LIMIT.txt
           test -s bundle/ANDROID-NATIVE-LOAD-ALIGNMENT.txt
           test -s bundle/ANDROID-RUNTIME-SCREENSHOTS/00-home.png
-          unzip -Z1 bundle/AMFClient-2.1.0-Nova-Android.zip | grep -qx 'AMFClient-2.1.0-Nova-Android.apk'
-          tar -tzf bundle/AMFClient-2.1.0-Nova-Linux-x86_64.tar.gz >/dev/null
-          zip -9 -r AMFClient-2.1.0-Nova-Beta-Full.zip bundle
-          unzip -t AMFClient-2.1.0-Nova-Beta-Full.zip >/dev/null
-          sha256sum AMFClient-2.1.0-Nova-Beta-Full.zip > AMFClient-2.1.0-Nova-Beta-Full.zip.sha256
-          cat AMFClient-2.1.0-Nova-Beta-Full.zip.sha256
+          unzip -Z1 bundle/AMFClient-2.1.1-Nova-Android.zip | grep -qx 'AMFClient-2.1.1-Nova-Android.apk'
+          tar -tzf bundle/AMFClient-2.1.1-Nova-Linux-x86_64.tar.gz >/dev/null
+          zip -9 -r AMFClient-2.1.1-Nova-Beta-Full.zip bundle
+          unzip -t AMFClient-2.1.1-Nova-Beta-Full.zip >/dev/null
+          sha256sum AMFClient-2.1.1-Nova-Beta-Full.zip > AMFClient-2.1.1-Nova-Beta-Full.zip.sha256
+          cat AMFClient-2.1.1-Nova-Beta-Full.zip.sha256
       - uses: actions/upload-artifact@v6
         with:
           name: amf-nova-final-beta-packages
           path: |
-            AMFClient-2.1.0-Nova-Beta-Full.zip
-            AMFClient-2.1.0-Nova-Beta-Full.zip.sha256
+            AMFClient-2.1.1-Nova-Beta-Full.zip
+            AMFClient-2.1.1-Nova-Beta-Full.zip.sha256
           if-no-files-found: error
           retention-days: 90
