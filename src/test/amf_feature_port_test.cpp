@@ -645,6 +645,8 @@ TEST(AmfFeaturePort, AspectRatioCursorPolicyPreservesLegacyDefaultsAndUsesCustom
 	EXPECT_FALSE(AmfAspectRatioPolicy::ShouldScaleCursor(true, false, 2, false));
 	EXPECT_FLOAT_EQ(AmfAspectRatioPolicy::EffectiveAspectRatio(-1, 0, 16, 9), 0.0f);
 	EXPECT_FLOAT_EQ(AmfAspectRatioPolicy::EffectiveAspectRatio(-1, 133, 16, 9), 1.33f);
+	EXPECT_NEAR(AmfAspectRatioPolicy::EffectiveAspectRatio(2, 178, 16, 9), 16.0f / 9.0f, 0.0001f);
+	EXPECT_NEAR(AmfAspectRatioPolicy::EffectiveAspectRatio(2, 133, 4, 3), 4.0f / 3.0f, 0.0001f);
 	EXPECT_NEAR(AmfAspectRatioPolicy::EffectiveAspectRatio(2, 177, 21, 9), 21.0f / 9.0f, 0.0001f);
 	EXPECT_EQ(AmfAspectRatioPolicy::ScaleCursorDelta(vec2(3.0f, -4.0f), 1600.0f, 900.0f, 1200.0f, 900.0f), vec2(4.0f, -4.0f));
 	EXPECT_EQ(AmfAspectRatioPolicy::ScaleCursorDelta(vec2(4.0f, 5.0f), 0.0f, 1.0f, 1.0f, 1.0f), vec2(4.0f, 5.0f));
@@ -658,6 +660,17 @@ TEST(AmfFeaturePort, GameNoHudAspectUsesWindowAspectForAllHudAndUi)
 	EXPECT_TRUE(AmfAspectRatioPolicy::ShouldRestoreGameAspectAfterHudAndUi(true, true));
 	EXPECT_FALSE(AmfAspectRatioPolicy::ShouldRestoreGameAspectAfterHudAndUi(true, false));
 	EXPECT_FALSE(AmfAspectRatioPolicy::ShouldRestoreGameAspectAfterHudAndUi(false, true));
+}
+
+TEST(AmfFeaturePort, CursorUsesGameAspectOnlyForActiveGameWithoutHudAndRestoresHudAspect)
+{
+	EXPECT_FALSE(AmfAspectRatioPolicy::ShouldUseGameAspectForCursor(true, false, 0)); // Off
+	EXPECT_FALSE(AmfAspectRatioPolicy::ShouldUseGameAspectForCursor(true, false, 1)); // Full already keeps game aspect for HUD
+	EXPECT_TRUE(AmfAspectRatioPolicy::ShouldUseGameAspectForCursor(true, false, 2)); // Game without HUD
+	EXPECT_FALSE(AmfAspectRatioPolicy::ShouldUseGameAspectForCursor(false, false, 2)); // Menus
+	EXPECT_FALSE(AmfAspectRatioPolicy::ShouldUseGameAspectForCursor(true, true, 2)); // Aspect blocked
+	EXPECT_TRUE(AmfAspectRatioPolicy::ShouldRestoreHudAspectAfterCursor(true));
+	EXPECT_FALSE(AmfAspectRatioPolicy::ShouldRestoreHudAspectAfterCursor(false));
 }
 
 TEST(AmfFeaturePort, TranslateEndpointAddsHttpSchemeWithoutChangingSecureEndpoints)

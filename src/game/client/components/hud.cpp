@@ -30,6 +30,7 @@
 #include <game/client/smooth_ui.h>
 #include <game/client/components/tclient/amf_font_policy.h>
 #include <game/client/components/tclient/amf_bestclient_port_policy.h>
+#include <game/client/components/tclient/amf_aspect_ratio_policy.h>
 #include <game/client/components/tclient/amf_gradient.h>
 #include <game/client/prediction/entities/character.h>
 #include <game/layers.h>
@@ -1363,6 +1364,20 @@ void CHud::RenderCursor()
 	if(Scale <= 0.0f)
 		return;
 
+	const int State = Client()->State();
+	const bool IsActiveGameplay = State == IClient::STATE_ONLINE || State == IClient::STATE_DEMOPLAYBACK;
+	const bool UseGameNoHudAspect = AmfAspectRatioPolicy::ShouldUseGameAspectForCursor(
+		IsActiveGameplay, GameClient()->IsAspectRatioBlocked(), g_Config.m_AmfCustomAspectRatioApplyMode);
+	const auto BeginCursorGameAspect = [this, UseGameNoHudAspect]() {
+		if(UseGameNoHudAspect)
+			Graphics()->SetScreenAspectOverrideEnabled(true);
+	};
+	const auto EndCursorGameAspect = [this, UseGameNoHudAspect]() {
+		if(AmfAspectRatioPolicy::ShouldRestoreHudAspectAfterCursor(UseGameNoHudAspect))
+			Graphics()->SetScreenAspectOverrideEnabled(false);
+	};
+	BeginCursorGameAspect();
+
 	int CurWeapon = 0;
 	vec2 TargetPos;
 	float Alpha = 1.0f;
@@ -1381,12 +1396,18 @@ void CHud::RenderCursor()
 	{
 		// Render spec cursor
 		if(!g_Config.m_ClSpecCursor || !GameClient()->m_CursorInfo.IsAvailable())
+		{
+			EndCursorGameAspect();
 			return;
+		}
 
 		bool RenderSpecCursor = (GameClient()->m_Snap.m_SpecInfo.m_Active && GameClient()->m_Snap.m_SpecInfo.m_SpectatorId != SPEC_FREEVIEW) || Client()->State() == IClient::STATE_DEMOPLAYBACK;
 
 		if(!RenderSpecCursor)
+		{
+			EndCursorGameAspect();
 			return;
+		}
 
 		// Calculate factor to keep cursor on screen
 		const vec2 HalfSize = Center - ScreenRect.m_TopLeft;
@@ -1406,6 +1427,7 @@ void CHud::RenderCursor()
 	Graphics()->SetColor(1.0f, 1.0f, 1.0f, Alpha);
 	Graphics()->TextureSet(GameClient()->m_GameSkin.m_aSpriteWeaponCursors[CurWeapon]);
 	Graphics()->RenderQuadContainerAsSprite(m_HudQuadContainerIndex, m_aCursorOffset[CurWeapon], TargetPos.x, TargetPos.y, Scale, Scale);
+	EndCursorGameAspect();
 }
 
 void CHud::PrepareAmmoHealthAndArmorQuads()

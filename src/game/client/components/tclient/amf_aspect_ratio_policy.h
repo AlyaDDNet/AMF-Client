@@ -17,6 +17,16 @@ inline bool ShouldScaleCursor(bool Enabled, bool AspectBlocked, int ApplyMode, b
 	return Enabled && !AspectBlocked && (ApplyMode == 1 || IsActiveGameplay);
 }
 
+inline bool ShouldUseGameAspectForCursor(bool IsActiveGameplay, bool AspectBlocked, int ApplyMode)
+{
+	return IsActiveGameplay && !AspectBlocked && ApplyMode == 2;
+}
+
+inline bool ShouldRestoreHudAspectAfterCursor(bool UseGameNoHudAspect)
+{
+	return UseGameNoHudAspect;
+}
+
 inline bool ShouldDisableGameAspectForHudAndUi(bool UseGameNoHudAspect, bool IsHudComponent)
 {
 	return UseGameNoHudAspect && IsHudComponent;
