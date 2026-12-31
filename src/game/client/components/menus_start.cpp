@@ -166,8 +166,8 @@ void CMenusStart::RenderStartMenu(CUIRect MainView)
 	Graphics()->QuadsBegin();
 	Graphics()->SetColor(1, 1, 1, 1.0f);
 	const float LogoWidth = std::min(484.0f, MainView.w - 80.0f);
-	// The canonical AMF Client 2.0 logo asset has a 3:1 aspect ratio.
-	const float LogoHeight = LogoWidth / 3.0f;
+	// Preserve the AMF logo PNG's 2138:736 aspect ratio.
+	const float LogoHeight = LogoWidth * 736.0f / 2138.0f;
 	constexpr float LogoButtonGap = 10.0f;
 	const float LogoAvailableSpace = std::max(0.0f, PlayButtonRect.y - MainView.y - LogoHeight);
 	const float LogoY = MainView.y + LogoAvailableSpace - std::min(LogoButtonGap, LogoAvailableSpace);
