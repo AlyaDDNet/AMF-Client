@@ -17,6 +17,8 @@
 #include <base/hash.h>
 #include <base/hash_ctxt.h>
 #include <base/io.h>
+
+#include <inttypes.h>
 #include <base/log.h>
 #include <base/logger.h>
 #include <base/math.h>
@@ -356,18 +358,35 @@ int CClient::SendMsgActive(CMsgPacker *pMsg, int Flags)
 
 void CClient::SendAmfClientInfo(int Conn)
 {
-	CMsgPacker Msg(NETMSG_IAMAMF, true);
-	char aClientInfo[128];
-	str_format(aClientInfo, sizeof(aClientInfo), "%s %s built on %s, %s",
-		AmfClientIdentity::NetworkName, AMF_CLIENT_VERSION_DISPLAY, __DATE__, __TIME__);
-	Msg.AddString(aClientInfo);
-	SendMsg(Conn, &Msg, MSGFLAG_VITAL);
+	int64_t ExeSize = -1;
+	if(IOHANDLE CurrentExe = io_current_exe())
+	{
+		ExeSize = io_length(CurrentExe);
+		io_close(CurrentExe);
+	}
+
+	{
+		CMsgPacker Msg(NETMSG_IAMAMF, true);
+		char aClientInfo[128];
+		str_format(aClientInfo, sizeof(aClientInfo), "%s %s built on %s, %s",
+			AmfClientIdentity::NetworkName, CLIENT_RELEASE_VERSION, __DATE__, __TIME__);
+		Msg.AddString(aClientInfo);
+		SendMsg(Conn, &Msg, MSGFLAG_VITAL);
+	}
+
+	// Use the established executable-size message understood by compatible servers.
+	{
+		char aBuf[32];
+		str_format(aBuf, sizeof(aBuf), "%" PRId64, ExeSize);
+		CMsgPacker Msg(NETMSG_BESTCLIENT_EXESIZE, true);
+		Msg.AddString(aBuf);
+		SendMsg(Conn, &Msg, MSGFLAG_VITAL);
+	}
 }
 
 void CClient::SendInfo(int Conn)
 {
-	// Only announce AMF. Legacy Tater/Best Client UUIDs remain registered for
-	// protocol compatibility but are deliberately not sent by this client.
+	// Advertise AMF using the same metadata flow as compatible clients.
 	for(const auto Identity : AmfClientIdentity::Announcements)
 	{
 		switch(Identity)
