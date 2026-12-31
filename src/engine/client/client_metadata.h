@@ -23,17 +23,16 @@ inline void PackStringMessage(CMsgPacker &Message, const CStringMessage &StringM
 	Message.AddString(StringMessage.m_aPayload);
 }
 
-inline std::array<CStringMessage, 3> BuildAmfClientInfoMessages(const char *pReleaseVersionDisplay, const char *pGitHash, const char *pBuildDate, const char *pBuildTime, int64_t ExeSize)
+inline std::array<CStringMessage, 3> BuildAmfClientInfoMessages(const char *pReleaseVersion, const char *pBuildDate, const char *pBuildTime, int64_t ExeSize)
 {
 	std::array<CStringMessage, 3> aMessages{};
 	char aLegacyClientInfo[sizeof(aMessages[0].m_aPayload)];
-	str_format(aLegacyClientInfo, sizeof(aLegacyClientInfo), "%s %s built on %s, %s",
-		CLIENT_NAME, pReleaseVersionDisplay, pBuildDate, pBuildTime);
+	str_format(aLegacyClientInfo, sizeof(aLegacyClientInfo), "%s built on %s, %s",
+		pReleaseVersion, pBuildDate, pBuildTime);
 
-	// Keep the UUIDs and payload meanings used by AMF 2.0.1 for EGO compatibility.
-	// The standard CLIENTVER message carries the full AMF name, version, and hash.
+	// Mirror BestClient 3.2 metadata semantics while retaining AMF's own values.
 	aMessages[0].m_MsgId = NETMSG_IAMBESTCLIENT;
-	str_copy(aMessages[0].m_aPayload, pGitHash ? pGitHash : "");
+	str_copy(aMessages[0].m_aPayload, aLegacyClientInfo);
 	aMessages[1].m_MsgId = NETMSG_IAMTATER;
 	str_copy(aMessages[1].m_aPayload, aLegacyClientInfo);
 

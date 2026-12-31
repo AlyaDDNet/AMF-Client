@@ -365,7 +365,7 @@ void CClient::SendAmfClientInfo(int Conn)
 		io_close(CurrentExe);
 	}
 
-	const auto aInfoMessages = AmfClientMetadata::BuildAmfClientInfoMessages(CLIENT_RELEASE_VERSION_DISPLAY, GIT_SHORTREV_HASH, __DATE__, __TIME__, ExeSize);
+	const auto aInfoMessages = AmfClientMetadata::BuildAmfClientInfoMessages(CLIENT_RELEASE_VERSION, __DATE__, __TIME__, ExeSize);
 	for(const auto &InfoMessage : aInfoMessages)
 	{
 		CMsgPacker Msg(InfoMessage.m_MsgId, true);
