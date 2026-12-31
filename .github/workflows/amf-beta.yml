@@ -221,7 +221,7 @@ jobs:
           client=$(find "$GITHUB_WORKSPACE/stage" -type f -name DDNet -perm -u+x -print -quit)
           test -n "$client"
           root=$(dirname "$client")
-          python3 scripts/ci/bundle_linux_ffmpeg.py --root "$root"
+          python3 scripts/ci/bundle_linux_runtime.py --root "$root"
           python3 scripts/ci/check_distribution_package.py --platform linux --root "$root"
           python3 scripts/ci/test_linux_updater.py --updater "$root/amfclient-updater-v2" | tee artifacts/linux-updater-smoke.txt
           : > artifacts/linux-dependencies.txt
