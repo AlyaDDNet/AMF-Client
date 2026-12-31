@@ -7,20 +7,23 @@
 
 #include <gtest/gtest.h>
 
-TEST(AmfClientMetadata, BuildsAnnouncementAndExecutableSizeMessagesInOrder)
+TEST(AmfClientMetadata, PreservesEgoCompatibleUuidPayloadsAndAmfData)
 {
-	const auto Messages = AmfClientMetadata::BuildAmfClientInfoMessages("2.1.1 — Nova Edition", "Dec 31 2026", "12:34:56", 123456789);
+	const auto Messages = AmfClientMetadata::BuildAmfClientInfoMessages("2.1.1 — Nova Edition", "0123456789abcdef0123456789abcdef", "Dec 31 2026", "12:34:56", 123456789);
 
-	ASSERT_EQ(Messages.size(), 2);
-	EXPECT_EQ(Messages[0].m_MsgId, NETMSG_IAMAMF);
-	EXPECT_STREQ(Messages[0].m_aPayload, "2.1.1 — Nova Edition built on Dec 31 2026, 12:34:56");
-	EXPECT_EQ(Messages[1].m_MsgId, NETMSG_AMF_EXESIZE);
-	EXPECT_STREQ(Messages[1].m_aPayload, "123456789");
+	ASSERT_EQ(Messages.size(), 3);
+	EXPECT_EQ(Messages[0].m_MsgId, NETMSG_IAMBESTCLIENT);
+	EXPECT_STREQ(Messages[0].m_aPayload, "0123456789abcdef0123456789abcdef");
+	EXPECT_EQ(Messages[1].m_MsgId, NETMSG_IAMTATER);
+	EXPECT_STREQ(Messages[1].m_aPayload, "AMF Client 2.1.1 — Nova Edition built on Dec 31 2026, 12:34:56");
+	EXPECT_EQ(Messages[2].m_MsgId, NETMSG_BESTCLIENT_EXESIZE);
+	EXPECT_STREQ(Messages[2].m_aPayload, "123456789");
 
 	for(const auto &Message : Messages)
 	{
 		CMsgPacker Packer(Message.m_MsgId, true);
 		AmfClientMetadata::PackStringMessage(Packer, Message);
+		EXPECT_EQ(Packer.m_MsgId, Message.m_MsgId);
 		EXPECT_TRUE(Packer.m_System);
 		EXPECT_FALSE(Packer.Error());
 		CUnpacker Unpacker;
@@ -32,9 +35,18 @@ TEST(AmfClientMetadata, BuildsAnnouncementAndExecutableSizeMessagesInOrder)
 
 TEST(AmfClientMetadata, UsesUnavailableExecutableSentinelWhenSizeCannotBeRead)
 {
-	const auto Messages = AmfClientMetadata::BuildAmfClientInfoMessages(CLIENT_RELEASE_VERSION_DISPLAY, "date", "time", -1);
+	const auto Messages = AmfClientMetadata::BuildAmfClientInfoMessages(CLIENT_RELEASE_VERSION_DISPLAY, nullptr, "date", "time", -1);
 
-	EXPECT_STREQ(Messages[1].m_aPayload, "-1");
+	EXPECT_EQ(Messages[2].m_MsgId, NETMSG_BESTCLIENT_EXESIZE);
+	EXPECT_STREQ(Messages[2].m_aPayload, "-1");
+}
+
+TEST(AmfClientMetadata, UsesEmptyLegacyHashWhenUnavailable)
+{
+	const auto Messages = AmfClientMetadata::BuildAmfClientInfoMessages(CLIENT_RELEASE_VERSION_DISPLAY, nullptr, "date", "time", 1);
+
+	EXPECT_EQ(Messages[0].m_MsgId, NETMSG_IAMBESTCLIENT);
+	EXPECT_STREQ(Messages[0].m_aPayload, "");
 }
 
 TEST(AmfClientMetadata, FormatsAmfVersionWithFullGitHashAndWithoutHash)

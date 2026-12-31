@@ -5,11 +5,12 @@
 
 #include "test.h"
 
-TEST(AmfClientIdentity, AdvertisesOnlyItsOwnIdentity)
+TEST(AmfClientIdentity, KeepsAmfIdentityAndRegistersLegacyEgoMetadataUuids)
 {
 	ASSERT_EQ(AmfClientIdentity::Announcements.size(), 1);
 	EXPECT_EQ(AmfClientIdentity::Announcements[0], AmfClientIdentity::EAnnouncement::AMF);
 	EXPECT_STREQ(CLIENT_NAME, "AMF Client");
-	EXPECT_STREQ(g_UuidManager.GetName(NETMSG_IAMAMF), "i-am-amf@alyaddnet.github.io");
-	EXPECT_STREQ(g_UuidManager.GetName(NETMSG_AMF_EXESIZE), "exe-size@alyaddnet.github.io");
+	EXPECT_STREQ(g_UuidManager.GetName(NETMSG_IAMBESTCLIENT), "i-am-bestclient@bestclient.fun");
+	EXPECT_STREQ(g_UuidManager.GetName(NETMSG_IAMTATER), "iamtater@sjrc6.github.io");
+	EXPECT_STREQ(g_UuidManager.GetName(NETMSG_BESTCLIENT_EXESIZE), "exe-size@bestclient.fun");
 }

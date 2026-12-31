@@ -23,15 +23,22 @@ inline void PackStringMessage(CMsgPacker &Message, const CStringMessage &StringM
 	Message.AddString(StringMessage.m_aPayload);
 }
 
-inline std::array<CStringMessage, 2> BuildAmfClientInfoMessages(const char *pReleaseVersionDisplay, const char *pBuildDate, const char *pBuildTime, int64_t ExeSize)
+inline std::array<CStringMessage, 3> BuildAmfClientInfoMessages(const char *pReleaseVersionDisplay, const char *pGitHash, const char *pBuildDate, const char *pBuildTime, int64_t ExeSize)
 {
-	std::array<CStringMessage, 2> aMessages{};
-	aMessages[0].m_MsgId = NETMSG_IAMAMF;
-	str_format(aMessages[0].m_aPayload, sizeof(aMessages[0].m_aPayload), "%s built on %s, %s",
-		pReleaseVersionDisplay, pBuildDate, pBuildTime);
+	std::array<CStringMessage, 3> aMessages{};
+	char aLegacyClientInfo[sizeof(aMessages[0].m_aPayload)];
+	str_format(aLegacyClientInfo, sizeof(aLegacyClientInfo), "%s %s built on %s, %s",
+		CLIENT_NAME, pReleaseVersionDisplay, pBuildDate, pBuildTime);
 
-	aMessages[1].m_MsgId = NETMSG_AMF_EXESIZE;
-	str_format(aMessages[1].m_aPayload, sizeof(aMessages[1].m_aPayload), "%" PRId64, ExeSize);
+	// Keep the UUIDs and payload meanings used by AMF 2.0.1 for EGO compatibility.
+	// The standard CLIENTVER message carries the full AMF name, version, and hash.
+	aMessages[0].m_MsgId = NETMSG_IAMBESTCLIENT;
+	str_copy(aMessages[0].m_aPayload, pGitHash ? pGitHash : "");
+	aMessages[1].m_MsgId = NETMSG_IAMTATER;
+	str_copy(aMessages[1].m_aPayload, aLegacyClientInfo);
+
+	aMessages[2].m_MsgId = NETMSG_BESTCLIENT_EXESIZE;
+	str_format(aMessages[2].m_aPayload, sizeof(aMessages[2].m_aPayload), "%" PRId64, ExeSize);
 	return aMessages;
 }
 
