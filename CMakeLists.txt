@@ -2357,6 +2357,7 @@ add_custom_command(OUTPUT ${PROJECT_BINARY_DIR}/src/generated/git_revision.cpp
   COMMAND "${Python3_EXECUTABLE}"
     "${PROJECT_SOURCE_DIR}/scripts/git_revision.py"
     "${PROJECT_BINARY_DIR}/src/generated/git_revision.cpp"
+    "${GIT_EXECUTABLE}"
   WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
   DEPENDS
     ${GIT_REVISION_EXTRA_DEPS}

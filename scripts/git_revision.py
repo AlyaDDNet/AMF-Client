@@ -7,19 +7,23 @@ import sys
 from pathlib import Path
 
 repo_root = Path(__file__).resolve().parent.parent
+git_executable = sys.argv[2] if len(sys.argv) > 2 else "git"
 try:
     full_hash = subprocess.check_output(
-        ["git", "-C", str(repo_root), "rev-parse", "--verify", "HEAD^{commit}"],
-        stderr=subprocess.DEVNULL,
+        [git_executable, "-C", str(repo_root), "rev-parse", "--verify", "HEAD^{commit}"],
+        stderr=subprocess.PIPE,
         text=True,
     ).strip().lower()
     git_hash = subprocess.check_output(
-        ["git", "-C", str(repo_root), "rev-parse", "--short=32", "HEAD"],
-        stderr=subprocess.DEVNULL,
+        [git_executable, "-C", str(repo_root), "rev-parse", "--short=32", "HEAD"],
+        stderr=subprocess.PIPE,
         text=True,
     ).strip().lower()
-except (FileNotFoundError, subprocess.CalledProcessError) as Error:
-    raise SystemExit("error: cannot generate the AMF Git revision without a Git checkout") from Error
+except FileNotFoundError as error:
+    raise SystemExit(f"error: cannot execute Git at {git_executable!r}") from error
+except subprocess.CalledProcessError as error:
+    detail = (error.stderr or "").strip()
+    raise SystemExit(f"error: Git revision lookup failed: {detail or error.returncode}") from error
 
 override_hash = os.environ.get("DDNET_GIT_SHORTREV_HASH", "").strip().lower()
 if override_hash:
