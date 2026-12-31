@@ -20,7 +20,6 @@ REQUIRED_RUNTIME_LIBRARIES = {
 	"libavutil.so.56",
 	"libswresample.so.3",
 	"libswscale.so.5",
-	"libGLEW.so.2.2",
 	"libSDL2-2.0.so.0",
 	"libnotify.so.4",
 	"libpulse-simple.so.0",
