@@ -7,6 +7,8 @@
 #include "friends.h"
 #include "serverbrowser.h"
 #include "amf_config_compat.h"
+#include "client_identity.h"
+#include "client_metadata.h"
 #include "config_migrations.h"
 
 #include <base/bytes.h>
@@ -16,6 +18,7 @@
 #include <base/hash.h>
 #include <base/hash_ctxt.h>
 #include <base/io.h>
+#include <inttypes.h>
 #include <base/log.h>
 #include <base/logger.h>
 #include <base/math.h>
@@ -350,14 +353,7 @@ int CClient::SendMsgActive(CMsgPacker *pMsg, int Flags)
 	return SendMsg(g_Config.m_ClDummy, pMsg, Flags);
 }
 
-void CClient::SendTClientInfo(int Conn)
-{
-	CMsgPacker Msg(NETMSG_IAMTATER, true);
-	Msg.AddString(TCLIENT_VERSION " built on " __DATE__ ", " __TIME__);
-	SendMsg(Conn, &Msg, MSGFLAG_VITAL);
-}
-
-void CClient::SendBClientInfo(int Conn)
+void CClient::SendAmfClientInfo(int Conn)
 {
 	int64_t ExeSize = -1;
 	if(IOHANDLE CurrentExe = io_current_exe())
@@ -366,37 +362,28 @@ void CClient::SendBClientInfo(int Conn)
 		io_close(CurrentExe);
 	}
 
+	const auto aInfoMessages = AmfClientMetadata::BuildAmfClientInfoMessages(CLIENT_RELEASE_VERSION, __DATE__, __TIME__, ExeSize);
+	for(const auto &InfoMessage : aInfoMessages)
 	{
-		CMsgPacker Msg(NETMSG_IAMBESTCLIENT, true);
-		Msg.AddString(GIT_SHORTREV_HASH ? GIT_SHORTREV_HASH : "");
+		CMsgPacker Msg(InfoMessage.m_MsgId, true);
+		Msg.AddString(InfoMessage.m_aPayload);
 		SendMsg(Conn, &Msg, MSGFLAG_VITAL);
 	}
-
-	SendTClientInfo(Conn);
-
-	{
-		char aBuf[32];
-		str_format(aBuf, sizeof(aBuf), "%lld", static_cast<long long>(ExeSize));
-		CMsgPacker Msg(NETMSG_BESTCLIENT_EXESIZE, true);
-		Msg.AddString(aBuf);
-		SendMsg(Conn, &Msg, MSGFLAG_VITAL);
-	}
-}
-
-void CClient::SendAmfClientInfo(int Conn)
-{
-	CMsgPacker Msg(NETMSG_IAMAMF, true);
-	Msg.AddString(CLIENT_NAME " " AMF_CLIENT_VERSION_DISPLAY " built on " __DATE__ ", " __TIME__);
-	SendMsg(Conn, &Msg, MSGFLAG_VITAL);
 }
 
 void CClient::SendInfo(int Conn)
 {
-	SendBClientInfo(Conn);
-	// Announce AMF's own identity last: the antibot keeps the last recognized iam,
-	// so modules that know AMF see "amf" while servers that only know the upstream
-	// clients still match the bestclient/tater packets sent above.
-	SendAmfClientInfo(Conn);
+	// Only announce AMF. Legacy Tater/Best Client UUIDs remain registered for
+	// protocol compatibility but are deliberately not sent by this client.
+	for(const auto Identity : AmfClientIdentity::Announcements)
+	{
+		switch(Identity)
+		{
+		case AmfClientIdentity::EAnnouncement::AMF:
+			SendAmfClientInfo(Conn);
+			break;
+		}
+	}
 
 	CMsgPacker MsgVer(NETMSG_CLIENTVER, true);
 	MsgVer.AddRaw(&m_ConnectionId, sizeof(m_ConnectionId));

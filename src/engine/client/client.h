@@ -309,8 +309,6 @@ public:
 	// Send via the currently active client (main/dummy)
 	int SendMsgActive(CMsgPacker *pMsg, int Flags) override;
 
-	void SendTClientInfo(int Conn);
-	void SendBClientInfo(int Conn);
 	void SendAmfClientInfo(int Conn);
 	void SendInfo(int Conn);
 	void SendEnterGame(int Conn);
