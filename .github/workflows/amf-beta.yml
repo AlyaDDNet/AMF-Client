@@ -225,7 +225,7 @@ jobs:
           python3 scripts/ci/check_distribution_package.py --platform linux --root "$root"
           python3 scripts/ci/test_linux_updater.py --updater "$root/amfclient-updater-v2" | tee artifacts/linux-updater-smoke.txt
           : > artifacts/linux-dependencies.txt
-          for binary in "$client" "$root/DDNet-Server"; do
+          for binary in "$root/DDNet.bin" "$root/DDNet-Server"; do
             printf '\n== %s ==\n' "$binary" >> artifacts/linux-dependencies.txt
             readelf -dW "$binary" | grep -E 'RPATH|RUNPATH' >> artifacts/linux-dependencies.txt || true
             readelf --version-info "$binary" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -n 1 >> artifacts/linux-dependencies.txt
