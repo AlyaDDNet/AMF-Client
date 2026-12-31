@@ -2,10 +2,15 @@
 
 #include <gtest/gtest.h>
 
-TEST(GitRevision, ExistsOrNull)
+#include <algorithm>
+#include <cstring>
+
+TEST(GitRevision, HasBestClientLengthLowercaseHexHash)
 {
-	if(GIT_SHORTREV_HASH)
-	{
-		EXPECT_STRNE(GIT_SHORTREV_HASH, "");
-	}
+	ASSERT_NE(GIT_SHORTREV_HASH, nullptr);
+	ASSERT_STRNE(GIT_SHORTREV_HASH, "");
+	EXPECT_EQ(std::strlen(GIT_SHORTREV_HASH), 32);
+	EXPECT_TRUE(std::all_of(GIT_SHORTREV_HASH, GIT_SHORTREV_HASH + std::strlen(GIT_SHORTREV_HASH), [](char Character) {
+		return (Character >= '0' && Character <= '9') || (Character >= 'a' && Character <= 'f');
+	}));
 }

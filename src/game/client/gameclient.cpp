@@ -521,7 +521,7 @@ void CGameClient::OnInit()
 	m_RenderTools.Init(Graphics(), TextRender(), this);
 	m_RenderMap.Init(Graphics(), TextRender());
 
-	AmfClientMetadata::FormatClientVersionString(m_aDDNetVersionStr, sizeof(m_aDDNetVersionStr), CLIENT_NAME, CLIENT_RELEASE_VERSION, GIT_SHORTREV_HASH);
+	AmfClientMetadata::FormatClientVersionString(m_aDDNetVersionStr, sizeof(m_aDDNetVersionStr), CLIENT_NAME, CLIENT_RELEASE_VERSION_DISPLAY, GIT_SHORTREV_HASH);
 
 	// TODO: this should be different
 	// setup item sizes

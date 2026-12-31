@@ -11,7 +11,6 @@ enum class EAnnouncement
 };
 
 inline constexpr std::array<EAnnouncement, 1> Announcements = {EAnnouncement::AMF};
-inline constexpr char NetworkName[] = "AMF-Client";
 }
 
 #endif // ENGINE_CLIENT_CLIENT_IDENTITY_H

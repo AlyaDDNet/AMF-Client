@@ -365,11 +365,11 @@ void CClient::SendAmfClientInfo(int Conn)
 		io_close(CurrentExe);
 	}
 
-	const auto aInfoMessages = AmfClientMetadata::BuildAmfClientInfoMessages(CLIENT_RELEASE_VERSION, __DATE__, __TIME__, ExeSize);
+	const auto aInfoMessages = AmfClientMetadata::BuildAmfClientInfoMessages(CLIENT_RELEASE_VERSION_DISPLAY, __DATE__, __TIME__, ExeSize);
 	for(const auto &InfoMessage : aInfoMessages)
 	{
 		CMsgPacker Msg(InfoMessage.m_MsgId, true);
-		Msg.AddString(InfoMessage.m_aPayload);
+		AmfClientMetadata::PackStringMessage(Msg, InfoMessage);
 		SendMsg(Conn, &Msg, MSGFLAG_VITAL);
 	}
 }
@@ -388,9 +388,7 @@ void CClient::SendInfo(int Conn)
 	}
 
 	CMsgPacker MsgVer(NETMSG_CLIENTVER, true);
-	MsgVer.AddRaw(&m_ConnectionId, sizeof(m_ConnectionId));
-	MsgVer.AddInt(GameClient()->DDNetVersion());
-	MsgVer.AddString(GameClient()->DDNetVersionStr());
+	AmfClientMetadata::PackClientVersionMessage(MsgVer, m_ConnectionId, GameClient()->DDNetVersion(), GameClient()->DDNetVersionStr());
 	SendMsg(Conn, &MsgVer, MSGFLAG_VITAL);
 
 	if(IsSixup())

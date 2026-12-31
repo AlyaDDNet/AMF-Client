@@ -202,7 +202,7 @@ public:
 		bool m_GotDDNetVersionPacket;
 		bool m_DDNetVersionSettled;
 		int m_DDNetVersion;
-		char m_aDDNetVersionStr[64];
+		char m_aDDNetVersionStr[128];
 		CUuid m_ConnectionId;
 		int64_t m_RedirectDropTime;
 

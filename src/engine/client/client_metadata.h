@@ -1,10 +1,10 @@
 #ifndef ENGINE_CLIENT_CLIENT_METADATA_H
 #define ENGINE_CLIENT_CLIENT_METADATA_H
 
-#include "client_identity.h"
-
 #include <base/str.h>
+#include <engine/message.h>
 #include <engine/shared/protocol_ex.h>
+#include <game/version.h>
 
 #include <array>
 #include <cstdint>
@@ -18,14 +18,19 @@ struct CStringMessage
 	char m_aPayload[128];
 };
 
-inline std::array<CStringMessage, 2> BuildAmfClientInfoMessages(const char *pReleaseVersion, const char *pBuildDate, const char *pBuildTime, int64_t ExeSize)
+inline void PackStringMessage(CMsgPacker &Message, const CStringMessage &StringMessage)
+{
+	Message.AddString(StringMessage.m_aPayload);
+}
+
+inline std::array<CStringMessage, 2> BuildAmfClientInfoMessages(const char *pReleaseVersionDisplay, const char *pBuildDate, const char *pBuildTime, int64_t ExeSize)
 {
 	std::array<CStringMessage, 2> aMessages{};
 	aMessages[0].m_MsgId = NETMSG_IAMAMF;
-	str_format(aMessages[0].m_aPayload, sizeof(aMessages[0].m_aPayload), "%s %s built on %s, %s",
-		AmfClientIdentity::NetworkName, pReleaseVersion, pBuildDate, pBuildTime);
+	str_format(aMessages[0].m_aPayload, sizeof(aMessages[0].m_aPayload), "%s built on %s, %s",
+		pReleaseVersionDisplay, pBuildDate, pBuildTime);
 
-	aMessages[1].m_MsgId = NETMSG_BESTCLIENT_EXESIZE;
+	aMessages[1].m_MsgId = NETMSG_AMF_EXESIZE;
 	str_format(aMessages[1].m_aPayload, sizeof(aMessages[1].m_aPayload), "%" PRId64, ExeSize);
 	return aMessages;
 }
@@ -36,6 +41,13 @@ inline void FormatClientVersionString(char *pBuffer, int BufferSize, const char 
 		str_format(pBuffer, BufferSize, "%s %s (%s)", pClientName, pReleaseVersion, pGitHash);
 	else
 		str_format(pBuffer, BufferSize, "%s %s", pClientName, pReleaseVersion);
+}
+
+inline void PackClientVersionMessage(CMsgPacker &Message, const CUuid &ConnectionId, int DDNetVersion, const char *pVersionString)
+{
+	Message.AddRaw(&ConnectionId, sizeof(ConnectionId));
+	Message.AddInt(DDNetVersion);
+	Message.AddString(pVersionString);
 }
 }
 
