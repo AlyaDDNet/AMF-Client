@@ -57,6 +57,7 @@
 #include <base/vmath.h>
 
 #include <engine/client/checksum.h>
+#include <engine/client/client_metadata.h>
 #include <engine/client/enums.h>
 #include <engine/demo.h>
 #include <engine/discord.h>
@@ -520,14 +521,7 @@ void CGameClient::OnInit()
 	m_RenderTools.Init(Graphics(), TextRender(), this);
 	m_RenderMap.Init(Graphics(), TextRender());
 
-	if(GIT_SHORTREV_HASH)
-	{
-		str_format(m_aDDNetVersionStr, sizeof(m_aDDNetVersionStr), "%s %s (%s)", CLIENT_NAME, CLIENT_RELEASE_VERSION, GIT_SHORTREV_HASH);
-	}
-	else
-	{
-		str_format(m_aDDNetVersionStr, sizeof(m_aDDNetVersionStr), "%s %s", CLIENT_NAME, CLIENT_RELEASE_VERSION);
-	}
+	AmfClientMetadata::FormatClientVersionString(m_aDDNetVersionStr, sizeof(m_aDDNetVersionStr), CLIENT_NAME, CLIENT_RELEASE_VERSION, GIT_SHORTREV_HASH);
 
 	// TODO: this should be different
 	// setup item sizes

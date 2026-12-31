@@ -8,6 +8,7 @@
 #include "serverbrowser.h"
 #include "amf_config_compat.h"
 #include "client_identity.h"
+#include "client_metadata.h"
 #include "config_migrations.h"
 
 #include <base/bytes.h>
@@ -18,7 +19,6 @@
 #include <base/hash_ctxt.h>
 #include <base/io.h>
 
-#include <inttypes.h>
 #include <base/log.h>
 #include <base/logger.h>
 #include <base/math.h>
@@ -365,21 +365,11 @@ void CClient::SendAmfClientInfo(int Conn)
 		io_close(CurrentExe);
 	}
 
+	const auto aInfoMessages = AmfClientMetadata::BuildAmfClientInfoMessages(CLIENT_RELEASE_VERSION, __DATE__, __TIME__, ExeSize);
+	for(const auto &InfoMessage : aInfoMessages)
 	{
-		CMsgPacker Msg(NETMSG_IAMAMF, true);
-		char aClientInfo[128];
-		str_format(aClientInfo, sizeof(aClientInfo), "%s %s built on %s, %s",
-			AmfClientIdentity::NetworkName, CLIENT_RELEASE_VERSION, __DATE__, __TIME__);
-		Msg.AddString(aClientInfo);
-		SendMsg(Conn, &Msg, MSGFLAG_VITAL);
-	}
-
-	// Use the established executable-size message understood by compatible servers.
-	{
-		char aBuf[32];
-		str_format(aBuf, sizeof(aBuf), "%" PRId64, ExeSize);
-		CMsgPacker Msg(NETMSG_BESTCLIENT_EXESIZE, true);
-		Msg.AddString(aBuf);
+		CMsgPacker Msg(InfoMessage.m_MsgId, true);
+		Msg.AddString(InfoMessage.m_aPayload);
 		SendMsg(Conn, &Msg, MSGFLAG_VITAL);
 	}
 }

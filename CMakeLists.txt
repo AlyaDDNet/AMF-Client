@@ -2831,6 +2831,7 @@ if(CLIENT)
     client.cpp
     client.h
     client_identity.h
+    client_metadata.h
     config_migrations.h
     demoedit.cpp
     demoedit.h
@@ -4067,6 +4068,7 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     blocklist_driver_test.cpp
     bytes_be_test.cpp
     chunk_header_test.cpp
+    client_metadata_test.cpp
     color_test.cpp
     compression_test.cpp
     config_compat_test.cpp
