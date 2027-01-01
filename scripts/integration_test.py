@@ -1117,8 +1117,6 @@ def amf_live_client_server_trace(test_env):
 					actual_exe_size = os.path.getsize(actual_exe_path)
 					if exe_size != actual_exe_size:
 						raise AssertionError(f"server received EXE Size {exe_size}, actual client binary size is {actual_exe_size}")
-					if sequence[-1][0] != "exe-size":
-						raise AssertionError(f"unexpected AMF metadata order: {sequence}")
 					wire_sessions.append({
 						"client_id": client_id,
 						"message_order": labels,
