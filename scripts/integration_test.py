@@ -29,6 +29,7 @@ from regression.teehistorian_trace import (
 	parse_teehistorian,
 	parse_wire_observations,
 )
+from regression.client_log import wait_for_log_file_exact
 
 
 def urlopen_anystatus(url):
@@ -1006,7 +1007,7 @@ def amf_live_client_server_trace(test_env):
 	client.command("cl_dummy 0")
 	client.command("debug 1")
 	client.command("disconnect")
-	client.wait_for_log_exact("client: state change. last=3 current=0", timeout=10)
+	wait_for_log_file_exact(Path(test_env.tmp_dir) / "client.log", "client: state change. last=3 current=0", timeout=10)
 	client.command("debug 0")
 	sleep(0.25)
 	client.command("debug 1")
