@@ -877,9 +877,13 @@ def amf_live_client_server_trace(test_env):
 	client = test_env.client(["logfile client.log", "player_name amf_regression"])
 	server = test_env.server(["logfile server.log", "sv_map coverage", "sv_tee_historian 1"])
 	wait_for_startup([client, server])
+	client.command("debug 1")
+	client.command("stdout_output_level 2; loglevel 2")
 	client.command(f"connect localhost:{server.port}")
 	server.wait_for_log_prefix("server: player has entered the game", timeout=10)
 	client.wait_for_log_exact("client: state change. last=2 current=3", timeout=30)
+	client.command("stdout_output_level 0; loglevel 0")
+	client.command("debug 0")
 
 	client.command("dummy_connect")
 	server.wait_for_log_prefix("server: player has entered the game", timeout=10)
