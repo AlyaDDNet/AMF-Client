@@ -895,15 +895,6 @@ def amf_live_client_server_trace(test_env):
 	wait_for_startup([client, server])
 	client.command("debug 1")
 	client.command("stdout_output_level 2; loglevel 2")
-	client.command(f"connect localhost:{server.port}")
-	server.wait_for_log_prefix("server: player has entered the game", timeout=10)
-	client.wait_for_log_exact("client: state change. last=2 current=3", timeout=30)
-	client.command("stdout_output_level 0; loglevel 0")
-	client.command("debug 0")
-
-	client.command("dummy_connect")
-	server.wait_for_log_prefix("server: player has entered the game", timeout=10)
-	sleep(0.4)
 	mode_settings = {
 		1: ("amf_fast_input_amount", 30),
 		2: ("amf_best_input_amount", 100),
@@ -930,6 +921,15 @@ def amf_live_client_server_trace(test_env):
 	client.wait_for_log(lambda line: line.line.endswith(f"config: Value: {subtick_aiming}"), "Sub-Tick Aiming configuration confirmation", timeout=5)
 	# Keep the test-only prediction observer in client.log while limiting console noise.
 	client.command("loglevel 2")
+	client.command(f"connect localhost:{server.port}")
+	server.wait_for_log_prefix("server: player has entered the game", timeout=10)
+	client.wait_for_log_exact("client: state change. last=2 current=3", timeout=30)
+	client.command("stdout_output_level 0; loglevel 0")
+	client.command("debug 0")
+
+	client.command("dummy_connect")
+	server.wait_for_log_prefix("server: player has entered the game", timeout=10)
+	sleep(0.4)
 
 	for key, bind in (("a", "+left"), ("d", "+right"), ("j", "+jump"), ("h", "+hook"), ("f", "+fire"), ("w", "+weapon2")):
 		client.command(f"bind {key} {bind}")

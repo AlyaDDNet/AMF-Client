@@ -85,6 +85,17 @@ jobs:
             build/candidate
           key: ${{ steps.regression-build-cache-key.outputs.key }}
 
+      - name: Normalize source timestamps for exact cached builds
+        if: steps.regression-build-cache.outputs.cache-hit == 'true'
+        run: |
+          # The cache key proves source contents, injected observers, build config, and
+          # toolchain match. Fresh checkout mtimes would otherwise make Ninja rebuild
+          # every object. Keep .git metadata timestamps untouched so CMake regenerates
+          # git_revision.cpp for the current real checkout SHA and relinks the binaries.
+          find baseline-source candidate-source \
+            -type d -name .git -prune -o \
+            -type f -exec touch -d '2000-01-01 00:00:00 UTC' {} +
+
       - name: Build baseline client and server with the test observer
         run: |
           set -euo pipefail
