@@ -54,6 +54,10 @@ jobs:
             --source baseline-source/src/game/client/gameclient.cpp
           python3 candidate-source/scripts/regression/apply_prediction_observer.py \
             --source candidate-source/src/game/client/gameclient.cpp
+          python3 candidate-source/scripts/regression/apply_cursor_observer.py \
+            --source baseline-source/src/game/client/components/controls.cpp
+          python3 candidate-source/scripts/regression/apply_cursor_observer.py \
+            --source candidate-source/src/game/client/components/controls.cpp
 
       - name: Build baseline client and server with the test observer
         run: |

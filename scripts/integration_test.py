@@ -959,14 +959,16 @@ def amf_live_client_server_trace(test_env):
 	if width < 4 or height < 4:
 		raise AssertionError(f"client window has unusable dimensions {width}x{height}")
 
-	def hold_keysyms(*keysyms, duration=0.55, pointer_path=None):
-		if pointer_path is None:
-			pointer_path = ((width // 4, height // 2), ((width * 3) // 4, height // 2))
-		subprocess.run(["xdotool", "mousemove", "--window", window_id, str(pointer_path[0][0]), str(pointer_path[0][1])], check=True, timeout=10)
+	def hold_keysyms(*keysyms, duration=0.55, pointer_deltas=None):
+		if pointer_deltas is None:
+			pointer_deltas = ((-width // 4, 0), (width // 2, 0))
+		delta_x, delta_y = pointer_deltas[0]
+		subprocess.run(["xdotool", "mousemove_relative", "--sync", str(delta_x), str(delta_y)], check=True, timeout=10)
 		for keysym in keysyms:
 			subprocess.run(["xdotool", "keydown", keysym], check=True, timeout=10)
 		sleep(duration / 2)
-		subprocess.run(["xdotool", "mousemove", "--window", window_id, str(pointer_path[1][0]), str(pointer_path[1][1])], check=True, timeout=10)
+		for delta_x, delta_y in pointer_deltas[1:]:
+			subprocess.run(["xdotool", "mousemove_relative", "--sync", str(delta_x), str(delta_y)], check=True, timeout=10)
 		sleep(duration / 2)
 		for keysym in reversed(keysyms):
 			subprocess.run(["xdotool", "keyup", keysym], check=True, timeout=10)
@@ -991,17 +993,17 @@ def amf_live_client_server_trace(test_env):
 		for _ in range(2):
 			keysyms = [random_generator.choice(direction_keys)]
 			keysyms.extend(key for key in ("j", "h", "f", "w") if random_generator.getrandbits(1))
-			minimum_x, maximum_x = width // 8, max(width // 8 + 1, width * 7 // 8)
-			minimum_y, maximum_y = height // 8, max(height // 8 + 1, height * 7 // 8)
-			pointer_path = tuple(
-				(random_generator.randrange(minimum_x, maximum_x), random_generator.randrange(minimum_y, maximum_y))
+			minimum_delta_x, maximum_delta_x = -(width // 3), max(width // 3, 1)
+			minimum_delta_y, maximum_delta_y = -(height // 3), max(height // 3, 1)
+			pointer_deltas = tuple(
+				(random_generator.randrange(minimum_delta_x, maximum_delta_x), random_generator.randrange(minimum_delta_y, maximum_delta_y))
 				for _ in range(2)
 			)
-			hold_keysyms(*keysyms, duration=0.3, pointer_path=pointer_path)
+			hold_keysyms(*keysyms, duration=0.3, pointer_deltas=pointer_deltas)
 			randomized_action_plan.append({
 				"tee": tee,
 				"keysyms": keysyms,
-				"pointer_path": [list(point) for point in pointer_path],
+				"pointer_deltas": [list(point) for point in pointer_deltas],
 			})
 
 	client.command("cl_dummy 0")
@@ -1029,6 +1031,11 @@ def amf_live_client_server_trace(test_env):
 		r"jump=(-?\d+) fire=(-?\d+) hook=(-?\d+) target_x=(-?\d+) target_y=(-?\d+)"
 	)
 	prediction = []
+	cursor_pattern = re.compile(
+		r"regression-cursor: tee=(-?\d+) dx=(-?\d+(?:\.\d+)?) dy=(-?\d+(?:\.\d+)?) "
+		r"mouse_x=(-?\d+(?:\.\d+)?) mouse_y=(-?\d+(?:\.\d+)?) state=(-?\d+)"
+	)
+	cursor_events = []
 	client_log_path = os.path.join(test_env.tmp_dir, "client.log")
 	with open(client_log_path, encoding="utf-8") as client_log_file:
 		for line in client_log_file:
@@ -1040,8 +1047,23 @@ def amf_live_client_server_trace(test_env):
 					"hook", "target_x", "target_y",
 				)
 				prediction.append(dict(zip(keys, (int(value) for value in match.groups()))))
+			cursor_match = cursor_pattern.search(line)
+			if cursor_match:
+				tee, delta_x, delta_y, mouse_x, mouse_y, state = cursor_match.groups()
+				cursor_events.append({
+					"tee": int(tee),
+					"dx": float(delta_x),
+					"dy": float(delta_y),
+					"mouse_x": float(mouse_x),
+					"mouse_y": float(mouse_y),
+					"state": int(state),
+				})
 	if not prediction:
 		raise AssertionError("the test-only prediction observer did not record a completed local prediction tick")
+	if not cursor_events:
+		raise AssertionError("X11 relative pointer events did not reach the real CControls::OnCursorMove path")
+	if len({round(item["mouse_x"]) for item in cursor_events}) < 2:
+		raise AssertionError(f"CControls::OnCursorMove received no observable horizontal pointer movement: {cursor_events[:20]}")
 	if any(item["input_mode"] != input_mode or item["subtick_aiming"] != subtick_aiming for item in prediction):
 		raise AssertionError(f"prediction observer recorded an unexpected mode/configuration: {prediction[:5]}")
 	expected_prediction_ticks = {0: 0, 1: 2, 2: 1, 3: 1, 4: 1, 5: 1, 6: 1, 7: 2, 8: 1, 9: 1}[input_mode]
@@ -1197,6 +1219,7 @@ def amf_live_client_server_trace(test_env):
 		"scenario_seed": scenario_seed,
 		"randomized_action_plan": randomized_action_plan,
 		"prediction": prediction,
+		"cursor_events": cursor_events,
 		"metadata": trace["metadata"],
 		"joins": trace["joins"],
 		"inputs": trace["inputs"],

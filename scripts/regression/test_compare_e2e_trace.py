@@ -17,8 +17,12 @@ def valid_trace() -> dict:
 		"input_setting": {"name": "amf_fast_input_amount", "value": 30},
 		"scenario_seed": 2111,
 		"randomized_action_plan": [
-			{"tee": tee, "keysyms": ["a" if tee == 0 else "d", "j", "h"], "pointer_path": [[100, 100], [300, 200]]}
+			{"tee": tee, "keysyms": ["a" if tee == 0 else "d", "j", "h"], "pointer_deltas": [[-100, 0], [200, 100]]}
 			for tee in (0, 1) for _ in range(2)
+		],
+		"cursor_events": [
+			{"tee": 0, "dx": 100.0, "dy": 0.0, "mouse_x": 100.0, "mouse_y": 0.0, "state": 6},
+			{"tee": 1, "dx": -100.0, "dy": 0.0, "mouse_x": -100.0, "mouse_y": 0.0, "state": 6},
 		],
 		"prediction": [
 			{
@@ -122,6 +126,25 @@ class LiveTraceMutationTest(unittest.TestCase):
 		trace = valid_trace()
 		trace["prediction"] = []
 		with self.assertRaises(TraceContractError):
+			project_trace(trace)
+
+	def test_detects_missing_cursor_delivery(self) -> None:
+		trace = valid_trace()
+		trace["cursor_events"] = []
+		with self.assertRaisesRegex(TraceContractError, "OnCursorMove observations"):
+			project_trace(trace)
+
+	def test_detects_no_horizontal_cursor_change_in_observer(self) -> None:
+		trace = valid_trace()
+		for item in trace["cursor_events"]:
+			item["mouse_x"] = 1.0
+		with self.assertRaisesRegex(TraceContractError, "no horizontal cursor movement"):
+			project_trace(trace)
+
+	def test_rejects_malformed_cursor_observation(self) -> None:
+		trace = valid_trace()
+		trace["cursor_events"][0]["mouse_x"] = "not-a-coordinate"
+		with self.assertRaisesRegex(TraceContractError, "invalid CControls::OnCursorMove"):
 			project_trace(trace)
 
 	def test_detects_fast_prediction_offset_regression(self) -> None:

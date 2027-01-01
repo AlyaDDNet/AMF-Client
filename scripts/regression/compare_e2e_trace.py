@@ -72,11 +72,22 @@ def project_trace(trace: dict) -> dict:
 	if any(
 		not isinstance(item, dict) or item.get("tee") not in (0, 1) or
 		not isinstance(item.get("keysyms"), list) or not item["keysyms"] or
-		not isinstance(item.get("pointer_path"), list) or len(item["pointer_path"]) != 2 or
-		any(not isinstance(point, list) or len(point) != 2 or any(type(coordinate) is not int for coordinate in point) for point in item["pointer_path"])
+		not isinstance(item.get("pointer_deltas"), list) or len(item["pointer_deltas"]) != 2 or
+		any(not isinstance(point, list) or len(point) != 2 or any(type(coordinate) is not int for coordinate in point) for point in item["pointer_deltas"])
 		for item in randomized_action_plan
 	):
 		raise TraceContractError("full-client trace contains an invalid seeded mixed-input action")
+	cursor_events = trace.get("cursor_events")
+	if not isinstance(cursor_events, list) or not cursor_events:
+		raise TraceContractError("full-client trace is missing actual CControls::OnCursorMove observations")
+	if any(
+		not isinstance(item, dict) or type(item.get("mouse_x")) not in (int, float) or
+		type(item.get("mouse_y")) not in (int, float) or type(item.get("tee")) is not int
+		for item in cursor_events
+	):
+		raise TraceContractError("full-client trace contains an invalid CControls::OnCursorMove observation")
+	if len({round(item["mouse_x"]) for item in cursor_events}) < 2:
+		raise TraceContractError("actual CControls::OnCursorMove observations contain no horizontal cursor movement")
 	prediction = trace.get("prediction")
 	if not isinstance(prediction, list) or not prediction:
 		raise TraceContractError("full-client trace is missing internal predicted-world observations")
