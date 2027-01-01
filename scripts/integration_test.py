@@ -1005,7 +1005,7 @@ def amf_live_client_server_trace(test_env):
 			})
 
 	client.command("cl_dummy 0")
-	client.command("debug 1")
+	client.command("loglevel 2; debug 1")
 	client.command("disconnect")
 	wait_for_log_file_exact(Path(test_env.tmp_dir) / "client.log", "client: state change. last=3 current=0", timeout=10)
 	client.command("debug 0")
