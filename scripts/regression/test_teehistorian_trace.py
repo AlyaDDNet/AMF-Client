@@ -3,8 +3,8 @@
 
 from __future__ import annotations
 
-import unittest
 from uuid import UUID
+import unittest
 
 from teehistorian_trace import (
 	DDNET_VERSION_UUID,
@@ -21,11 +21,11 @@ def pack_int(value: int) -> bytes:
 	negative = value < 0
 	if negative:
 		value = ~value
-	result = bytearray([value & 0x3f | (0x40 if negative else 0)])
+	result = bytearray([value & 0x3F | (0x40 if negative else 0)])
 	value >>= 6
 	while value:
 		result[-1] |= 0x80
-		result.append(value & 0x7f)
+		result.append(value & 0x7F)
 		value >>= 7
 	return bytes(result)
 
@@ -64,6 +64,9 @@ class TeeHistorianTraceTest(unittest.TestCase):
 		self.assertEqual(trace["inputs"][1]["hook"], 1)
 		self.assertEqual(trace["positions"][-1]["x"], 510)
 		self.assertEqual(trace["positions"][-1]["y"], 640)
+		self.assertLess(trace["positions"][0]["event_index"], trace["inputs"][0]["event_index"])
+		self.assertLess(trace["inputs"][0]["event_index"], trace["positions"][1]["event_index"])
+		self.assertLess(trace["positions"][1]["event_index"], trace["inputs"][1]["event_index"])
 		self.assertEqual(trace["metadata"][0]["version_string"], "AMF Client 2.1.1 (0123456789abcdef0123456789abcdef)")
 
 	def test_rejects_invalid_historian_identity(self) -> None:
@@ -97,6 +100,7 @@ class TeeHistorianTraceTest(unittest.TestCase):
 		self.assertEqual(decoded["jump"], 1)
 		self.assertEqual(decoded["fire"], 3)
 		self.assertEqual(decoded["hook"], 1)
+
 
 if __name__ == "__main__":
 	unittest.main()

@@ -3,12 +3,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from uuid import UUID
 import hashlib
 import json
 import re
-from pathlib import Path
-from uuid import UUID
-
 
 NAMESPACE = bytes.fromhex("e05ddaaac4e64cfbb6425d48e80c0029")
 REVISION_RE = re.compile(r'GIT_SHORTREV_HASH\s*=\s*"([0-9a-f]{32})"\s*;')
@@ -16,8 +15,8 @@ REVISION_RE = re.compile(r'GIT_SHORTREV_HASH\s*=\s*"([0-9a-f]{32})"\s*;')
 
 def _calculate_uuid(name: str) -> bytes:
 	value = bytearray(hashlib.md5(NAMESPACE + name.encode("ascii")).digest())
-	value[6] = (value[6] & 0x0f) | 0x30
-	value[8] = (value[8] & 0x3f) | 0x80
+	value[6] = (value[6] & 0x0F) | 0x30
+	value[8] = (value[8] & 0x3F) | 0x80
 	return bytes(value)
 
 
@@ -28,9 +27,7 @@ AMF_WIRE_UUIDS = {
 	"exe-size": _calculate_uuid("exe-size@bestclient.fun"),
 	"clientver": _calculate_uuid("clientver@ddnet.tw"),
 }
-WIRE_LINE_RE = re.compile(
-	r"regression-net: received client=(\d+) msg=(-?\d+) sys=([01]) flags=(\d+) size=(\d+) data=([0-9A-F ]*)"
-)
+WIRE_LINE_RE = re.compile(r"regression-net: received client=(\d+) msg=(-?\d+) sys=([01]) flags=(\d+) size=(\d+) data=([0-9A-F ]*)")
 
 
 class TeeHistorianError(ValueError):
@@ -43,7 +40,7 @@ def _read_int(data: bytes, offset: int) -> tuple[int, int]:
 	first = data[offset]
 	offset += 1
 	negative = (first >> 6) & 1
-	value = first & 0x3f
+	value = first & 0x3F
 	shift = 6
 	current = first
 	for _ in range(4):
@@ -53,7 +50,7 @@ def _read_int(data: bytes, offset: int) -> tuple[int, int]:
 			raise TeeHistorianError("truncated variable integer continuation")
 		current = data[offset]
 		offset += 1
-		mask = 0x0f if shift == 27 else 0x7f
+		mask = 0x0F if shift == 27 else 0x7F
 		value |= (current & mask) << shift
 		shift += 7
 	raise TeeHistorianError("variable integer exceeds five bytes")
@@ -114,9 +111,12 @@ def parse_teehistorian(data: bytes) -> dict:
 	previous_inputs: dict[int, list[int]] = {}
 	current_positions: dict[int, tuple[int, int]] = {}
 	joins = []
+	event_index = 0
 	finished = False
 	while offset < len(data):
 		code, offset = _read_int(data, offset)
+		current_event_index = event_index
+		event_index += 1
 		if code == -1:  # FINISH
 			finished = True
 			break
@@ -130,7 +130,7 @@ def parse_teehistorian(data: bytes) -> dict:
 			x, offset = _read_int(data, offset)
 			y, offset = _read_int(data, offset)
 			current_positions[client_id] = (x, y)
-			positions.append({"tick": tick, "client_id": client_id, "x": x, "y": y, "new": True})
+			positions.append({"event_index": current_event_index, "tick": tick, "client_id": client_id, "x": x, "y": y, "new": True})
 		elif code == -4:  # PLAYER_OLD
 			client_id, offset = _read_int(data, offset)
 			current_positions.pop(client_id, None)
@@ -146,6 +146,7 @@ def parse_teehistorian(data: bytes) -> dict:
 				fields = [old + delta for old, delta in zip(previous_inputs[client_id], fields, strict=True)]
 			previous_inputs[client_id] = fields
 			inputs.append({
+				"event_index": current_event_index,
 				"tick": tick,
 				"client_id": client_id,
 				"direction": fields[0],
@@ -191,7 +192,7 @@ def parse_teehistorian(data: bytes) -> dict:
 				raise TeeHistorianError("position delta before PLAYER_NEW")
 			x, y = current_positions[client_id]
 			current_positions[client_id] = (x + dx, y + dy)
-			positions.append({"tick": tick, "client_id": client_id, "x": x + dx, "y": y + dy, "dx": dx, "dy": dy})
+			positions.append({"event_index": current_event_index, "tick": tick, "client_id": client_id, "x": x + dx, "y": y + dy, "dx": dx, "dy": dy})
 		else:
 			raise TeeHistorianError(f"unknown historian event {code}")
 	if not finished:

@@ -978,10 +978,14 @@ def amf_live_client_server_trace(test_env):
 	# X11 key events travel through SDL, binds, CControls, the normal Input
 	# builder and network serialization. FIFO is used only to set binds/state.
 	client.command("cl_dummy 0")
-	hold_keysyms("a", "j", "h", "f", "w")
+	# Keep directional movement separate from Hook/Fire so authoritative motion
+	# can be attributed to the intended direction without hook physics masking it.
+	hold_keysyms("d")
+	hold_keysyms("d", "j", "h", "f", "w")
 	client.command("cl_dummy 1")
 	sleep(0.15)
-	hold_keysyms("d", "j", "h", "f", "w")
+	hold_keysyms("a")
+	hold_keysyms("a", "j", "h", "f", "w")
 
 	# Exercise a compact, reproducible set of mixed holds and target directions.
 	# The same fixed seed and plan are used by baseline and candidate clients.
@@ -1167,7 +1171,7 @@ def amf_live_client_server_trace(test_env):
 			raise AssertionError(f"server did not receive NETMSG_INFO after each observed metadata sequence: {info_count}")
 		if any(pending_metadata.values()) or any(awaiting_info.values()):
 			raise AssertionError(f"wire capture ended with an incomplete AMF metadata/NETMSG_INFO sequence: pending={pending_metadata}, awaiting_info={awaiting_info}")
-		for client_id, direction in ((0, -1), (1, 1)):
+		for client_id, direction in ((0, 1), (1, -1)):
 			client_packets = [item for packet_client_id, item in wire_inputs if packet_client_id == client_id]
 			if not any(item["direction"] == direction and item["jump"] and item["hook"] and item["fire"] for item in client_packets):
 				raise AssertionError(f"server wire capture did not contain the expected combined Input event for client {client_id}: {client_packets}")
@@ -1175,7 +1179,7 @@ def amf_live_client_server_trace(test_env):
 	def inputs_for(client_id):
 		return [item for item in trace["inputs"] if item["client_id"] == client_id]
 
-	for client_id, direction in ((0, -1), (1, 1)):
+	for client_id, direction in ((0, 1), (1, -1)):
 		states = inputs_for(client_id)
 		if not states:
 			raise AssertionError(f"server observed no player input for connection {client_id}")
@@ -1202,15 +1206,15 @@ def amf_live_client_server_trace(test_env):
 		raise AssertionError(f"server position trace is unexpectedly short: {trace['positions']}")
 
 	motion = {}
-	for client_id, direction in ((0, -1), (1, 1)):
+	for client_id, direction in ((0, 1), (1, -1)):
 		states = inputs_for(client_id)
-		press_tick = next((item["tick"] for item in states if item["direction"] == direction), None)
-		release_tick = next((item["tick"] for item in states if press_tick is not None and item["tick"] > press_tick and item["direction"] == 0), None)
+		press = next((item for item in states if item["direction"] == direction and item["jump"] == 0 and item["hook"] == 0 and item["fire"] == 0), None)
+		release = next((item for item in states if press is not None and item["event_index"] > press["event_index"] and item["direction"] == 0 and item["jump"] == 0 and item["hook"] == 0 and item["fire"] == 0), None)
 		positions = [item for item in trace["positions"] if item["client_id"] == client_id]
-		start = next((item for item in reversed(positions) if press_tick is not None and item["tick"] <= press_tick), None)
-		end = next((item for item in reversed(positions) if release_tick is not None and item["tick"] <= release_tick), None)
+		start = next((item for item in reversed(positions) if press is not None and item["event_index"] < press["event_index"]), None)
+		end = next((item for item in reversed(positions) if release is not None and item["event_index"] < release["event_index"]), None)
 		if start is None or end is None:
-			raise AssertionError(f"position samples did not bracket the input phase for client {client_id}")
+			raise AssertionError(f"position samples did not bracket the direction-only input phase for client {client_id}: press={press}, release={release}")
 		delta_x = end["x"] - start["x"]
 		if (direction < 0 and delta_x >= 0) or (direction > 0 and delta_x <= 0):
 			raise AssertionError(f"server position did not move in the commanded direction for client {client_id}: dx={delta_x}, start={start}, end={end}")
@@ -1227,8 +1231,8 @@ def amf_live_client_server_trace(test_env):
 		"cursor_events": cursor_events,
 		"metadata": trace["metadata"],
 		"joins": trace["joins"],
-		"inputs": trace["inputs"],
-		"positions": trace["positions"],
+		"inputs": [{key: value for key, value in item.items() if key != "event_index"} for item in trace["inputs"]],
+		"positions": [{key: value for key, value in item.items() if key != "event_index"} for item in trace["positions"]],
 		"motion": motion,
 		"wire_sessions": wire_sessions,
 	}
