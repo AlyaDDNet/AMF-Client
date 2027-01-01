@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 from collections import namedtuple
+from pathlib import Path
 from queue import Queue
 from threading import Thread
 from time import sleep, time
@@ -9,7 +10,6 @@ from uuid import UUID, uuid4
 import io
 import json
 import os
-from pathlib import Path
 import queue
 import random
 import re
@@ -20,6 +20,7 @@ import sys
 import tempfile
 import traceback
 
+from regression.client_log import wait_for_log_file_exact
 from regression.teehistorian_trace import (
 	AMF_WIRE_UUIDS,
 	decode_clientver_wire_message,
@@ -29,7 +30,7 @@ from regression.teehistorian_trace import (
 	parse_teehistorian,
 	parse_wire_observations,
 )
-from regression.client_log import wait_for_log_file_exact
+from regression.x11_input import move_pointer_relative
 
 
 def urlopen_anystatus(url):
@@ -963,12 +964,12 @@ def amf_live_client_server_trace(test_env):
 		if pointer_deltas is None:
 			pointer_deltas = ((-width // 4, 0), (width // 2, 0))
 		delta_x, delta_y = pointer_deltas[0]
-		subprocess.run(["xdotool", "mousemove_relative", "--sync", str(delta_x), str(delta_y)], check=True, timeout=10)
+		move_pointer_relative(delta_x, delta_y)
 		for keysym in keysyms:
 			subprocess.run(["xdotool", "keydown", keysym], check=True, timeout=10)
 		sleep(duration / 2)
 		for delta_x, delta_y in pointer_deltas[1:]:
-			subprocess.run(["xdotool", "mousemove_relative", "--sync", str(delta_x), str(delta_y)], check=True, timeout=10)
+			move_pointer_relative(delta_x, delta_y)
 		sleep(duration / 2)
 		for keysym in reversed(keysyms):
 			subprocess.run(["xdotool", "keyup", keysym], check=True, timeout=10)
@@ -995,10 +996,7 @@ def amf_live_client_server_trace(test_env):
 			keysyms.extend(key for key in ("j", "h", "f", "w") if random_generator.getrandbits(1))
 			minimum_delta_x, maximum_delta_x = -(width // 3), max(width // 3, 1)
 			minimum_delta_y, maximum_delta_y = -(height // 3), max(height // 3, 1)
-			pointer_deltas = tuple(
-				(random_generator.randrange(minimum_delta_x, maximum_delta_x), random_generator.randrange(minimum_delta_y, maximum_delta_y))
-				for _ in range(2)
-			)
+			pointer_deltas = tuple((random_generator.randrange(minimum_delta_x, maximum_delta_x), random_generator.randrange(minimum_delta_y, maximum_delta_y)) for _ in range(2))
 			hold_keysyms(*keysyms, duration=0.3, pointer_deltas=pointer_deltas)
 			randomized_action_plan.append({
 				"tee": tee,
@@ -1042,9 +1040,22 @@ def amf_live_client_server_trace(test_env):
 			match = prediction_pattern.search(line)
 			if match:
 				keys = (
-					"input_mode", "subtick_aiming", "local_tee", "regular_tick", "fast_tick", "offset_ticks",
-					"regular_x", "regular_y", "fast_x", "fast_y", "direction", "jump", "fire",
-					"hook", "target_x", "target_y",
+					"input_mode",
+					"subtick_aiming",
+					"local_tee",
+					"regular_tick",
+					"fast_tick",
+					"offset_ticks",
+					"regular_x",
+					"regular_y",
+					"fast_x",
+					"fast_y",
+					"direction",
+					"jump",
+					"fire",
+					"hook",
+					"target_x",
+					"target_y",
 				)
 				prediction.append(dict(zip(keys, (int(value) for value in match.groups()))))
 			cursor_match = cursor_pattern.search(line)
@@ -1069,14 +1080,8 @@ def amf_live_client_server_trace(test_env):
 	expected_prediction_ticks = {0: 0, 1: 2, 2: 1, 3: 1, 4: 1, 5: 1, 6: 1, 7: 2, 8: 1, 9: 1}[input_mode]
 	observed_prediction_ticks = {item["offset_ticks"] for item in prediction}
 	if observed_prediction_ticks != {expected_prediction_ticks}:
-		raise AssertionError(
-			f"Input mode {input_mode} with setting {input_setting} did not produce expected local prediction offset "
-			f"{expected_prediction_ticks} tick(s): {sorted(observed_prediction_ticks)}"
-		)
-	if expected_prediction_ticks and not any(
-		(item["fast_x"], item["fast_y"]) != (item["regular_x"], item["regular_y"])
-		for item in prediction
-	):
+		raise AssertionError(f"Input mode {input_mode} with setting {input_setting} did not produce expected local prediction offset {expected_prediction_ticks} tick(s): {sorted(observed_prediction_ticks)}")
+	if expected_prediction_ticks and not any((item["fast_x"], item["fast_y"]) != (item["regular_x"], item["regular_y"]) for item in prediction):
 		raise AssertionError(f"active Input mode {input_mode} never produced an observable fast-vs-regular predicted position difference")
 
 	historian_path = os.path.join(test_env.tmp_dir, server.teehistorian_filename)

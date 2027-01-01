@@ -16,33 +16,51 @@ def valid_trace() -> dict:
 		"subtick_aiming": 0,
 		"input_setting": {"name": "amf_fast_input_amount", "value": 30},
 		"scenario_seed": 2111,
-		"randomized_action_plan": [
-			{"tee": tee, "keysyms": ["a" if tee == 0 else "d", "j", "h"], "pointer_deltas": [[-100, 0], [200, 100]]}
-			for tee in (0, 1) for _ in range(2)
-		],
+		"randomized_action_plan": [{"tee": tee, "keysyms": ["a" if tee == 0 else "d", "j", "h"], "pointer_deltas": [[-100, 0], [200, 100]]} for tee in (0, 1) for _ in range(2)],
 		"cursor_events": [
 			{"tee": 0, "dx": 100.0, "dy": 0.0, "mouse_x": 100.0, "mouse_y": 0.0, "state": 6},
 			{"tee": 1, "dx": -100.0, "dy": 0.0, "mouse_x": -100.0, "mouse_y": 0.0, "state": 6},
 		],
 		"prediction": [
 			{
-				"input_mode": 1, "subtick_aiming": 0, "local_tee": 0,
-				"regular_tick": 100, "fast_tick": 102, "offset_ticks": 2,
-				"regular_x": 10, "regular_y": 20, "fast_x": 12, "fast_y": 20,
-				"direction": -1, "jump": 1, "fire": 1, "hook": 1, "target_x": 200, "target_y": 100,
+				"input_mode": 1,
+				"subtick_aiming": 0,
+				"local_tee": 0,
+				"regular_tick": 100,
+				"fast_tick": 102,
+				"offset_ticks": 2,
+				"regular_x": 10,
+				"regular_y": 20,
+				"fast_x": 12,
+				"fast_y": 20,
+				"direction": -1,
+				"jump": 1,
+				"fire": 1,
+				"hook": 1,
+				"target_x": 200,
+				"target_y": 100,
 			},
 			{
-				"input_mode": 1, "subtick_aiming": 0, "local_tee": 1,
-				"regular_tick": 120, "fast_tick": 122, "offset_ticks": 2,
-				"regular_x": 15, "regular_y": 20, "fast_x": 18, "fast_y": 20,
-				"direction": 1, "jump": 1, "fire": 1, "hook": 1, "target_x": 300, "target_y": 100,
+				"input_mode": 1,
+				"subtick_aiming": 0,
+				"local_tee": 1,
+				"regular_tick": 120,
+				"fast_tick": 122,
+				"offset_ticks": 2,
+				"regular_x": 15,
+				"regular_y": 20,
+				"fast_x": 18,
+				"fast_y": 20,
+				"direction": 1,
+				"jump": 1,
+				"fire": 1,
+				"hook": 1,
+				"target_x": 300,
+				"target_y": 100,
 			},
 		],
 		"generated_git_hash": "0123456789abcdef0123456789abcdef",
-		"metadata": [
-			{"client_id": client_id, "ddnet_version": 13010, "version_string": version}
-			for client_id in (0, 1, 0)
-		],
+		"metadata": [{"client_id": client_id, "ddnet_version": 13010, "version_string": version} for client_id in (0, 1, 0)],
 		"wire_sessions": [
 			{
 				"client_id": client_id,

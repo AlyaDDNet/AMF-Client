@@ -71,14 +71,19 @@ jobs:
           python3 candidate-source/scripts/regression/apply_cursor_observer.py \
             --source candidate-source/src/game/client/components/controls.cpp
 
+      - name: Fingerprint exact instrumented build inputs
+        id: regression-build-cache-key
+        run: |
+          echo "key=amf-live-regression-v2-ubuntu24-${{ steps.toolchain.outputs.fingerprint }}-${{ hashFiles('.gitmodules', 'baseline-source/.gitmodules', 'baseline-source/CMakeLists.txt', 'baseline-source/cmake/**', 'baseline-source/src/**', 'baseline-source/datasrc/**', 'baseline-source/data/**', 'baseline-source/ddnet-libs/**', 'baseline-source/third_party/**', 'baseline-source/scripts/**', '!baseline-source/scripts/integration_test.py', '!baseline-source/scripts/regression/**', 'baseline-source/Cargo.lock', 'baseline-source/rust-toolchain.toml', 'candidate-source/.gitmodules', 'candidate-source/CMakeLists.txt', 'candidate-source/cmake/**', 'candidate-source/src/**', 'candidate-source/datasrc/**', 'candidate-source/data/**', 'candidate-source/ddnet-libs/**', 'candidate-source/third_party/**', 'candidate-source/scripts/**', '!candidate-source/scripts/integration_test.py', '!candidate-source/scripts/regression/**', 'candidate-source/scripts/regression/e2e_build_config.sh', 'candidate-source/Cargo.lock', 'candidate-source/rust-toolchain.toml') }}" >> "$GITHUB_OUTPUT"
+
       - name: Restore exact-input regression build cache
         id: regression-build-cache
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: |
             build/baseline
             build/candidate
-          key: amf-live-regression-v1-ubuntu24-${{ steps.toolchain.outputs.fingerprint }}-${{ hashFiles('.gitmodules', 'baseline-source/.gitmodules', 'baseline-source/CMakeLists.txt', 'baseline-source/cmake/**', 'baseline-source/src/**', 'baseline-source/datasrc/**', 'baseline-source/data/**', 'baseline-source/ddnet-libs/**', 'baseline-source/third_party/**', 'baseline-source/scripts/git_revision.py', 'baseline-source/Cargo.lock', 'baseline-source/rust-toolchain.toml', 'candidate-source/.gitmodules', 'candidate-source/CMakeLists.txt', 'candidate-source/cmake/**', 'candidate-source/src/**', 'candidate-source/datasrc/**', 'candidate-source/data/**', 'candidate-source/ddnet-libs/**', 'candidate-source/third_party/**', 'candidate-source/scripts/git_revision.py', 'candidate-source/Cargo.lock', 'candidate-source/rust-toolchain.toml', 'candidate-source/scripts/regression/apply_wire_observer.py', 'candidate-source/scripts/regression/apply_prediction_observer.py', 'candidate-source/scripts/regression/apply_cursor_observer.py', 'candidate-source/scripts/regression/e2e_build_config.sh') }}
+          key: ${{ steps.regression-build-cache-key.outputs.key }}
 
       - name: Build baseline client and server with the test observer
         run: |
@@ -104,6 +109,13 @@ jobs:
             --repository baseline-source --generated build/baseline/src/generated/git_revision.cpp
           python3 candidate-source/scripts/regression/check_build_revision.py \
             --repository candidate-source --generated build/candidate/src/generated/git_revision.cpp
+          for variant in baseline candidate; do
+            revision=$(git -C "${variant}-source" rev-parse --short=32 HEAD)
+            if ! strings "build/$variant/DDNet" | grep -Fq "$revision"; then
+              echo "$variant client binary does not contain its exact checkout revision $revision" >&2
+              exit 1
+            fi
+          done
           mkdir -p artifacts
           {
             printf 'baseline_commit=%s\n' "$(git -C baseline-source rev-parse HEAD)"
@@ -120,6 +132,15 @@ jobs:
               candidate-source/src/game/client/components/controls.cpp
           } > artifacts/build-provenance.txt
           find build/baseline build/candidate -maxdepth 1 -type f -executable -print0 | sort -z | xargs -0 sha256sum > artifacts/build-binaries.sha256
+
+      - name: Save verified client/server build cache before live tests
+        if: steps.regression-build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            build/baseline
+            build/candidate
+          key: ${{ steps.regression-build-cache-key.outputs.key }}
 
       - name: Run one live smoke scenario before the expanded matrix
         env:

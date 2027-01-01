@@ -3,9 +3,9 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import tempfile
 import unittest
-from pathlib import Path
 
 from apply_cursor_observer import ObserverError, apply
 
@@ -15,8 +15,7 @@ class CursorObserverPatchTest(unittest.TestCase):
 		with tempfile.TemporaryDirectory() as temporary:
 			path = Path(temporary) / "controls.cpp"
 			path.write_text(
-				"bool CControls::OnCursorMove(float x, float y)\n{\n"
-				"\tm_aMousePos[g_Config.m_ClDummy] += vec2(x, y) * Factor;\n}\n",
+				"bool CControls::OnCursorMove(float x, float y)\n{\n\tm_aMousePos[g_Config.m_ClDummy] += vec2(x, y) * Factor;\n}\n",
 				encoding="utf-8",
 			)
 			apply(path)

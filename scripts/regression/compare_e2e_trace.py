@@ -3,12 +3,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import argparse
 import json
 import re
 import sys
-from pathlib import Path
-
 
 REVISION_RE = re.compile(r"[0-9a-f]{32}")
 VERSION_RE = re.compile(r"AMF Client 2\.1\.1 \(([0-9a-f]{32})\)")
@@ -70,47 +69,35 @@ def project_trace(trace: dict) -> dict:
 	if not isinstance(randomized_action_plan, list) or len(randomized_action_plan) != 4:
 		raise TraceContractError("full-client trace is missing the four seeded mixed-input actions")
 	if any(
-		not isinstance(item, dict) or item.get("tee") not in (0, 1) or
-		not isinstance(item.get("keysyms"), list) or not item["keysyms"] or
-		not isinstance(item.get("pointer_deltas"), list) or len(item["pointer_deltas"]) != 2 or
-		any(not isinstance(point, list) or len(point) != 2 or any(type(coordinate) is not int for coordinate in point) for point in item["pointer_deltas"])
+		not isinstance(item, dict)
+		or item.get("tee") not in (0, 1)
+		or not isinstance(item.get("keysyms"), list)
+		or not item["keysyms"]
+		or not isinstance(item.get("pointer_deltas"), list)
+		or len(item["pointer_deltas"]) != 2
+		or any(not isinstance(point, list) or len(point) != 2 or any(type(coordinate) is not int for coordinate in point) for point in item["pointer_deltas"])
 		for item in randomized_action_plan
 	):
 		raise TraceContractError("full-client trace contains an invalid seeded mixed-input action")
 	cursor_events = trace.get("cursor_events")
 	if not isinstance(cursor_events, list) or not cursor_events:
 		raise TraceContractError("full-client trace is missing actual CControls::OnCursorMove observations")
-	if any(
-		not isinstance(item, dict) or type(item.get("mouse_x")) not in (int, float) or
-		type(item.get("mouse_y")) not in (int, float) or type(item.get("tee")) is not int
-		for item in cursor_events
-	):
+	if any(not isinstance(item, dict) or type(item.get("mouse_x")) not in (int, float) or type(item.get("mouse_y")) not in (int, float) or type(item.get("tee")) is not int for item in cursor_events):
 		raise TraceContractError("full-client trace contains an invalid CControls::OnCursorMove observation")
 	if len({round(item["mouse_x"]) for item in cursor_events}) < 2:
 		raise TraceContractError("actual CControls::OnCursorMove observations contain no horizontal cursor movement")
 	prediction = trace.get("prediction")
 	if not isinstance(prediction, list) or not prediction:
 		raise TraceContractError("full-client trace is missing internal predicted-world observations")
-	if any(
-		type(item.get("input_mode")) is not int or item["input_mode"] != input_mode or
-		type(item.get("subtick_aiming")) is not int or item["subtick_aiming"] != subtick_aiming
-		for item in prediction
-	):
+	if any(type(item.get("input_mode")) is not int or item["input_mode"] != input_mode or type(item.get("subtick_aiming")) is not int or item["subtick_aiming"] != subtick_aiming for item in prediction):
 		raise TraceContractError("prediction observer recorded a different input mode or Sub-Tick setting")
 	expected_ticks = EXPECTED_PREDICTION_TICKS[input_mode]
 	observed_ticks = {item.get("offset_ticks") for item in prediction}
 	if observed_ticks != {expected_ticks}:
-		raise TraceContractError(
-			f"Input mode {input_mode} produced prediction offsets {sorted(observed_ticks)} instead of {expected_ticks} tick(s)"
-		)
-	worlds_diverged = any(
-		(item.get("fast_x"), item.get("fast_y")) != (item.get("regular_x"), item.get("regular_y"))
-		for item in prediction
-	)
+		raise TraceContractError(f"Input mode {input_mode} produced prediction offsets {sorted(observed_ticks)} instead of {expected_ticks} tick(s)")
+	worlds_diverged = any((item.get("fast_x"), item.get("fast_y")) != (item.get("regular_x"), item.get("regular_y")) for item in prediction)
 	if bool(expected_ticks) != worlds_diverged:
-		raise TraceContractError(
-			f"Input mode {input_mode} fast/regular prediction divergence did not match its active offset contract"
-		)
+		raise TraceContractError(f"Input mode {input_mode} fast/regular prediction divergence did not match its active offset contract")
 	if any(item.get("fast_tick", 0) - item.get("regular_tick", 0) != expected_ticks for item in prediction):
 		raise TraceContractError("prediction tick endpoints disagree with the reported mode-specific offset")
 	prediction_tees = {item.get("local_tee") for item in prediction}
@@ -154,10 +141,7 @@ def project_trace(trace: dict) -> dict:
 		raise TraceContractError("missing server-applied input history")
 	input_states = {}
 	for client_id, direction in ((0, -1), (1, 1)):
-		states = [
-			(item["direction"], item["jump"], item["fire"], item["hook"], item["wanted_weapon"], item["next_weapon"], item["previous_weapon"])
-			for item in inputs if item["client_id"] == client_id
-		]
+		states = [(item["direction"], item["jump"], item["fire"], item["hook"], item["wanted_weapon"], item["next_weapon"], item["previous_weapon"]) for item in inputs if item["client_id"] == client_id]
 		states = [state for index, state in enumerate(states) if index == 0 or state != states[index - 1]]
 		if not states:
 			raise TraceContractError(f"no server-applied input states for connection {client_id}")
