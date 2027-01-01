@@ -13,6 +13,27 @@ def valid_trace() -> dict:
 	version = "AMF Client 2.1.1 (0123456789abcdef0123456789abcdef)"
 	return {
 		"input_mode": 1,
+		"subtick_aiming": 0,
+		"input_setting": {"name": "amf_fast_input_amount", "value": 30},
+		"scenario_seed": 2111,
+		"randomized_action_plan": [
+			{"tee": tee, "keysyms": ["a" if tee == 0 else "d", "j", "h"], "pointer_path": [[100, 100], [300, 200]]}
+			for tee in (0, 1) for _ in range(2)
+		],
+		"prediction": [
+			{
+				"input_mode": 1, "subtick_aiming": 0, "local_tee": 0,
+				"regular_tick": 100, "fast_tick": 102, "offset_ticks": 2,
+				"regular_x": 10, "regular_y": 20, "fast_x": 12, "fast_y": 20,
+				"direction": -1, "jump": 1, "fire": 1, "hook": 1, "target_x": 200, "target_y": 100,
+			},
+			{
+				"input_mode": 1, "subtick_aiming": 0, "local_tee": 1,
+				"regular_tick": 120, "fast_tick": 122, "offset_ticks": 2,
+				"regular_x": 15, "regular_y": 20, "fast_x": 18, "fast_y": 20,
+				"direction": 1, "jump": 1, "fire": 1, "hook": 1, "target_x": 300, "target_y": 100,
+			},
+		],
 		"generated_git_hash": "0123456789abcdef0123456789abcdef",
 		"metadata": [
 			{"client_id": client_id, "ddnet_version": 13010, "version_string": version}
@@ -85,6 +106,19 @@ class LiveTraceMutationTest(unittest.TestCase):
 	def test_detects_missing_aim_or_weapon_events(self) -> None:
 		trace = valid_trace()
 		trace["inputs"] = [item for item in trace["inputs"] if item["client_id"] != 0 or item["target_x"] == -100]
+		with self.assertRaises(TraceContractError):
+			project_trace(trace)
+
+	def test_detects_missing_internal_prediction_observations(self) -> None:
+		trace = valid_trace()
+		trace["prediction"] = []
+		with self.assertRaises(TraceContractError):
+			project_trace(trace)
+
+	def test_detects_fast_prediction_offset_regression(self) -> None:
+		trace = valid_trace()
+		trace["prediction"][0]["offset_ticks"] = 0
+		trace["prediction"][0]["fast_tick"] = trace["prediction"][0]["regular_tick"]
 		with self.assertRaises(TraceContractError):
 			project_trace(trace)
 

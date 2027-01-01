@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import random
 import re
 import shutil
 import sqlite3
@@ -874,6 +875,19 @@ def smoke_test(test_env):
 
 @test(requires_regression_wire_trace=True, timeout=90)
 def amf_live_client_server_trace(test_env):
+	try:
+		input_mode = int(os.environ.get("AMF_REGRESSION_INPUT_MODE", "1"))
+	except ValueError as error:
+		raise AssertionError("AMF_REGRESSION_INPUT_MODE must be an integer from 0 through 9") from error
+	if not 0 <= input_mode <= 9:
+		raise AssertionError(f"AMF_REGRESSION_INPUT_MODE is outside the supported range 0 through 9: {input_mode}")
+	try:
+		subtick_aiming = int(os.environ.get("AMF_REGRESSION_SUBTICK_AIMING", "0"))
+	except ValueError as error:
+		raise AssertionError("AMF_REGRESSION_SUBTICK_AIMING must be 0 or 1") from error
+	if subtick_aiming not in (0, 1):
+		raise AssertionError(f"AMF_REGRESSION_SUBTICK_AIMING must be 0 or 1, got {subtick_aiming}")
+
 	client = test_env.client(["logfile client.log", "player_name amf_regression"])
 	server = test_env.server(["logfile server.log", "sv_map coverage", "sv_tee_historian 1"])
 	wait_for_startup([client, server])
@@ -888,9 +902,32 @@ def amf_live_client_server_trace(test_env):
 	client.command("dummy_connect")
 	server.wait_for_log_prefix("server: player has entered the game", timeout=10)
 	sleep(0.4)
-	client.command("amf_input_mode 1")
+	mode_settings = {
+		1: ("amf_fast_input_amount", 30),
+		2: ("amf_best_input_amount", 100),
+		3: ("amf_saiko_input_amount", 100),
+		4: ("amf_delta_input_amount", 100),
+		5: ("amf_f_input_amount", 1000),
+		6: ("amf_cloud_input_amount", 100),
+		7: ("amf_saiko_plus_input_amount", 100),
+		8: ("amf_meow_input_amount", 100),
+		9: ("amf_salatik_input_offset", 100),
+	}
+	input_setting = None
+	if input_mode in mode_settings:
+		setting_name, setting_value = mode_settings[input_mode]
+		client.command(f"{setting_name} {setting_value}")
+		client.command(setting_name)
+		client.wait_for_log(lambda line: line.line.endswith(f"config: Value: {setting_value}"), f"{setting_name} configuration confirmation", timeout=5)
+		input_setting = {"name": setting_name, "value": setting_value}
+	client.command(f"amf_input_mode {input_mode}")
 	client.command("amf_input_mode")
-	client.wait_for_log(lambda line: line.line.endswith("config: Value: 1"), "Fast Input configuration confirmation", timeout=5)
+	client.wait_for_log(lambda line: line.line.endswith(f"config: Value: {input_mode}"), f"Input mode {input_mode} configuration confirmation", timeout=5)
+	client.command(f"cl_sub_tick_aiming {subtick_aiming}")
+	client.command("cl_sub_tick_aiming")
+	client.wait_for_log(lambda line: line.line.endswith(f"config: Value: {subtick_aiming}"), "Sub-Tick Aiming configuration confirmation", timeout=5)
+	# Keep the test-only prediction observer in client.log while limiting console noise.
+	client.command("loglevel 2")
 
 	for key, bind in (("a", "+left"), ("d", "+right"), ("j", "+jump"), ("h", "+hook"), ("f", "+fire"), ("w", "+weapon2")):
 		client.command(f"bind {key} {bind}")
@@ -921,12 +958,14 @@ def amf_live_client_server_trace(test_env):
 	if width < 4 or height < 4:
 		raise AssertionError(f"client window has unusable dimensions {width}x{height}")
 
-	def hold_keysyms(*keysyms, duration=0.55):
-		subprocess.run(["xdotool", "mousemove", "--window", window_id, str(width // 4), str(height // 2)], check=True, timeout=10)
+	def hold_keysyms(*keysyms, duration=0.55, pointer_path=None):
+		if pointer_path is None:
+			pointer_path = ((width // 4, height // 2), ((width * 3) // 4, height // 2))
+		subprocess.run(["xdotool", "mousemove", "--window", window_id, str(pointer_path[0][0]), str(pointer_path[0][1])], check=True, timeout=10)
 		for keysym in keysyms:
 			subprocess.run(["xdotool", "keydown", keysym], check=True, timeout=10)
 		sleep(duration / 2)
-		subprocess.run(["xdotool", "mousemove", "--window", window_id, str((width * 3) // 4), str(height // 2)], check=True, timeout=10)
+		subprocess.run(["xdotool", "mousemove", "--window", window_id, str(pointer_path[1][0]), str(pointer_path[1][1])], check=True, timeout=10)
 		sleep(duration / 2)
 		for keysym in reversed(keysyms):
 			subprocess.run(["xdotool", "keyup", keysym], check=True, timeout=10)
@@ -940,11 +979,33 @@ def amf_live_client_server_trace(test_env):
 	sleep(0.15)
 	hold_keysyms("d", "j", "h", "f", "w")
 
+	# Exercise a compact, reproducible set of mixed holds and target directions.
+	# The same fixed seed and plan are used by baseline and candidate clients.
+	scenario_seed = 2111
+	random_generator = random.Random(scenario_seed)
+	randomized_action_plan = []
+	for tee, direction_keys in ((0, ("a", "d")), (1, ("a", "d"))):
+		client.command(f"cl_dummy {tee}")
+		sleep(0.15)
+		for _ in range(2):
+			keysyms = [random_generator.choice(direction_keys)]
+			keysyms.extend(key for key in ("j", "h", "f", "w") if random_generator.getrandbits(1))
+			minimum_x, maximum_x = width // 8, max(width // 8 + 1, width * 7 // 8)
+			minimum_y, maximum_y = height // 8, max(height // 8 + 1, height * 7 // 8)
+			pointer_path = tuple(
+				(random_generator.randrange(minimum_x, maximum_x), random_generator.randrange(minimum_y, maximum_y))
+				for _ in range(2)
+			)
+			hold_keysyms(*keysyms, duration=0.3, pointer_path=pointer_path)
+			randomized_action_plan.append({
+				"tee": tee,
+				"keysyms": keysyms,
+				"pointer_path": [list(point) for point in pointer_path],
+			})
+
 	client.command("cl_dummy 0")
-	client.command("dummy_disconnect")
-	server.wait_for_log_prefix("server: client dropped. cid=1", timeout=10)
 	client.command("disconnect")
-	server.wait_for_log_prefix("server: client dropped. cid=0", timeout=10)
+	client.wait_for_log_exact("client: state change. last=3 current=0", timeout=10)
 	sleep(0.25)
 	client.command(f"connect localhost:{server.port}")
 	server.wait_for_log_prefix("server: player has entered the game", timeout=10)
@@ -954,6 +1015,40 @@ def amf_live_client_server_trace(test_env):
 	server.exit()
 	client.wait_for_exit()
 	server.wait_for_exit()
+
+	prediction_pattern = re.compile(
+		r"regression-pred: mode=(-?\d+) subtick=([01]) tee=([01]) regular_tick=(-?\d+) fast_tick=(-?\d+) offset_ticks=(-?\d+) "
+		r"regular_x=(-?\d+) regular_y=(-?\d+) fast_x=(-?\d+) fast_y=(-?\d+) direction=(-?\d+) "
+		r"jump=(-?\d+) fire=(-?\d+) hook=(-?\d+) target_x=(-?\d+) target_y=(-?\d+)"
+	)
+	prediction = []
+	client_log_path = os.path.join(test_env.tmp_dir, "client.log")
+	with open(client_log_path, encoding="utf-8") as client_log_file:
+		for line in client_log_file:
+			match = prediction_pattern.search(line)
+			if match:
+				keys = (
+					"input_mode", "subtick_aiming", "local_tee", "regular_tick", "fast_tick", "offset_ticks",
+					"regular_x", "regular_y", "fast_x", "fast_y", "direction", "jump", "fire",
+					"hook", "target_x", "target_y",
+				)
+				prediction.append(dict(zip(keys, (int(value) for value in match.groups()))))
+	if not prediction:
+		raise AssertionError("the test-only prediction observer did not record a completed local prediction tick")
+	if any(item["input_mode"] != input_mode or item["subtick_aiming"] != subtick_aiming for item in prediction):
+		raise AssertionError(f"prediction observer recorded an unexpected mode/configuration: {prediction[:5]}")
+	expected_prediction_ticks = {0: 0, 1: 2, 2: 1, 3: 1, 4: 1, 5: 1, 6: 1, 7: 2, 8: 1, 9: 1}[input_mode]
+	observed_prediction_ticks = {item["offset_ticks"] for item in prediction}
+	if observed_prediction_ticks != {expected_prediction_ticks}:
+		raise AssertionError(
+			f"Input mode {input_mode} with setting {input_setting} did not produce expected local prediction offset "
+			f"{expected_prediction_ticks} tick(s): {sorted(observed_prediction_ticks)}"
+		)
+	if expected_prediction_ticks and not any(
+		(item["fast_x"], item["fast_y"]) != (item["regular_x"], item["regular_y"])
+		for item in prediction
+	):
+		raise AssertionError(f"active Input mode {input_mode} never produced an observable fast-vs-regular predicted position difference")
 
 	historian_path = os.path.join(test_env.tmp_dir, server.teehistorian_filename)
 	with open(historian_path, "rb") as historian_file:
@@ -1091,7 +1186,12 @@ def amf_live_client_server_trace(test_env):
 
 	record = {
 		"generated_git_hash": generated_git_hash,
-		"input_mode": 1,
+		"input_mode": input_mode,
+		"subtick_aiming": subtick_aiming,
+		"input_setting": input_setting,
+		"scenario_seed": scenario_seed,
+		"randomized_action_plan": randomized_action_plan,
+		"prediction": prediction,
 		"metadata": trace["metadata"],
 		"joins": trace["joins"],
 		"inputs": trace["inputs"],

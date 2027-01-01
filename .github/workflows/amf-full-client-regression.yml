@@ -41,15 +41,19 @@ jobs:
             libfreetype6-dev libglew-dev libnotify-dev libpng-dev libsdl2-dev \
             libsqlite3-dev libswresample-dev libswscale-dev libx264-dev \
             libdbus-1-dev libpulse-dev libogg-dev libopus-dev libopusfile-dev \
-            libwavpack-dev libgl-dev libx11-dev xvfb xauth xdotool
+            libwavpack-dev libgl-dev libx11-dev xvfb xauth xdotool gcovr
 
       - name: Install Rust toolchain used by AMF
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Add the same compile-time-only wire observer to the disposable baseline
+      - name: Add matching compile-time-only observers to disposable source trees
         run: |
           python3 candidate-source/scripts/regression/apply_wire_observer.py \
             --source baseline-source/src/engine/server/server.cpp
+          python3 candidate-source/scripts/regression/apply_prediction_observer.py \
+            --source baseline-source/src/game/client/gameclient.cpp
+          python3 candidate-source/scripts/regression/apply_prediction_observer.py \
+            --source candidate-source/src/game/client/gameclient.cpp
 
       - name: Build baseline client and server with the test observer
         run: |
@@ -58,7 +62,9 @@ jobs:
             -DCMAKE_BUILD_TYPE=Debug \
             -DHEADLESS_CLIENT=OFF -DVULKAN=OFF -DDOWNLOAD_GTEST=OFF -DDEV=ON \
             -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG="$GITHUB_WORKSPACE/build/baseline" \
-            -DCMAKE_CXX_FLAGS=-DAMF_REGRESSION_TRACE=1
+            -DCMAKE_C_FLAGS=--coverage \
+            -DCMAKE_CXX_FLAGS='--coverage -DAMF_REGRESSION_TRACE=1' \
+            -DCMAKE_EXE_LINKER_FLAGS=--coverage
           cmake --build build/baseline --target game-client game-server --parallel 2
 
       - name: Build candidate client and server with the test observer
@@ -68,60 +74,109 @@ jobs:
             -DCMAKE_BUILD_TYPE=Debug \
             -DHEADLESS_CLIENT=OFF -DVULKAN=OFF -DDOWNLOAD_GTEST=OFF -DDEV=ON \
             -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG="$GITHUB_WORKSPACE/build/candidate" \
-            -DCMAKE_CXX_FLAGS=-DAMF_REGRESSION_TRACE=1
+            -DCMAKE_C_FLAGS=--coverage \
+            -DCMAKE_CXX_FLAGS='--coverage -DAMF_REGRESSION_TRACE=1' \
+            -DCMAKE_EXE_LINKER_FLAGS=--coverage
           cmake --build build/candidate --target game-client game-server --parallel 2
 
       - name: Run actual baseline client through local server
         env:
           SDL_AUDIODRIVER: dummy
           LIBGL_ALWAYS_SOFTWARE: '1'
-          HOME: ${{ runner.temp }}/amf-regression-baseline/home
-          XDG_CONFIG_HOME: ${{ runner.temp }}/amf-regression-baseline/config
-          XDG_DATA_HOME: ${{ runner.temp }}/amf-regression-baseline/data
         run: |
           mkdir -p artifacts/baseline
-          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
-          xvfb-run -a -s '-screen 0 1280x800x24' \
-            python3 candidate-source/scripts/integration_test.py \
-              --show-full-output --keep-tmpdirs \
-              --require-regression-wire-trace \
-              --regression-trace-output "$GITHUB_WORKSPACE/artifacts/baseline/live-trace.json" \
-              "$GITHUB_WORKSPACE/build/baseline" amf_live_client_server_trace
+          for input_mode in $(seq 0 9); do
+            for subtick_aiming in 0 1; do
+              export AMF_REGRESSION_INPUT_MODE="$input_mode"
+              export AMF_REGRESSION_SUBTICK_AIMING="$subtick_aiming"
+              export HOME="$RUNNER_TEMP/amf-regression-baseline/mode-$input_mode-subtick-$subtick_aiming/home"
+              export XDG_CONFIG_HOME="$RUNNER_TEMP/amf-regression-baseline/mode-$input_mode-subtick-$subtick_aiming/config"
+              export XDG_DATA_HOME="$RUNNER_TEMP/amf-regression-baseline/mode-$input_mode-subtick-$subtick_aiming/data"
+              mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
+              xvfb-run -a -s '-screen 0 1280x800x24' \
+                python3 candidate-source/scripts/integration_test.py \
+                  --show-full-output --keep-tmpdirs \
+                  --require-regression-wire-trace \
+                  --regression-trace-output "$GITHUB_WORKSPACE/artifacts/baseline/mode-$input_mode-subtick-$subtick_aiming.json" \
+                  "$GITHUB_WORKSPACE/build/baseline" amf_live_client_server_trace
+            done
+          done
 
       - name: Run actual candidate client through local server
         env:
           SDL_AUDIODRIVER: dummy
           LIBGL_ALWAYS_SOFTWARE: '1'
-          HOME: ${{ runner.temp }}/amf-regression-candidate/home
-          XDG_CONFIG_HOME: ${{ runner.temp }}/amf-regression-candidate/config
-          XDG_DATA_HOME: ${{ runner.temp }}/amf-regression-candidate/data
         run: |
           mkdir -p artifacts/candidate
-          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
-          xvfb-run -a -s '-screen 0 1280x800x24' \
-            python3 candidate-source/scripts/integration_test.py \
-              --show-full-output --keep-tmpdirs \
-              --require-regression-wire-trace \
-              --regression-trace-output "$GITHUB_WORKSPACE/artifacts/candidate/live-trace.json" \
-              "$GITHUB_WORKSPACE/build/candidate" amf_live_client_server_trace
+          for input_mode in $(seq 0 9); do
+            for subtick_aiming in 0 1; do
+              export AMF_REGRESSION_INPUT_MODE="$input_mode"
+              export AMF_REGRESSION_SUBTICK_AIMING="$subtick_aiming"
+              export HOME="$RUNNER_TEMP/amf-regression-candidate/mode-$input_mode-subtick-$subtick_aiming/home"
+              export XDG_CONFIG_HOME="$RUNNER_TEMP/amf-regression-candidate/mode-$input_mode-subtick-$subtick_aiming/config"
+              export XDG_DATA_HOME="$RUNNER_TEMP/amf-regression-candidate/mode-$input_mode-subtick-$subtick_aiming/data"
+              mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
+              xvfb-run -a -s '-screen 0 1280x800x24' \
+                python3 candidate-source/scripts/integration_test.py \
+                  --show-full-output --keep-tmpdirs \
+                  --require-regression-wire-trace \
+                  --regression-trace-output "$GITHUB_WORKSPACE/artifacts/candidate/mode-$input_mode-subtick-$subtick_aiming.json" \
+                  "$GITHUB_WORKSPACE/build/candidate" amf_live_client_server_trace
+            done
+          done
 
       - name: Compare observed stable and candidate behavior
         run: |
-          python3 candidate-source/scripts/regression/compare_e2e_trace.py \
-            --baseline artifacts/baseline/live-trace.json \
-            --candidate artifacts/candidate/live-trace.json | tee artifacts/differential-summary.json
+          python3 candidate-source/scripts/regression/compare_e2e_matrix.py \
+            --baseline-dir artifacts/baseline \
+            --candidate-dir artifacts/candidate \
+            --output artifacts/differential-summary.json
           printf '%s\n' '${{ github.sha }}' > artifacts/candidate/source-commit.txt
           printf '%s\n' 'eef9be9096ccea622951d28d7ad2dff9856ca6d7' > artifacts/baseline/source-commit.txt
-          sha256sum artifacts/baseline/live-trace.json artifacts/candidate/live-trace.json > artifacts/SHA256SUMS.txt
+          find artifacts/baseline artifacts/candidate -type f -name 'mode-*.json' -print0 | sort -z | xargs -0 sha256sum > artifacts/SHA256SUMS.txt
+
+      - name: Measure product-source coverage from the real client/server matrix
+        run: |
+          set -euo pipefail
+          gcovr --version
+          gcovr \
+            --root "$GITHUB_WORKSPACE/baseline-source" \
+            --object-directory "$GITHUB_WORKSPACE/build/baseline" \
+            --filter "$GITHUB_WORKSPACE/baseline-source/src/" \
+            --branches --print-summary \
+            --xml-pretty --xml artifacts/baseline-coverage.xml \
+            --json-pretty --json artifacts/baseline-coverage.json
+          gcovr \
+            --root "$GITHUB_WORKSPACE/candidate-source" \
+            --object-directory "$GITHUB_WORKSPACE/build/candidate" \
+            --filter "$GITHUB_WORKSPACE/candidate-source/src/" \
+            --branches --print-summary \
+            --xml-pretty --xml artifacts/candidate-coverage.xml \
+            --json-pretty --json artifacts/candidate-coverage.json
 
       - name: Prove the live gate rejects input and metadata regressions
         run: |
           set -euo pipefail
           mkdir -p artifacts/mutations
-          for mutation in drop-hook-press drop-amf-identity drop-input-packets; do
+          export AMF_REGRESSION_INPUT_MODE=1
+          export AMF_REGRESSION_SUBTICK_AIMING=0
+          for mutation in \
+            drop-hook-press \
+            drop-hook-release \
+            route-dummy-input-to-main \
+            freeze-cursor-x \
+            zero-fast-prediction-offset \
+            round-fast-offset-down \
+            drop-saiko-plus-extra-tick \
+            drop-amf-identity \
+            reverse-amf-metadata-order \
+            offset-clientver-string \
+            drop-input-packets; do
             source_path=''
             case "$mutation" in
-              drop-hook-press) source_path='src/game/client/components/controls.cpp' ;;
+              drop-hook-press|drop-hook-release|route-dummy-input-to-main|freeze-cursor-x) source_path='src/game/client/components/controls.cpp' ;;
+              zero-fast-prediction-offset|round-fast-offset-down|drop-saiko-plus-extra-tick) source_path='src/game/client/components/tclient/inputs.cpp' ;;
+              offset-clientver-string) source_path='src/engine/client/client.cpp' ;;
               *) source_path='src/engine/client/client.cpp' ;;
             esac
             python3 candidate-source/scripts/regression/apply_product_mutation.py \
@@ -160,7 +215,21 @@ jobs:
             case "$mutation" in
               drop-hook-press)
                 grep -Fq 'server wire capture did not contain the expected combined Input event' "artifacts/mutations/$mutation.log" ;;
+              drop-hook-release)
+                grep -Fq 'server did not observe released controls for connection' "artifacts/mutations/$mutation.log" ;;
+              route-dummy-input-to-main)
+                grep -Eq 'server (observed no player input|did not observe direction 1) for connection 1' "artifacts/mutations/$mutation.log" ;;
+              freeze-cursor-x)
+                grep -Fq 'server did not observe a cursor/aim change while the client was playing' "artifacts/mutations/$mutation.log" ;;
+              zero-fast-prediction-offset)
+                grep -Fq 'did not produce expected local prediction offset' "artifacts/mutations/$mutation.log" ;;
+              round-fast-offset-down|drop-saiko-plus-extra-tick)
+                grep -Fq 'did not produce expected local prediction offset' "artifacts/mutations/$mutation.log" ;;
+              offset-clientver-string)
+                grep -Fq 'server observed unexpected client version string' "artifacts/mutations/$mutation.log" ;;
               drop-amf-identity)
+                grep -Fq 'AMF metadata messages were not received in the expected order' "artifacts/mutations/$mutation.log" ;;
+              reverse-amf-metadata-order)
                 grep -Fq 'AMF metadata messages were not received in the expected order' "artifacts/mutations/$mutation.log" ;;
               drop-input-packets)
                 grep -Fq 'server wire capture did not contain the expected combined Input event' "artifacts/mutations/$mutation.log" ;;

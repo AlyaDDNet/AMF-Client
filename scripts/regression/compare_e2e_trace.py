@@ -14,6 +14,22 @@ REVISION_RE = re.compile(r"[0-9a-f]{32}")
 VERSION_RE = re.compile(r"AMF Client 2\.1\.1 \(([0-9a-f]{32})\)")
 BUILD_RE = re.compile(r"2\.1\.1 built on .{11}, [0-2][0-9]:[0-5][0-9]:[0-5][0-9]")
 EXPECTED_ORDER = ["i-am-bestclient", "iamtater", "exe-size", "clientver"]
+SUPPORTED_INPUT_MODES = set(range(10))
+MODE_SETTINGS = {
+	0: None,
+	1: ("amf_fast_input_amount", 30),
+	2: ("amf_best_input_amount", 100),
+	3: ("amf_saiko_input_amount", 100),
+	4: ("amf_delta_input_amount", 100),
+	5: ("amf_f_input_amount", 1000),
+	6: ("amf_cloud_input_amount", 100),
+	7: ("amf_saiko_plus_input_amount", 100),
+	8: ("amf_meow_input_amount", 100),
+	9: ("amf_salatik_input_offset", 100),
+}
+SUPPORTED_SUBTICK_VALUES = {0, 1}
+EXPECTED_PREDICTION_TICKS = {0: 0, 1: 2, 2: 1, 3: 1, 4: 1, 5: 1, 6: 1, 7: 2, 8: 1, 9: 1}
+EXPECTED_SCENARIO_SEED = 2111
 
 
 class TraceContractError(ValueError):
@@ -32,8 +48,63 @@ def _one_trace(path: Path) -> dict:
 
 
 def project_trace(trace: dict) -> dict:
-	if trace.get("input_mode") != 1:
-		raise TraceContractError(f"full client scenario did not run Fast Input mode: {trace.get('input_mode')!r}")
+	input_mode = trace.get("input_mode")
+	if type(input_mode) is not int or input_mode not in SUPPORTED_INPUT_MODES:
+		raise TraceContractError(f"full client scenario has an unsupported input mode: {input_mode!r}")
+	subtick_aiming = trace.get("subtick_aiming")
+	if type(subtick_aiming) is not int or subtick_aiming not in SUPPORTED_SUBTICK_VALUES:
+		raise TraceContractError(f"full client scenario has an unsupported Sub-Tick Aiming setting: {subtick_aiming!r}")
+	expected_setting = MODE_SETTINGS[input_mode]
+	input_setting = trace.get("input_setting")
+	if expected_setting is None:
+		if input_setting is not None:
+			raise TraceContractError(f"Off mode unexpectedly has an active amount setting: {input_setting!r}")
+	else:
+		expected_name, expected_value = expected_setting
+		if input_setting != {"name": expected_name, "value": expected_value}:
+			raise TraceContractError(f"input mode {input_mode} did not run with its non-zero setting: {input_setting!r}")
+	scenario_seed = trace.get("scenario_seed")
+	if type(scenario_seed) is not int or scenario_seed != EXPECTED_SCENARIO_SEED:
+		raise TraceContractError(f"full-client trace used an unexpected deterministic scenario seed: {scenario_seed!r}")
+	randomized_action_plan = trace.get("randomized_action_plan")
+	if not isinstance(randomized_action_plan, list) or len(randomized_action_plan) != 4:
+		raise TraceContractError("full-client trace is missing the four seeded mixed-input actions")
+	if any(
+		not isinstance(item, dict) or item.get("tee") not in (0, 1) or
+		not isinstance(item.get("keysyms"), list) or not item["keysyms"] or
+		not isinstance(item.get("pointer_path"), list) or len(item["pointer_path"]) != 2 or
+		any(not isinstance(point, list) or len(point) != 2 or any(type(coordinate) is not int for coordinate in point) for point in item["pointer_path"])
+		for item in randomized_action_plan
+	):
+		raise TraceContractError("full-client trace contains an invalid seeded mixed-input action")
+	prediction = trace.get("prediction")
+	if not isinstance(prediction, list) or not prediction:
+		raise TraceContractError("full-client trace is missing internal predicted-world observations")
+	if any(
+		type(item.get("input_mode")) is not int or item["input_mode"] != input_mode or
+		type(item.get("subtick_aiming")) is not int or item["subtick_aiming"] != subtick_aiming
+		for item in prediction
+	):
+		raise TraceContractError("prediction observer recorded a different input mode or Sub-Tick setting")
+	expected_ticks = EXPECTED_PREDICTION_TICKS[input_mode]
+	observed_ticks = {item.get("offset_ticks") for item in prediction}
+	if observed_ticks != {expected_ticks}:
+		raise TraceContractError(
+			f"Input mode {input_mode} produced prediction offsets {sorted(observed_ticks)} instead of {expected_ticks} tick(s)"
+		)
+	worlds_diverged = any(
+		(item.get("fast_x"), item.get("fast_y")) != (item.get("regular_x"), item.get("regular_y"))
+		for item in prediction
+	)
+	if bool(expected_ticks) != worlds_diverged:
+		raise TraceContractError(
+			f"Input mode {input_mode} fast/regular prediction divergence did not match its active offset contract"
+		)
+	if any(item.get("fast_tick", 0) - item.get("regular_tick", 0) != expected_ticks for item in prediction):
+		raise TraceContractError("prediction tick endpoints disagree with the reported mode-specific offset")
+	prediction_tees = {item.get("local_tee") for item in prediction}
+	if not {0, 1}.issubset(prediction_tees):
+		raise TraceContractError(f"client prediction trace did not cover Main and Dummy selection: {sorted(prediction_tees)}")
 	revision = trace.get("generated_git_hash")
 	if not isinstance(revision, str) or not REVISION_RE.fullmatch(revision):
 		raise TraceContractError("generated build revision is not a lowercase 32-character hash")
@@ -107,7 +178,14 @@ def project_trace(trace: dict) -> dict:
 	if not isinstance(joins, list) or not {0, 1}.issubset(set(joins)):
 		raise TraceContractError(f"server join trace does not contain Main and Dummy: {joins}")
 	return {
-		"input_mode": 1,
+		"input_mode": input_mode,
+		"subtick_aiming": subtick_aiming,
+		"input_setting": input_setting,
+		"scenario_seed": scenario_seed,
+		"randomized_action_plan": randomized_action_plan,
+		"prediction_offset_ticks": expected_ticks,
+		"prediction_fast_regular_worlds_diverged": worlds_diverged,
+		"prediction_local_tees": sorted(prediction_tees),
 		"server_join_ids": joins,
 		"metadata_client_ids": connection_ids,
 		"metadata_message_order": [session["message_order"] for session in sessions],
