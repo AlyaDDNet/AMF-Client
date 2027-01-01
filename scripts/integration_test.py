@@ -1010,10 +1010,12 @@ def amf_live_client_server_trace(test_env):
 	wait_for_log_file_exact(Path(test_env.tmp_dir) / "client.log", "client: state change. last=3 current=0", timeout=10)
 	client.command("debug 0")
 	sleep(0.25)
+	client_log_path = Path(test_env.tmp_dir) / "client.log"
+	reconnect_log_start = client_log_path.stat().st_size
 	client.command("debug 1")
 	client.command(f"connect localhost:{server.port}")
 	server.wait_for_log_prefix("server: player has entered the game", timeout=10)
-	client.wait_for_log_exact("client: state change. last=2 current=3", timeout=30)
+	wait_for_log_file_exact(client_log_path, "client: state change. last=2 current=3", timeout=30, after_offset=reconnect_log_start)
 	client.command("debug 0")
 	sleep(0.3)
 	client.exit()

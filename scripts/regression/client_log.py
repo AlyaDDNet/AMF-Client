@@ -6,13 +6,14 @@ from pathlib import Path
 from time import monotonic, sleep
 
 
-def wait_for_log_file_exact(path: str | Path, expected_line: str, timeout: float = 10.0) -> str:
+def wait_for_log_file_exact(path: str | Path, expected_line: str, timeout: float = 10.0, *, after_offset: int = 0) -> str:
 	"""Wait for an exact DDNet message in a logfile, returning the full line."""
 	log_path = Path(path)
 	deadline = monotonic() + timeout
 	while True:
 		try:
 			with log_path.open("r", encoding="utf-8", errors="replace") as log_file:
+				log_file.seek(after_offset)
 				for raw_line in log_file:
 					line = raw_line.rstrip("\r\n")
 					parts = line.split(" ", 3)
