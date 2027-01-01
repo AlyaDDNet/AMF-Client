@@ -319,7 +319,7 @@ jobs:
     - name: Check reviewed AMF regression baseline
       if: contains(matrix.name, 'fancy')
       run: |
-        python3 scripts/regression/test_regression_tools.py
+        python3 -m unittest discover -s scripts/regression -p 'test_*.py' -v
         python3 scripts/regression/check_build_revision.py --generated fancy/src/generated/git_revision.cpp
         python3 scripts/regression/check_behavior_golden.py --testrunner fancy/testrunner --cwd fancy
         python3 scripts/regression/mutation_probe.py

@@ -2,20 +2,32 @@
 from collections import namedtuple
 from queue import Queue
 from threading import Thread
-from time import time
+from time import sleep, time
 from urllib import request
 from urllib.request import Request, urlopen
 from uuid import UUID, uuid4
 import io
 import json
 import os
+from pathlib import Path
 import queue
+import re
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import traceback
+
+from regression.teehistorian_trace import (
+	AMF_WIRE_UUIDS,
+	decode_clientver_wire_message,
+	decode_player_input_wire_message,
+	decode_string_wire_message,
+	generated_revision,
+	parse_teehistorian,
+	parse_wire_observations,
+)
 
 
 def urlopen_anystatus(url):
@@ -112,7 +124,7 @@ YELLOW = "\x1b[33m"
 
 
 class TestRunner:
-	def __init__(self, ddnet, ddnet_server, ddnet_mastersrv, repo_dir, test_dir, show_full_output, test_websockets, valgrind_memcheck, keep_tmpdirs, timeout_multiplier):
+	def __init__(self, ddnet, ddnet_server, ddnet_mastersrv, repo_dir, test_dir, show_full_output, test_websockets, valgrind_memcheck, keep_tmpdirs, timeout_multiplier, regression_trace_output, require_regression_wire_trace):
 		self.ddnet = ddnet
 		self.ddnet_server = ddnet_server
 		self.ddnet_mastersrv = ddnet_mastersrv
@@ -125,6 +137,10 @@ class TestRunner:
 		self.keep_tmpdirs = keep_tmpdirs
 		self.timeout_multiplier = timeout_multiplier
 		self.valgrind_memcheck = valgrind_memcheck
+		self.build_dir = os.path.abspath(test_dir)
+		self.regression_trace_output = regression_trace_output
+		self.require_regression_wire_trace = require_regression_wire_trace
+		self.regression_traces = []
 		if self.valgrind_memcheck:
 			self.timeout_multiplier *= 25
 		# `conn_timeout` is wall clock inside the engine, so it has to be scaled like
@@ -181,6 +197,10 @@ class TestRunner:
 				print(f"{test.name} ... {YELLOW}skipped{RESET}")
 				num_skipped += 1
 				continue
+			if test.requires_regression_wire_trace and not self.require_regression_wire_trace:
+				print(f"{test.name} ... {YELLOW}skipped{RESET} (requires the dedicated GUI/wire-observer regression build)")
+				num_skipped += 1
+				continue
 			print(f"{test.name} ... ", end="", flush=True)
 			tmp_dir, error = self.run_test(test)
 			tmp_dir_formatted = f" ({tmp_dir})" if tmp_dir is not None else ""
@@ -208,6 +228,10 @@ class TestRunner:
 		duration = time() - start
 		print(f"test result: {result}. {num_passed} passed; {num_skipped} skipped, {len(failed)} failed; finished in {duration:.2f}s")
 		print()
+		if self.regression_trace_output:
+			with open(self.regression_trace_output, "w", encoding="utf-8") as trace_file:
+				json.dump({"traces": self.regression_traces}, trace_file, indent=2)
+				trace_file.write("\n")
 		return bool(failed)
 
 
@@ -594,11 +618,12 @@ json = {communities_json_filename!r}
 ALL_TESTS = []
 
 
-def test(test=None, *, requires_mastersrv=False, requires_websockets=False, timeout=60):
+def test(test=None, *, requires_mastersrv=False, requires_websockets=False, requires_regression_wire_trace=False, timeout=60):
 	def apply(test):
 		test.name = test.__name__
 		test.requires_mastersrv = requires_mastersrv
 		test.requires_websockets = requires_websockets
+		test.requires_regression_wire_trace = requires_regression_wire_trace
 		test.timeout = timeout
 		ALL_TESTS.append(test)
 		return test
@@ -847,6 +872,232 @@ def smoke_test(test_env):
 		raise AssertionError(f"unexpected ranks.\n\nactual:\n{ranks_string}\n\nexpected:\n{expected_ranks_string}")
 
 
+@test(requires_regression_wire_trace=True, timeout=90)
+def amf_live_client_server_trace(test_env):
+	client = test_env.client(["logfile client.log", "player_name amf_regression"])
+	server = test_env.server(["logfile server.log", "sv_map coverage", "sv_tee_historian 1"])
+	wait_for_startup([client, server])
+	client.command(f"connect localhost:{server.port}")
+	server.wait_for_log_prefix("server: player has entered the game", timeout=10)
+	client.wait_for_log_exact("client: state change. last=2 current=3", timeout=30)
+
+	client.command("dummy_connect")
+	server.wait_for_log_prefix("server: player has entered the game", timeout=10)
+	sleep(0.4)
+	client.command("amf_input_mode 1")
+	client.command("amf_input_mode")
+	client.wait_for_log(lambda line: line.line.endswith("config: Value: 1"), "Fast Input configuration confirmation", timeout=5)
+
+	for key, bind in (("a", "+left"), ("d", "+right"), ("j", "+jump"), ("h", "+hook"), ("f", "+fire"), ("w", "+weapon2")):
+		client.command(f"bind {key} {bind}")
+	sleep(0.25)
+	window_result = subprocess.run(
+		["xdotool", "search", "--onlyvisible", "--name", "DDNet|AMF Client|DDraceNetwork"],
+		check=True,
+		capture_output=True,
+		text=True,
+		timeout=10,
+	)
+	windows = [line.strip() for line in window_result.stdout.splitlines() if line.strip()]
+	if not windows:
+		raise AssertionError("the real client has no visible X11 window for routed keyboard input")
+	window_id = windows[-1]
+	subprocess.run(["xdotool", "windowfocus", "--sync", window_id], check=True, timeout=10)
+
+	geometry = subprocess.run(
+		["xdotool", "getwindowgeometry", "--shell", window_id],
+		check=True,
+		capture_output=True,
+		text=True,
+		timeout=10,
+	)
+	geometry_values = dict(line.split("=", 1) for line in geometry.stdout.splitlines() if "=" in line)
+	width = int(geometry_values["WIDTH"])
+	height = int(geometry_values["HEIGHT"])
+	if width < 4 or height < 4:
+		raise AssertionError(f"client window has unusable dimensions {width}x{height}")
+
+	def hold_keysyms(*keysyms, duration=0.55):
+		subprocess.run(["xdotool", "mousemove", "--window", window_id, str(width // 4), str(height // 2)], check=True, timeout=10)
+		for keysym in keysyms:
+			subprocess.run(["xdotool", "keydown", keysym], check=True, timeout=10)
+		sleep(duration / 2)
+		subprocess.run(["xdotool", "mousemove", "--window", window_id, str((width * 3) // 4), str(height // 2)], check=True, timeout=10)
+		sleep(duration / 2)
+		for keysym in reversed(keysyms):
+			subprocess.run(["xdotool", "keyup", keysym], check=True, timeout=10)
+		sleep(0.25)
+
+	# X11 key events travel through SDL, binds, CControls, the normal Input
+	# builder and network serialization. FIFO is used only to set binds/state.
+	client.command("cl_dummy 0")
+	hold_keysyms("a", "j", "h", "f", "w")
+	client.command("cl_dummy 1")
+	sleep(0.15)
+	hold_keysyms("d", "j", "h", "f", "w")
+
+	client.command("cl_dummy 0")
+	client.command("dummy_disconnect")
+	server.wait_for_log_prefix("server: player has left the game", timeout=10)
+	client.command("disconnect")
+	server.wait_for_log_prefix("server: player has left the game", timeout=10)
+	sleep(0.25)
+	client.command(f"connect localhost:{server.port}")
+	server.wait_for_log_prefix("server: player has entered the game", timeout=10)
+	client.wait_for_log_exact("client: state change. last=2 current=3", timeout=30)
+	sleep(0.3)
+	client.exit()
+	server.exit()
+	client.wait_for_exit()
+	server.wait_for_exit()
+
+	historian_path = os.path.join(test_env.tmp_dir, server.teehistorian_filename)
+	with open(historian_path, "rb") as historian_file:
+		trace = parse_teehistorian(historian_file.read())
+
+	generated_git_hash = generated_revision(Path(test_env.runner.build_dir) / "src/generated/git_revision.cpp")
+	expected_version = f"AMF Client 2.1.1 ({generated_git_hash})"
+	if len(trace["metadata"]) < 3:
+		raise AssertionError(f"server recorded {len(trace['metadata'])} CLIENTVER events, expected Main, Dummy, and reconnect events")
+	if not {0, 1}.issubset(set(trace["joins"])):
+		raise AssertionError(f"historian did not record both Main and Dummy joins: {trace['joins']}")
+	for metadata in trace["metadata"]:
+		if metadata["version_string"] != expected_version:
+			raise AssertionError(f"server observed unexpected client version string: {metadata['version_string']!r}, expected {expected_version!r}")
+		if metadata["ddnet_version"] < 0:
+			raise AssertionError(f"server observed invalid DDNet protocol version: {metadata}")
+
+	wire_sessions = []
+	if test_env.runner.require_regression_wire_trace:
+		wire_observations = parse_wire_observations(server.full_stdout)
+		if not wire_observations:
+			raise AssertionError("the test server did not record any received application messages; enable AMF_REGRESSION_TRACE for the server build")
+		pending_metadata = {}
+		awaiting_info = {}
+		info_count = 0
+		wire_inputs = []
+		for packet in wire_observations:
+			client_id = packet["client_id"]
+			if packet["system"] and packet["message_id"] == 16:  # NETMSG_INPUT
+				wire_inputs.append((client_id, decode_player_input_wire_message(packet["data"])))
+			if packet["system"] and packet["uuid"] in AMF_WIRE_UUIDS.values():
+				if not packet["flags"] & 1:
+					raise AssertionError(f"AMF metadata message was not received as vital: {packet}")
+				label = next(name for name, uuid in AMF_WIRE_UUIDS.items() if uuid == packet["uuid"])
+				if label == "clientver":
+					payload = decode_clientver_wire_message(packet["data"], packet["payload_offset"])
+					if payload["version_string"] != expected_version or payload["ddnet_version"] < 0:
+						raise AssertionError(f"actual CLIENTVER packet had incorrect client metadata: {payload}")
+				else:
+					payload = decode_string_wire_message(packet["data"], packet["payload_offset"])
+				pending_metadata.setdefault(client_id, []).append((label, payload, packet["flags"]))
+				if label == "clientver":
+					sequence = pending_metadata.get(client_id, [])
+					labels = [item[0] for item in sequence]
+					if labels != ["i-am-bestclient", "iamtater", "exe-size", "clientver"]:
+						raise AssertionError(f"AMF metadata messages were not received in the expected order before CLIENTVER: client={client_id}, sequence={sequence}")
+					build_payload = sequence[0][1]
+					if sequence[1][1] != build_payload:
+						raise AssertionError(f"the two version/build-date metadata messages differ: {sequence}")
+					if not re.fullmatch(r"2\.1\.1 built on .{11}, [0-2][0-9]:[0-5][0-9]:[0-5][0-9]", build_payload):
+						raise AssertionError(f"version/build-date metadata has an invalid format: {build_payload!r}")
+					build_match = re.fullmatch(r"2\.1\.1 built on (.{11}), ([0-2][0-9]:[0-5][0-9]:[0-5][0-9])", build_payload)
+					actual_exe_path = os.path.join(test_env.runner.build_dir, f"DDNet{EXE_SUFFIX}")
+					with open(actual_exe_path, "rb") as exe_file:
+						exe_bytes = exe_file.read()
+					if build_match.group(1).encode("ascii") not in exe_bytes or build_match.group(2).encode("ascii") not in exe_bytes:
+						raise AssertionError("server-observed Build Date/Time do not match the compile-time date/time literals embedded in the exact client executable")
+					exe_size = int(sequence[2][1])
+					actual_exe_size = os.path.getsize(actual_exe_path)
+					if exe_size != actual_exe_size:
+						raise AssertionError(f"server received EXE Size {exe_size}, actual client binary size is {actual_exe_size}")
+					if sequence[-1][0] != "exe-size":
+						raise AssertionError(f"unexpected AMF metadata order: {sequence}")
+					wire_sessions.append({
+						"client_id": client_id,
+						"message_order": labels,
+						"version_string": payload["version_string"],
+						"build_payload": build_payload,
+						"exe_size": exe_size,
+						"chunk_flags": [item[2] for item in sequence],
+					})
+					pending_metadata[client_id] = []
+					awaiting_info[client_id] = True
+			elif packet["system"] and packet["message_id"] == 1:  # NETMSG_INFO follows metadata in SendInfo.
+				if not packet["flags"] & 1:
+					raise AssertionError(f"NETMSG_INFO was not received as vital: {packet}")
+				if not awaiting_info.get(client_id, False):
+					raise AssertionError(f"NETMSG_INFO was received without its preceding AMF metadata sequence for client {client_id}")
+				awaiting_info[client_id] = False
+				info_count += 1
+		if len(wire_sessions) < 3 or not {0, 1}.issubset({item["client_id"] for item in wire_sessions}):
+			raise AssertionError(f"server did not observe Main, Dummy and reconnect metadata sequences: {wire_sessions}")
+		if info_count < 3:
+			raise AssertionError(f"server did not receive NETMSG_INFO after each observed metadata sequence: {info_count}")
+		if any(pending_metadata.values()) or any(awaiting_info.values()):
+			raise AssertionError(f"wire capture ended with an incomplete AMF metadata/NETMSG_INFO sequence: pending={pending_metadata}, awaiting_info={awaiting_info}")
+		for client_id, direction in ((0, -1), (1, 1)):
+			client_packets = [item for packet_client_id, item in wire_inputs if packet_client_id == client_id]
+			if not any(item["direction"] == direction and item["jump"] and item["hook"] and item["fire"] for item in client_packets):
+				raise AssertionError(f"server wire capture did not contain the expected combined Input event for client {client_id}: {client_packets}")
+
+	def inputs_for(client_id):
+		return [item for item in trace["inputs"] if item["client_id"] == client_id]
+
+	for client_id, direction in ((0, -1), (1, 1)):
+		states = inputs_for(client_id)
+		if not states:
+			raise AssertionError(f"server observed no player input for connection {client_id}")
+		if not any(item["direction"] == direction for item in states):
+			raise AssertionError(f"server did not observe direction {direction} for connection {client_id}: {states}")
+		if not any(item["jump"] for item in states):
+			raise AssertionError(f"server did not observe Jump for connection {client_id}: {states}")
+		if not any(item["hook"] for item in states):
+			raise AssertionError(f"server did not observe Hook for connection {client_id}: {states}")
+		if not any(item["fire"] for item in states):
+			raise AssertionError(f"server did not observe Fire for connection {client_id}: {states}")
+		if not any(item["wanted_weapon"] == 2 for item in states):
+			raise AssertionError(f"server did not observe the weapon-switch input for connection {client_id}: {states}")
+		if states[-1]["direction"] != 0 or states[-1]["jump"] != 0 or states[-1]["hook"] != 0:
+			raise AssertionError(f"server did not observe released controls for connection {client_id}: {states[-1]}")
+		targets = {(item["target_x"], item["target_y"]) for item in states}
+		if len(targets) < 2:
+			raise AssertionError(f"server did not observe a cursor/aim change while the client was playing on connection {client_id}: {states}")
+
+	position_ids = {item["client_id"] for item in trace["positions"]}
+	if not {0, 1}.issubset(position_ids):
+		raise AssertionError(f"server did not record character positions for Main and Dummy: {sorted(position_ids)}")
+	if len(trace["positions"]) < 4:
+		raise AssertionError(f"server position trace is unexpectedly short: {trace['positions']}")
+
+	motion = {}
+	for client_id, direction in ((0, -1), (1, 1)):
+		states = inputs_for(client_id)
+		press_tick = next((item["tick"] for item in states if item["direction"] == direction), None)
+		release_tick = next((item["tick"] for item in states if press_tick is not None and item["tick"] > press_tick and item["direction"] == 0), None)
+		positions = [item for item in trace["positions"] if item["client_id"] == client_id]
+		start = next((item for item in reversed(positions) if press_tick is not None and item["tick"] <= press_tick), None)
+		end = next((item for item in reversed(positions) if release_tick is not None and item["tick"] <= release_tick), None)
+		if start is None or end is None:
+			raise AssertionError(f"position samples did not bracket the input phase for client {client_id}")
+		delta_x = end["x"] - start["x"]
+		if (direction < 0 and delta_x >= 0) or (direction > 0 and delta_x <= 0):
+			raise AssertionError(f"server position did not move in the commanded direction for client {client_id}: dx={delta_x}, start={start}, end={end}")
+		motion[client_id] = {"direction": direction, "delta_x": delta_x}
+
+	record = {
+		"generated_git_hash": generated_git_hash,
+		"input_mode": 1,
+		"metadata": trace["metadata"],
+		"joins": trace["joins"],
+		"inputs": trace["inputs"],
+		"positions": trace["positions"],
+		"motion": motion,
+		"wire_sessions": wire_sessions,
+	}
+	test_env.runner.regression_traces.append(record)
+
+
 @test(requires_mastersrv=True)
 def start_mastersrv(test_env):
 	mastersrv = test_env.mastersrv()
@@ -1014,6 +1265,8 @@ def main():
 	parser.add_argument("--test-websockets", action="store_true", help="run tests that require compiling with websockets support")
 	parser.add_argument("--timeout-multiplier", type=float, default=1, help="multiply all timeouts by this value")
 	parser.add_argument("--valgrind-memcheck", action="store_true", help="use valgrind's memcheck on client and server")
+	parser.add_argument("--regression-trace-output", help="write server-observed AMF trace JSON to this path")
+	parser.add_argument("--require-regression-wire-trace", action="store_true", help="require the test-only server packet observer and verify the actual received AMF metadata messages")
 	parser.add_argument("builddir", metavar="BUILDDIR", help="path to ddnet build directory")
 	parser.add_argument("test", metavar="TEST", nargs="?", help="name of test to run")
 	args = parser.parse_args()
@@ -1046,6 +1299,8 @@ def main():
 		valgrind_memcheck=args.valgrind_memcheck,
 		keep_tmpdirs=args.keep_tmpdirs,
 		timeout_multiplier=args.timeout_multiplier,
+		regression_trace_output=args.regression_trace_output,
+		require_regression_wire_trace=args.require_regression_wire_trace,
 	).run_tests(tests)
 
 

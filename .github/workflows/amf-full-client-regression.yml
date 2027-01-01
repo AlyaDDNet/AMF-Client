@@ -1,0 +1,181 @@
+name: AMF Full Client Regression
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: amf-full-client-regression-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  full-client-e2e:
+    name: Stable baseline vs candidate (live client/server)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout candidate and test harness
+        uses: actions/checkout@v5
+        with:
+          path: candidate-source
+          submodules: recursive
+
+      - name: Checkout immutable AMF 2.1.1 baseline
+        uses: actions/checkout@v5
+        with:
+          repository: AlyaDDNet/AMF-Client
+          ref: eef9be9096ccea622951d28d7ad2dff9856ca6d7
+          path: baseline-source
+          submodules: recursive
+
+      - name: Install build and routed-input test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential cmake ninja-build pkg-config python3 \
+            libavcodec-dev libavformat-dev libavutil-dev libcurl4-openssl-dev \
+            libfreetype6-dev libglew-dev libnotify-dev libpng-dev libsdl2-dev \
+            libsqlite3-dev libswresample-dev libswscale-dev libx264-dev \
+            libdbus-1-dev libpulse-dev libogg-dev libopus-dev libopusfile-dev \
+            libwavpack-dev libgl-dev libx11-dev xvfb xauth xdotool
+
+      - name: Install Rust toolchain used by AMF
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Add the same compile-time-only wire observer to the disposable baseline
+        run: |
+          python3 candidate-source/scripts/regression/apply_wire_observer.py \
+            --source baseline-source/src/engine/server/server.cpp
+
+      - name: Build baseline client and server with the test observer
+        run: |
+          set -euo pipefail
+          cmake -S baseline-source -B build/baseline -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DHEADLESS_CLIENT=OFF -DVULKAN=OFF -DDOWNLOAD_GTEST=OFF -DDEV=ON \
+            -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG="$GITHUB_WORKSPACE/build/baseline" \
+            -DCMAKE_CXX_FLAGS=-DAMF_REGRESSION_TRACE=1
+          cmake --build build/baseline --target game-client game-server --parallel 2
+
+      - name: Build candidate client and server with the test observer
+        run: |
+          set -euo pipefail
+          cmake -S candidate-source -B build/candidate -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DHEADLESS_CLIENT=OFF -DVULKAN=OFF -DDOWNLOAD_GTEST=OFF -DDEV=ON \
+            -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG="$GITHUB_WORKSPACE/build/candidate" \
+            -DCMAKE_CXX_FLAGS=-DAMF_REGRESSION_TRACE=1
+          cmake --build build/candidate --target game-client game-server --parallel 2
+
+      - name: Run actual baseline client through local server
+        env:
+          SDL_AUDIODRIVER: dummy
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          HOME: ${{ runner.temp }}/amf-regression-baseline/home
+          XDG_CONFIG_HOME: ${{ runner.temp }}/amf-regression-baseline/config
+          XDG_DATA_HOME: ${{ runner.temp }}/amf-regression-baseline/data
+        run: |
+          mkdir -p artifacts/baseline
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
+          xvfb-run -a -s '-screen 0 1280x800x24' \
+            python3 candidate-source/scripts/integration_test.py \
+              --show-full-output --keep-tmpdirs \
+              --require-regression-wire-trace \
+              --regression-trace-output "$GITHUB_WORKSPACE/artifacts/baseline/live-trace.json" \
+              "$GITHUB_WORKSPACE/build/baseline" amf_live_client_server_trace
+
+      - name: Run actual candidate client through local server
+        env:
+          SDL_AUDIODRIVER: dummy
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          HOME: ${{ runner.temp }}/amf-regression-candidate/home
+          XDG_CONFIG_HOME: ${{ runner.temp }}/amf-regression-candidate/config
+          XDG_DATA_HOME: ${{ runner.temp }}/amf-regression-candidate/data
+        run: |
+          mkdir -p artifacts/candidate
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
+          xvfb-run -a -s '-screen 0 1280x800x24' \
+            python3 candidate-source/scripts/integration_test.py \
+              --show-full-output --keep-tmpdirs \
+              --require-regression-wire-trace \
+              --regression-trace-output "$GITHUB_WORKSPACE/artifacts/candidate/live-trace.json" \
+              "$GITHUB_WORKSPACE/build/candidate" amf_live_client_server_trace
+
+      - name: Compare observed stable and candidate behavior
+        run: |
+          python3 candidate-source/scripts/regression/compare_e2e_trace.py \
+            --baseline artifacts/baseline/live-trace.json \
+            --candidate artifacts/candidate/live-trace.json | tee artifacts/differential-summary.json
+          printf '%s\n' '${{ github.sha }}' > artifacts/candidate/source-commit.txt
+          printf '%s\n' 'eef9be9096ccea622951d28d7ad2dff9856ca6d7' > artifacts/baseline/source-commit.txt
+          sha256sum artifacts/baseline/live-trace.json artifacts/candidate/live-trace.json > artifacts/SHA256SUMS.txt
+
+      - name: Prove the live gate rejects input and metadata regressions
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/mutations
+          for mutation in drop-hook-press drop-amf-identity drop-input-packets; do
+            source_path=''
+            case "$mutation" in
+              drop-hook-press) source_path='src/game/client/components/controls.cpp' ;;
+              *) source_path='src/engine/client/client.cpp' ;;
+            esac
+            python3 candidate-source/scripts/regression/apply_product_mutation.py \
+              --source candidate-source --mutation "$mutation"
+            set +e
+            cmake --build build/candidate --target game-client game-server --parallel 2 \
+              > "artifacts/mutations/$mutation-build.log" 2>&1
+            build_status=$?
+            set -e
+            git -C candidate-source restore -- "$source_path"
+            if [ "$build_status" -ne 0 ]; then
+              cat "artifacts/mutations/$mutation-build.log"
+              echo "Mutation $mutation did not compile; this is not a killed behavioral mutant."
+              exit 1
+            fi
+            export HOME="$RUNNER_TEMP/amf-regression-mutation/$mutation/home"
+            export XDG_CONFIG_HOME="$RUNNER_TEMP/amf-regression-mutation/$mutation/config"
+            export XDG_DATA_HOME="$RUNNER_TEMP/amf-regression-mutation/$mutation/data"
+            mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
+            set +e
+            xvfb-run -a -s '-screen 0 1280x800x24' \
+              python3 candidate-source/scripts/integration_test.py \
+                --show-full-output --keep-tmpdirs \
+                --require-regression-wire-trace \
+                --regression-trace-output "$GITHUB_WORKSPACE/artifacts/mutations/${mutation}-trace.json" \
+                "$GITHUB_WORKSPACE/build/candidate" amf_live_client_server_trace \
+              > "artifacts/mutations/$mutation.log" 2>&1
+            test_status=$?
+            set -e
+            cmake --build build/candidate --target game-client game-server --parallel 2 \
+              > "artifacts/mutations/$mutation-restore-build.log" 2>&1
+            if [ "$test_status" -eq 0 ]; then
+              echo "Mutation survived the full-client E2E gate: $mutation"
+              exit 1
+            fi
+            case "$mutation" in
+              drop-hook-press)
+                grep -Fq 'server wire capture did not contain the expected combined Input event' "artifacts/mutations/$mutation.log" ;;
+              drop-amf-identity)
+                grep -Fq 'AMF metadata messages were not received in the expected order' "artifacts/mutations/$mutation.log" ;;
+              drop-input-packets)
+                grep -Fq 'server wire capture did not contain the expected combined Input event' "artifacts/mutations/$mutation.log" ;;
+            esac
+            echo "KILLED: $mutation" | tee -a artifacts/mutations/results.txt
+          done
+
+      - name: Upload live traces and failed integration directories
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: amf-live-client-regression-${{ github.sha }}
+          path: |
+            artifacts/
+            build/baseline/integration_*/
+            build/candidate/integration_*/
+          if-no-files-found: warn
+          retention-days: 30

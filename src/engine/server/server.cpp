@@ -1771,6 +1771,16 @@ void CServer::ProcessClientPacket(CNetChunk *pPacket)
 		return;
 	}
 
+#if defined(AMF_REGRESSION_TRACE)
+	// Observe the received application message in dedicated regression builds.
+	// This block does not modify packet handling or execute in product builds.
+	constexpr int MaxRegressionTraceDataSize = 2048;
+	char aRegressionTraceData[MaxRegressionTraceDataSize * 3 + 1];
+	str_hex(aRegressionTraceData, sizeof(aRegressionTraceData), pPacket->m_pData, std::min(pPacket->m_DataSize, MaxRegressionTraceDataSize));
+	log_info("regression-net", "received client=%d msg=%d sys=%d flags=%d size=%d data=%s",
+		ClientId, Msg, (int)Sys, pPacket->m_Flags, pPacket->m_DataSize, aRegressionTraceData);
+#endif
+
 	if(m_aClients[ClientId].m_Sixup && (Msg = MsgFromSixup(Msg, Sys)) < 0)
 	{
 		return;
