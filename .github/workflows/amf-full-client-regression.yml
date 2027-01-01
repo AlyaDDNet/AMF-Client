@@ -172,6 +172,11 @@ jobs:
             reverse-amf-metadata-order \
             offset-clientver-string \
             drop-input-packets; do
+            if [ "$mutation" = 'drop-saiko-plus-extra-tick' ]; then
+              export AMF_REGRESSION_INPUT_MODE=7
+            else
+              export AMF_REGRESSION_INPUT_MODE=1
+            fi
             source_path=''
             case "$mutation" in
               drop-hook-press|drop-hook-release|route-dummy-input-to-main|freeze-cursor-x) source_path='src/game/client/components/controls.cpp' ;;
@@ -220,7 +225,7 @@ jobs:
               route-dummy-input-to-main)
                 grep -Eq 'server (observed no player input|did not observe direction 1) for connection 1' "artifacts/mutations/$mutation.log" ;;
               freeze-cursor-x)
-                grep -Fq 'server did not observe a cursor/aim change while the client was playing' "artifacts/mutations/$mutation.log" ;;
+                grep -Fq 'server did not observe a cursor X change while the client was playing' "artifacts/mutations/$mutation.log" ;;
               zero-fast-prediction-offset)
                 grep -Fq 'did not produce expected local prediction offset' "artifacts/mutations/$mutation.log" ;;
               round-fast-offset-down|drop-saiko-plus-extra-tick)

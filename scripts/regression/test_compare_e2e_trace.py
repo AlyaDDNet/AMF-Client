@@ -109,6 +109,15 @@ class LiveTraceMutationTest(unittest.TestCase):
 		with self.assertRaises(TraceContractError):
 			project_trace(trace)
 
+	def test_detects_cursor_x_loss_even_if_vertical_aim_changes(self) -> None:
+		trace = valid_trace()
+		for index, item in enumerate(trace["inputs"]):
+			if item["client_id"] == 0:
+				item["target_x"] = 1
+				item["target_y"] = index * 10
+		with self.assertRaisesRegex(TraceContractError, "cursor X change"):
+			project_trace(trace)
+
 	def test_detects_missing_internal_prediction_observations(self) -> None:
 		trace = valid_trace()
 		trace["prediction"] = []

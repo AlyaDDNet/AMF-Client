@@ -156,9 +156,9 @@ def project_trace(trace: dict) -> dict:
 			raise TraceContractError(f"released input state missing for connection {client_id}: {states[-1]}")
 		if not any(state[4] == 2 for state in states):
 			raise TraceContractError(f"weapon-selection input missing for connection {client_id}: {states}")
-		targets = {(item["target_x"], item["target_y"]) for item in inputs if item["client_id"] == client_id}
-		if len(targets) < 2:
-			raise TraceContractError(f"the actual client input events did not produce a cursor/aim change for connection {client_id}")
+		target_x_values = {item["target_x"] for item in inputs if item["client_id"] == client_id}
+		if len(target_x_values) < 2:
+			raise TraceContractError(f"the actual client input events did not produce a cursor X change for connection {client_id}")
 		input_states[str(client_id)] = states
 
 	motion = trace.get("motion")

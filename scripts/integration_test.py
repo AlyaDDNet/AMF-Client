@@ -1163,9 +1163,9 @@ def amf_live_client_server_trace(test_env):
 			raise AssertionError(f"server did not observe the weapon-switch input for connection {client_id}: {states}")
 		if states[-1]["direction"] != 0 or states[-1]["jump"] != 0 or states[-1]["hook"] != 0:
 			raise AssertionError(f"server did not observe released controls for connection {client_id}: {states[-1]}")
-		targets = {(item["target_x"], item["target_y"]) for item in states}
-		if len(targets) < 2:
-			raise AssertionError(f"server did not observe a cursor/aim change while the client was playing on connection {client_id}: {states}")
+		target_x_values = {item["target_x"] for item in states}
+		if len(target_x_values) < 2:
+			raise AssertionError(f"server did not observe a cursor X change while the client was playing on connection {client_id}: {states}")
 
 	position_ids = {item["client_id"] for item in trace["positions"]}
 	if not {0, 1}.issubset(position_ids):
