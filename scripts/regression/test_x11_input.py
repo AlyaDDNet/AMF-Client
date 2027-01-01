@@ -16,7 +16,7 @@ class X11InputTest(unittest.TestCase):
 
 		move_pointer_relative(-320, 0)
 
-		self.assertEqual(run.call_args.args[0], ["xdotool", "mousemove_relative", "--sync", "--", "-320", "0"])
+		self.assertEqual(run.call_args.args[0], ["xdotool", "mousemove_relative", "--", "-320", "0"])
 
 	@patch("x11_input.subprocess.run")
 	def test_failure_contains_xdotool_diagnostic(self, run: Mock) -> None:

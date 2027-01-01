@@ -13,7 +13,7 @@ class X11InputError(RuntimeError):
 def move_pointer_relative(delta_x: int, delta_y: int) -> None:
 	"""Move the pointer, delimiting negative coordinates from xdotool options."""
 	result = subprocess.run(
-		["xdotool", "mousemove_relative", "--sync", "--", str(delta_x), str(delta_y)],
+		["xdotool", "mousemove_relative", "--", str(delta_x), str(delta_y)],
 		check=False,
 		capture_output=True,
 		text=True,
