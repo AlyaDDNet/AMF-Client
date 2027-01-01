@@ -4117,6 +4117,7 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     predicted_events_test.cpp
     prng_test.cpp
     raw_snapshot_adapter_test.cpp
+    regression_behavior_trace_test.cpp
     replace_words_test.cpp
     score_test.cpp
     secure_random_test.cpp

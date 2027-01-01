@@ -1,0 +1,118 @@
+{
+  "baseline_commit": "eef9be9096ccea622951d28d7ad2dff9856ca6d7",
+  "baseline_tag": "v2.1.1",
+  "platform": "windows-x64",
+  "build_config": "Release",
+  "compiler": "MSVC 19.44.35207",
+  "runner_sha256": "82C010858B6C70C55BBD8BE234FC2459B0D830A580C6BDE0642F87D0A8D21BDB",
+  "unit_tests_passed": 1624,
+  "unit_tests_skipped": 4,
+  "unit_tests_disabled": 3,
+  "runner_exit_code": 0,
+  "trace": {
+    "schema": 1,
+    "fast_input": {
+      "reset": [
+        false,
+        false
+      ],
+      "refresh": [
+        true,
+        false
+      ],
+      "repredict": [
+        false,
+        true
+      ]
+    },
+    "aspect_ratio": {
+      "effective": 1.6,
+      "game_nohud": [
+        true,
+        false
+      ],
+      "cursor_delta": [
+        8.333333,
+        -8.333333
+      ]
+    },
+    "music_player": {
+      "expanded_height": 35.5,
+      "frames": [
+        [
+          700.0,
+          374.0,
+          200.0,
+          40.0
+        ],
+        [
+          645.0,
+          365.0,
+          310.0,
+          58.0
+        ],
+        [
+          590.0,
+          356.0,
+          420.0,
+          76.0
+        ]
+      ],
+      "curtain": [
+        590.0,
+        374.0,
+        420.0,
+        76.0
+      ]
+    },
+    "impact": {
+      "checkpoint": [
+        true,
+        false
+      ],
+      "remove_expired": [
+        true,
+        false
+      ]
+    },
+    "presence": {
+      "publish": [
+        true,
+        false
+      ],
+      "lease": [
+        true,
+        false
+      ]
+    },
+    "network_metadata": {
+      "messages": [
+        [
+          65543,
+          "2.1.1 built on Jan 1 2027, 01:02:03"
+        ],
+        [
+          65542,
+          "2.1.1 built on Jan 1 2027, 01:02:03"
+        ],
+        [
+          65544,
+          "123456789"
+        ]
+      ],
+      "payload_hex": [
+        "322e312e31206275696c74206f6e204a616e203120323032372c2030313a30323a303300",
+        "322e312e31206275696c74206f6e204a616e203120323032372c2030313a30323a303300",
+        "31323334353637383900"
+      ],
+      "payload_roundtrip": [
+        true,
+        true,
+        true
+      ],
+      "clientver": "AMF Client 2.1.1 (0123456789abcdef0123456789abcdef)",
+      "clientver_packet_hex": "0102030405060708090a0b0c0d0e0f10b5b802414d4620436c69656e7420322e312e31202830313233343536373839616263646566303132333435363738396162636465662900",
+      "clientver_roundtrip": true
+    }
+  }
+}

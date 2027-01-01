@@ -316,6 +316,14 @@ jobs:
         cd fancy
         ${{ matrix.cmake-path }}cmake -E env ${{ matrix.gtest-env }} ${{ matrix.cmake-path }}cmake --build . --config RelWithDebInfo --target run_tests_verbose
 
+    - name: Check reviewed AMF regression baseline
+      if: contains(matrix.name, 'fancy')
+      run: |
+        python3 scripts/regression/test_regression_tools.py
+        python3 scripts/regression/check_build_revision.py --generated fancy/src/generated/git_revision.cpp
+        python3 scripts/regression/check_behavior_golden.py --testrunner fancy/testrunner --cwd fancy
+        python3 scripts/regression/mutation_probe.py
+
     - name: Run fancy server
       if: contains(matrix.name, 'fancy')
       run: |
