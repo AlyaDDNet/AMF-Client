@@ -942,9 +942,9 @@ def amf_live_client_server_trace(test_env):
 
 	client.command("cl_dummy 0")
 	client.command("dummy_disconnect")
-	server.wait_for_log_prefix("server: player has left the game", timeout=10)
+	server.wait_for_log_prefix("server: client dropped. cid=1", timeout=10)
 	client.command("disconnect")
-	server.wait_for_log_prefix("server: player has left the game", timeout=10)
+	server.wait_for_log_prefix("server: client dropped. cid=0", timeout=10)
 	sleep(0.25)
 	client.command(f"connect localhost:{server.port}")
 	server.wait_for_log_prefix("server: player has entered the game", timeout=10)
