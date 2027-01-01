@@ -139,8 +139,8 @@ def project_trace(trace: dict) -> dict:
 	inputs = trace.get("inputs")
 	if not isinstance(inputs, list):
 		raise TraceContractError("missing server-applied input history")
-	input_states = {}
-	for client_id, direction in ((0, -1), (1, 1)):
+	input_channel_values = {}
+	for client_id, direction in ((0, 1), (1, -1)):
 		states = [(item["direction"], item["jump"], item["fire"], item["hook"], item["wanted_weapon"], item["next_weapon"], item["previous_weapon"]) for item in inputs if item["client_id"] == client_id]
 		states = [state for index, state in enumerate(states) if index == 0 or state != states[index - 1]]
 		if not states:
@@ -154,13 +154,24 @@ def project_trace(trace: dict) -> dict:
 		target_x_values = {item["target_x"] for item in inputs if item["client_id"] == client_id}
 		if len(target_x_values) < 2:
 			raise TraceContractError(f"the actual client input events did not produce a cursor X change for connection {client_id}")
-		input_states[str(client_id)] = states
+		input_channel_values[str(client_id)] = {
+			"direction_values": sorted({state[0] for state in states}),
+			"jump_values": sorted({state[1] for state in states}),
+			"fire_counter_values": sorted({state[2] for state in states}),
+			"hook_values": sorted({state[3] for state in states}),
+			"wanted_weapon_values": sorted({state[4] for state in states}),
+			"next_weapon_values": sorted({state[5] for state in states}),
+			"previous_weapon_values": sorted({state[6] for state in states}),
+			"target_x_values": sorted(target_x_values),
+			"full_control_chord_observed": True,
+			"released_controls_observed": True,
+		}
 
 	motion = trace.get("motion")
 	if not isinstance(motion, dict):
 		raise TraceContractError("missing server position result for the controlled movement phases")
 	motion_signs = {}
-	for client_id, direction in ((0, -1), (1, 1)):
+	for client_id, direction in ((0, 1), (1, -1)):
 		item = motion.get(str(client_id), motion.get(client_id))
 		if not isinstance(item, dict) or item.get("direction") != direction:
 			raise TraceContractError(f"movement direction summary missing for connection {client_id}: {item}")
@@ -187,7 +198,7 @@ def project_trace(trace: dict) -> dict:
 		"metadata_flags_vital": True,
 		"build_payload_shape": ["2.1.1 built on <11-char compiler date>, <HH:MM:SS>" for _ in sessions],
 		"exe_sizes_positive_and_live_checked": True,
-		"input_states": input_states,
+		"input_channel_values": input_channel_values,
 		"aim_changed": {"0": True, "1": True},
 		"motion_signs": motion_signs,
 	}

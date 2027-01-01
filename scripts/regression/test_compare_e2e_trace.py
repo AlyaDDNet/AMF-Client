@@ -74,14 +74,14 @@ def valid_trace() -> dict:
 		],
 		"inputs": [
 			{"client_id": 0, "direction": 0, "target_x": -100, "target_y": 0, "jump": 0, "fire": 0, "hook": 0, "wanted_weapon": 0, "next_weapon": 0, "previous_weapon": 0},
-			{"client_id": 0, "direction": -1, "target_x": -100, "target_y": 0, "jump": 1, "fire": 1, "hook": 1, "wanted_weapon": 2, "next_weapon": 0, "previous_weapon": 0},
+			{"client_id": 0, "direction": 1, "target_x": -100, "target_y": 0, "jump": 1, "fire": 1, "hook": 1, "wanted_weapon": 2, "next_weapon": 0, "previous_weapon": 0},
 			{"client_id": 0, "direction": 0, "target_x": 100, "target_y": 0, "jump": 0, "fire": 1, "hook": 0, "wanted_weapon": 0, "next_weapon": 0, "previous_weapon": 0},
 			{"client_id": 1, "direction": 0, "target_x": -100, "target_y": 0, "jump": 0, "fire": 0, "hook": 0, "wanted_weapon": 0, "next_weapon": 0, "previous_weapon": 0},
-			{"client_id": 1, "direction": 1, "target_x": -100, "target_y": 0, "jump": 1, "fire": 1, "hook": 1, "wanted_weapon": 2, "next_weapon": 0, "previous_weapon": 0},
+			{"client_id": 1, "direction": -1, "target_x": -100, "target_y": 0, "jump": 1, "fire": 1, "hook": 1, "wanted_weapon": 2, "next_weapon": 0, "previous_weapon": 0},
 			{"client_id": 1, "direction": 0, "target_x": 100, "target_y": 0, "jump": 0, "fire": 1, "hook": 0, "wanted_weapon": 0, "next_weapon": 0, "previous_weapon": 0},
 		],
 		"joins": [0, 1, 0],
-		"motion": {"0": {"direction": -1, "delta_x": -40}, "1": {"direction": 1, "delta_x": 42}},
+		"motion": {"0": {"direction": 1, "delta_x": 40}, "1": {"direction": -1, "delta_x": -42}},
 	}
 
 
@@ -115,9 +115,27 @@ class LiveTraceMutationTest(unittest.TestCase):
 
 	def test_detects_direction_or_position_regression(self) -> None:
 		trace = valid_trace()
-		trace["motion"]["0"]["delta_x"] = 40
+		trace["motion"]["0"]["delta_x"] = -40
 		with self.assertRaises(TraceContractError):
 			project_trace(trace)
+
+	def test_detects_reversed_main_or_dummy_direction(self) -> None:
+		for client_id, input_index, reversed_direction in ((0, 1, -1), (1, 4, 1)):
+			with self.subTest(client_id=client_id):
+				trace = valid_trace()
+				trace["inputs"][input_index]["direction"] = reversed_direction
+				with self.assertRaisesRegex(TraceContractError, "combined Direction/Jump/Fire/Hook state"):
+					project_trace(trace)
+
+	def test_compares_input_channels_independently_of_network_tick_grouping(self) -> None:
+		baseline = valid_trace()
+		candidate = copy.deepcopy(baseline)
+		candidate["inputs"][1:1] = [
+			{"client_id": 0, "direction": 1, "target_x": -100, "target_y": 0, "jump": 0, "fire": 0, "hook": 0, "wanted_weapon": 0, "next_weapon": 0, "previous_weapon": 0},
+			{"client_id": 0, "direction": 1, "target_x": -100, "target_y": 0, "jump": 1, "fire": 0, "hook": 0, "wanted_weapon": 0, "next_weapon": 0, "previous_weapon": 0},
+		]
+		self.assertNotEqual(baseline["inputs"], candidate["inputs"])
+		self.assertEqual(project_trace(baseline), project_trace(candidate))
 
 	def test_detects_real_revision_mismatch(self) -> None:
 		trace = copy.deepcopy(valid_trace())
