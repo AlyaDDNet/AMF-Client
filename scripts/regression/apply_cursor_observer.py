@@ -15,7 +15,7 @@ ANCHOR = "\tm_aMousePos[g_Config.m_ClDummy] += vec2(x, y) * Factor;\n"
 OBSERVER = """
 #if defined(AMF_REGRESSION_TRACE)
 	// Test-only observation after normal cursor processing. It does not mutate state.
-	log_info("regression-cursor", "tee=%d dx=%.3f dy=%.3f mouse_x=%.3f mouse_y=%.3f state=%d",
+	dbg_msg("regression-cursor", "tee=%d dx=%.3f dy=%.3f mouse_x=%.3f mouse_y=%.3f state=%d",
 		g_Config.m_ClDummy, x, y, m_aMousePos[g_Config.m_ClDummy].x, m_aMousePos[g_Config.m_ClDummy].y, Client()->State());
 #endif
 """

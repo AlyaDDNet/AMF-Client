@@ -23,6 +23,8 @@ class CursorObserverPatchTest(unittest.TestCase):
 			text = path.read_text(encoding="utf-8")
 			self.assertEqual(text.count("regression-cursor"), 1)
 			self.assertIn("#if defined(AMF_REGRESSION_TRACE)", text)
+			self.assertIn('dbg_msg("regression-cursor"', text)
+			self.assertNotIn('log_info("regression-cursor"', text)
 			self.assertIn("mouse_x=%.3f mouse_y=%.3f", text)
 			self.assertIn("m_aMousePos[g_Config.m_ClDummy] += vec2(x, y) * Factor;\n\n#if", text)
 			with self.assertRaises(ObserverError):

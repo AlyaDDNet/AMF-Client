@@ -46,6 +46,18 @@ jobs:
       - name: Install Rust toolchain used by AMF
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Fingerprint native and Rust build toolchain
+        id: toolchain
+        run: |
+          set -euo pipefail
+          {
+            gcc --version | sed -n '1p'
+            cmake --version | sed -n '1p'
+            ninja --version
+            rustc --version
+            cargo --version
+          } | sha256sum | cut -c1-16 | xargs -I{} echo "fingerprint={}" >> "$GITHUB_OUTPUT"
+
       - name: Add matching compile-time-only observers to disposable source trees
         run: |
           python3 candidate-source/scripts/regression/apply_wire_observer.py \
@@ -59,29 +71,80 @@ jobs:
           python3 candidate-source/scripts/regression/apply_cursor_observer.py \
             --source candidate-source/src/game/client/components/controls.cpp
 
+      - name: Restore exact-input regression build cache
+        id: regression-build-cache
+        uses: actions/cache@v5
+        with:
+          path: |
+            build/baseline
+            build/candidate
+          key: amf-live-regression-v1-ubuntu24-${{ steps.toolchain.outputs.fingerprint }}-${{ hashFiles('.gitmodules', 'baseline-source/.gitmodules', 'baseline-source/CMakeLists.txt', 'baseline-source/cmake/**', 'baseline-source/src/**', 'baseline-source/datasrc/**', 'baseline-source/data/**', 'baseline-source/ddnet-libs/**', 'baseline-source/third_party/**', 'baseline-source/scripts/git_revision.py', 'baseline-source/Cargo.lock', 'baseline-source/rust-toolchain.toml', 'candidate-source/.gitmodules', 'candidate-source/CMakeLists.txt', 'candidate-source/cmake/**', 'candidate-source/src/**', 'candidate-source/datasrc/**', 'candidate-source/data/**', 'candidate-source/ddnet-libs/**', 'candidate-source/third_party/**', 'candidate-source/scripts/git_revision.py', 'candidate-source/Cargo.lock', 'candidate-source/rust-toolchain.toml', 'candidate-source/scripts/regression/apply_wire_observer.py', 'candidate-source/scripts/regression/apply_prediction_observer.py', 'candidate-source/scripts/regression/apply_cursor_observer.py', 'candidate-source/scripts/regression/e2e_build_config.sh') }}
+
       - name: Build baseline client and server with the test observer
         run: |
           set -euo pipefail
-          cmake -S baseline-source -B build/baseline -G Ninja \
-            -DCMAKE_BUILD_TYPE=Debug \
-            -DHEADLESS_CLIENT=OFF -DVULKAN=OFF -DDOWNLOAD_GTEST=OFF -DDEV=ON \
-            -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG="$GITHUB_WORKSPACE/build/baseline" \
-            -DCMAKE_C_FLAGS=--coverage \
-            -DCMAKE_CXX_FLAGS='--coverage -DAMF_REGRESSION_TRACE=1' \
-            -DCMAKE_EXE_LINKER_FLAGS=--coverage
+          source candidate-source/scripts/regression/e2e_build_config.sh
+          configure_amf_e2e_build "$GITHUB_WORKSPACE/baseline-source" "$GITHUB_WORKSPACE/build/baseline"
           cmake --build build/baseline --target game-client game-server --parallel 2
 
       - name: Build candidate client and server with the test observer
         run: |
           set -euo pipefail
-          cmake -S candidate-source -B build/candidate -G Ninja \
-            -DCMAKE_BUILD_TYPE=Debug \
-            -DHEADLESS_CLIENT=OFF -DVULKAN=OFF -DDOWNLOAD_GTEST=OFF -DDEV=ON \
-            -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG="$GITHUB_WORKSPACE/build/candidate" \
-            -DCMAKE_C_FLAGS=--coverage \
-            -DCMAKE_CXX_FLAGS='--coverage -DAMF_REGRESSION_TRACE=1' \
-            -DCMAKE_EXE_LINKER_FLAGS=--coverage
+          source candidate-source/scripts/regression/e2e_build_config.sh
+          configure_amf_e2e_build "$GITHUB_WORKSPACE/candidate-source" "$GITHUB_WORKSPACE/build/candidate"
           cmake --build build/candidate --target game-client game-server --parallel 2
+
+      - name: Verify cached build provenance before execution
+        env:
+          BUILD_CACHE_HIT: ${{ steps.regression-build-cache.outputs.cache-hit }}
+          TOOLCHAIN_FINGERPRINT: ${{ steps.toolchain.outputs.fingerprint }}
+        run: |
+          set -euo pipefail
+          python3 candidate-source/scripts/regression/check_build_revision.py \
+            --repository baseline-source --generated build/baseline/src/generated/git_revision.cpp
+          python3 candidate-source/scripts/regression/check_build_revision.py \
+            --repository candidate-source --generated build/candidate/src/generated/git_revision.cpp
+          mkdir -p artifacts
+          {
+            printf 'baseline_commit=%s\n' "$(git -C baseline-source rev-parse HEAD)"
+            printf 'candidate_commit=%s\n' "$(git -C candidate-source rev-parse HEAD)"
+            printf 'build_cache_hit=%s\n' "$BUILD_CACHE_HIT"
+            printf 'toolchain_fingerprint=%s\n' "$TOOLCHAIN_FINGERPRINT"
+            printf 'build_config_sha256=%s\n' "$(sha256sum candidate-source/scripts/regression/e2e_build_config.sh | cut -d ' ' -f 1)"
+            sha256sum \
+              baseline-source/src/engine/server/server.cpp \
+              baseline-source/src/game/client/gameclient.cpp \
+              baseline-source/src/game/client/components/controls.cpp \
+              candidate-source/src/engine/server/server.cpp \
+              candidate-source/src/game/client/gameclient.cpp \
+              candidate-source/src/game/client/components/controls.cpp
+          } > artifacts/build-provenance.txt
+          find build/baseline build/candidate -maxdepth 1 -type f -executable -print0 | sort -z | xargs -0 sha256sum > artifacts/build-binaries.sha256
+
+      - name: Run one live smoke scenario before the expanded matrix
+        env:
+          SDL_AUDIODRIVER: dummy
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/smoke
+          export AMF_REGRESSION_INPUT_MODE=1
+          export AMF_REGRESSION_SUBTICK_AIMING=0
+          for variant in baseline candidate; do
+            export HOME="$RUNNER_TEMP/amf-regression-smoke-$variant/home"
+            export XDG_CONFIG_HOME="$RUNNER_TEMP/amf-regression-smoke-$variant/config"
+            export XDG_DATA_HOME="$RUNNER_TEMP/amf-regression-smoke-$variant/data"
+            mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
+            xvfb-run -a -s '-screen 0 1280x800x24' \
+              python3 candidate-source/scripts/integration_test.py \
+                --show-full-output --keep-tmpdirs \
+                --require-regression-wire-trace \
+                --regression-trace-output "$GITHUB_WORKSPACE/artifacts/smoke/$variant.json" \
+                "$GITHUB_WORKSPACE/build/$variant" amf_live_client_server_trace
+          done
+          python3 candidate-source/scripts/regression/compare_e2e_trace.py \
+            --baseline artifacts/smoke/baseline.json \
+            --candidate artifacts/smoke/candidate.json
 
       - name: Run actual baseline client through local server
         env:
@@ -131,6 +194,7 @@ jobs:
 
       - name: Compare observed stable and candidate behavior
         run: |
+          set -euo pipefail
           python3 candidate-source/scripts/regression/compare_e2e_matrix.py \
             --baseline-dir artifacts/baseline \
             --candidate-dir artifacts/candidate \
