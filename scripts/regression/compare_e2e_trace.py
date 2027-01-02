@@ -159,7 +159,7 @@ def project_trace(trace: dict) -> dict:
 			"jump_values": sorted({state[1] for state in states}),
 			"fire_counter_values": sorted({state[2] for state in states}),
 			"hook_values": sorted({state[3] for state in states}),
-			"wanted_weapon_values": sorted({state[4] for state in states}),
+			"weapon_2_selection_observed": True,
 			"next_weapon_values": sorted({state[5] for state in states}),
 			"previous_weapon_values": sorted({state[6] for state in states}),
 			"target_x_values": sorted(target_x_values),

@@ -137,6 +137,19 @@ class LiveTraceMutationTest(unittest.TestCase):
 		self.assertNotEqual(baseline["inputs"], candidate["inputs"])
 		self.assertEqual(project_trace(baseline), project_trace(candidate))
 
+	def test_requires_weapon_two_but_preserves_unstable_intermediate_values(self) -> None:
+		baseline = valid_trace()
+		candidate = copy.deepcopy(baseline)
+		candidate["inputs"].insert(1, {"client_id": 0, "direction": 0, "target_x": -100, "target_y": 0, "jump": 0, "fire": 0, "hook": 0, "wanted_weapon": 5, "next_weapon": 0, "previous_weapon": 0})
+		self.assertEqual(project_trace(baseline), project_trace(candidate))
+
+		missing_weapon = copy.deepcopy(baseline)
+		for item in missing_weapon["inputs"]:
+			if item["client_id"] == 0:
+				item["wanted_weapon"] = 0
+		with self.assertRaisesRegex(TraceContractError, "weapon-selection input missing"):
+			project_trace(missing_weapon)
+
 	def test_detects_real_revision_mismatch(self) -> None:
 		trace = copy.deepcopy(valid_trace())
 		trace["metadata"][0]["version_string"] = "AMF Client 2.1.1 (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)"
