@@ -476,6 +476,34 @@ jobs:
             "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/baseline-source" "$GITHUB_WORKSPACE/candidate-source" \
             "$GITHUB_WORKSPACE/artifacts/stages/coverage"
 
+      - name: Capture strict GCOV diagnostics after a coverage failure
+        if: always() && steps.coverage-report.outcome == 'failure' && (github.event_name != 'workflow_dispatch' || inputs.stage == 'all' || inputs.stage == 'coverage')
+        run: |
+          set -u
+          diagnostic_dir=artifacts/stages/coverage
+          mkdir -p "$diagnostic_dir"
+          {
+            gcov --version
+            gcovr --version
+            for variant in baseline candidate; do
+              object_dir="$GITHUB_WORKSPACE/build/$variant"
+              source_dir="$GITHUB_WORKSPACE/$variant-source"
+              printf '\n=== %s verbose strict report ===\n' "$variant"
+              gcovr --verbose \
+                --root "$source_dir" \
+                --object-directory "$object_dir" \
+                --gcov-exclude-directories '.*CompilerId(C|CXX)$' \
+                --filter "$source_dir/src/" \
+                --branches --print-summary || true
+            done
+            printf '\n=== baseline checksum compilation records ===\n'
+            ls -l \
+              "$GITHUB_WORKSPACE/build/baseline/CMakeFiles/game-client.dir/src/generated/checksum.cpp.gcno" \
+              "$GITHUB_WORKSPACE/build/baseline/CMakeFiles/game-client.dir/src/generated/checksum.cpp.gcda" || true
+            gcov --verbose --branch-probabilities --branch-counts \
+              "$GITHUB_WORKSPACE/build/baseline/CMakeFiles/game-client.dir/src/generated/checksum.cpp.gcno" || true
+          } 2>&1 | tee "$diagnostic_dir/gcov-diagnostics.log"
+
       - name: Write coverage-stage evidence
         id: coverage-evidence
         if: (github.event_name != 'workflow_dispatch' || inputs.stage == 'all' || inputs.stage == 'coverage') && steps.coverage-report.outcome == 'success'
