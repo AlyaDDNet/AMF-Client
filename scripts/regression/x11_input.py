@@ -13,7 +13,7 @@ class X11InputError(RuntimeError):
 def move_pointer_to_window(window_id: str, x: int, y: int) -> None:
 	"""Set a deterministic starting pointer position relative to an X11 window."""
 	result = subprocess.run(
-		["xdotool", "mousemove", "--sync", "--window", str(window_id), str(x), str(y)],
+		["xdotool", "mousemove", "--window", str(window_id), str(x), str(y)],
 		check=False,
 		capture_output=True,
 		text=True,

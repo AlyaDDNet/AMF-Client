@@ -16,7 +16,7 @@ class X11InputTest(unittest.TestCase):
 
 		move_pointer_to_window("1234", 400, 300)
 
-		self.assertEqual(run.call_args.args[0], ["xdotool", "mousemove", "--sync", "--window", "1234", "400", "300"])
+		self.assertEqual(run.call_args.args[0], ["xdotool", "mousemove", "--window", "1234", "400", "300"])
 
 	@patch("x11_input.subprocess.run")
 	def test_absolute_pointer_failure_contains_xdotool_diagnostic(self, run: Mock) -> None:
