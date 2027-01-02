@@ -28,6 +28,7 @@ class MutationEvidenceTest(unittest.TestCase):
 
 	def _identity(self, **overrides: str) -> dict[str, str]:
 		inputs = {
+			"mutation_name": "test-mutant",
 			"build_cache_key": "build-v1",
 			"scenario_sha256": "scenario-v1",
 			"mutator_sha256": "mutator-v1",
@@ -53,6 +54,7 @@ class MutationEvidenceTest(unittest.TestCase):
 		original = self._identity()
 		changed_spec = {**self.spec, "expected_failure": "different failure"}
 		changed = mutation_identity(
+			mutation_name="test-mutant",
 			build_cache_key="build-v1",
 			scenario_sha256="scenario-v1",
 			mutator_sha256="mutator-v1",
@@ -64,6 +66,12 @@ class MutationEvidenceTest(unittest.TestCase):
 		self.assertNotEqual(original["input_key"], changed["input_key"])
 		(self.root / "src" / "controls.cpp").write_text("changed source", encoding="utf-8")
 		self.assertNotEqual(original["input_key"], self._identity()["input_key"])
+
+	def test_identical_source_and_contract_still_have_distinct_mutant_keys(self) -> None:
+		first = self._identity(mutation_name="drop-amf-identity")
+		second = self._identity(mutation_name="reverse-amf-metadata-order")
+
+		self.assertNotEqual(first["input_key"], second["input_key"])
 
 	def test_only_intact_killed_result_with_matching_inputs_can_be_reused(self) -> None:
 		identity = self._identity()

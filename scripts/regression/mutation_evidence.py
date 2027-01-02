@@ -21,6 +21,7 @@ def canonical_sha256(value: object) -> str:
 
 def mutation_identity(
 	*,
+	mutation_name: str,
 	build_cache_key: str,
 	scenario_sha256: str,
 	mutator_sha256: str,
@@ -29,6 +30,8 @@ def mutation_identity(
 	spec: dict[str, str],
 	source_root: Path,
 ) -> dict[str, str]:
+	if not mutation_name:
+		raise MutationEvidenceError("mutation name must not be empty")
 	source_path = spec["source_path"]
 	source = source_root / source_path
 	if not source.is_file():
@@ -36,6 +39,7 @@ def mutation_identity(
 	source_sha256 = hashlib.sha256(source.read_bytes()).hexdigest()
 	spec_sha256 = canonical_sha256(spec)
 	fields = (
+		mutation_name,
 		build_cache_key,
 		scenario_sha256,
 		mutator_sha256,
@@ -125,6 +129,7 @@ def main() -> int:
 			if args.mutation not in specs:
 				raise MutationEvidenceError(f"unknown mutation: {args.mutation}")
 			identity = mutation_identity(
+				mutation_name=args.mutation,
 				build_cache_key=args.build_cache_key,
 				scenario_sha256=args.scenario_sha256,
 				mutator_sha256=args.mutator_sha256,
