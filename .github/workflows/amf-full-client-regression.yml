@@ -382,9 +382,21 @@ jobs:
             echo 'the 40-session matrix produced no GCOV counter files' >&2
             exit 1
           fi
+          gcno_files=()
+          gcov_input_files=()
+          for gcda_file in "${gcda_files[@]}"; do
+            gcno_file="${gcda_file%.gcda}.gcno"
+            if [[ ! -f "$gcno_file" ]]; then
+              echo "GCOV notes file is missing for matrix counter file: $gcda_file" >&2
+              exit 1
+            fi
+            gcno_files+=("$gcno_file")
+            gcov_input_files+=("$gcda_file" "$gcno_file")
+          done
           sha256sum "${gcda_files[@]}" > "$stage_dir/gcda-sha256.txt"
+          sha256sum "${gcno_files[@]}" > "$stage_dir/gcno-sha256.txt"
           tar --null --create --gzip --file="$stage_dir/coverage-data.tar.gz" \
-            --files-from=<(printf '%s\0' "${gcda_files[@]}")
+            --files-from=<(printf '%s\0' "${gcov_input_files[@]}")
           python3 candidate-source/scripts/regression/stage_evidence.py write \
             --root candidate-source \
             --manifest "$stage_dir/stage-provenance.txt" \
@@ -453,12 +465,14 @@ jobs:
             --workflow-file .github/workflows/amf-full-client-regression.yml
           tar --extract --gzip --file="$evidence_dir/coverage-data.tar.gz" --directory="$GITHUB_WORKSPACE"
           (cd "$GITHUB_WORKSPACE" && sha256sum -c "$evidence_dir/gcda-sha256.txt")
+          (cd "$GITHUB_WORKSPACE" && sha256sum -c "$evidence_dir/gcno-sha256.txt")
           mkdir -p artifacts/stages/coverage
           cp -- "$evidence_dir/stage-provenance.txt" artifacts/stages/coverage/parent-matrix-stage-provenance.txt
           if [[ -f "$evidence_dir/parent-smoke-stage-provenance.txt" ]]; then
             cp -- "$evidence_dir/parent-smoke-stage-provenance.txt" artifacts/stages/coverage/parent-smoke-stage-provenance.txt
           fi
           cp -- "$evidence_dir/gcda-sha256.txt" artifacts/stages/coverage/
+          cp -- "$evidence_dir/gcno-sha256.txt" artifacts/stages/coverage/
 
       - name: Measure product-source coverage from the real client/server matrix
         id: coverage-report
