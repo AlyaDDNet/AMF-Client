@@ -11,9 +11,23 @@ on:
         options:
           - all
           - smoke
+          - matrix
+          - coverage
+          - mutations
         default: all
+      evidence_run_id:
+        description: Successful run ID for the immediately preceding stage when running a stage by itself
+        type: string
+        required: false
+        default: ''
+      mutation_resume_run_id:
+        description: Prior completed mutation-stage run ID whose unchanged mutant results may be reused
+        type: string
+        required: false
+        default: ''
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -119,8 +133,10 @@ jobs:
           cmake --build build/candidate --target game-client game-server --parallel 2
 
       - name: Verify cached build provenance before execution
+        id: build-provenance
         env:
           BUILD_CACHE_HIT: ${{ steps.regression-build-cache.outputs.cache-hit }}
+          REGRESSION_BUILD_CACHE_KEY: ${{ steps.regression-build-cache-key.outputs.key }}
           TOOLCHAIN_FINGERPRINT: ${{ steps.toolchain.outputs.fingerprint }}
         run: |
           set -euo pipefail
@@ -140,6 +156,7 @@ jobs:
             printf 'baseline_commit=%s\n' "$(git -C baseline-source rev-parse HEAD)"
             printf 'candidate_commit=%s\n' "$(git -C candidate-source rev-parse HEAD)"
             printf 'build_cache_hit=%s\n' "$BUILD_CACHE_HIT"
+            printf 'build_cache_key=%s\n' "$REGRESSION_BUILD_CACHE_KEY"
             printf 'toolchain_fingerprint=%s\n' "$TOOLCHAIN_FINGERPRINT"
             printf 'build_config_sha256=%s\n' "$(sha256sum candidate-source/scripts/regression/e2e_build_config.sh | cut -d ' ' -f 1)"
             sha256sum \
@@ -151,6 +168,24 @@ jobs:
               candidate-source/src/game/client/components/controls.cpp
           } > artifacts/build-provenance.txt
           find build/baseline build/candidate -maxdepth 1 -type f -executable -print0 | sort -z | xargs -0 sha256sum > artifacts/build-binaries.sha256
+          fingerprint_args=(
+            --root candidate-source
+            --scenario-file scripts/integration_test.py
+            --scenario-file scripts/regression/compare_e2e_trace.py
+            --scenario-file scripts/regression/compare_e2e_matrix.py
+            --scenario-file scripts/regression/stage_evidence.py
+            --scenario-file scripts/regression/x11_input.py
+            --scenario-file scripts/regression/run_coverage_report.sh
+            --instrumentation-file scripts/regression/apply_wire_observer.py
+            --instrumentation-file scripts/regression/apply_prediction_observer.py
+            --instrumentation-file scripts/regression/apply_cursor_observer.py
+            --instrumentation-file scripts/regression/e2e_build_config.sh
+            --workflow-file .github/workflows/amf-full-client-regression.yml
+          )
+          python3 candidate-source/scripts/regression/stage_evidence.py fingerprint "${fingerprint_args[@]}" | tee artifacts/stage-fingerprints.txt
+          grep -E '^(scenario|instrumentation|workflow)_sha256=' artifacts/stage-fingerprints.txt | while IFS='=' read -r name value; do
+            printf '%s=%s\n' "$name" "$value" >> "$GITHUB_OUTPUT"
+          done
 
       - name: Save verified client/server build cache before live tests
         if: steps.regression-build-cache.outputs.cache-hit != 'true'
@@ -162,6 +197,7 @@ jobs:
           key: ${{ steps.regression-build-cache-key.outputs.key }}
 
       - name: Run one live smoke scenario before the expanded matrix
+        id: live-smoke
         if: github.event_name != 'workflow_dispatch' || inputs.stage == 'all' || inputs.stage == 'smoke'
         env:
           SDL_AUDIODRIVER: dummy
@@ -187,8 +223,86 @@ jobs:
             --baseline artifacts/smoke/baseline.json \
             --candidate artifacts/smoke/candidate.json
 
+      - name: Write smoke-stage input evidence
+        if: steps.live-smoke.outcome == 'success' && (github.event_name != 'workflow_dispatch' || inputs.stage == 'all' || inputs.stage == 'smoke')
+        env:
+          REGRESSION_BUILD_CACHE_KEY: ${{ steps.regression-build-cache-key.outputs.key }}
+          TOOLCHAIN_FINGERPRINT: ${{ steps.toolchain.outputs.fingerprint }}
+        run: |
+          set -euo pipefail
+          python3 candidate-source/scripts/regression/stage_evidence.py write \
+            --root candidate-source \
+            --manifest artifacts/stages/smoke/stage-provenance.txt \
+            --stage smoke --result passed \
+            --baseline-commit eef9be9096ccea622951d28d7ad2dff9856ca6d7 \
+            --candidate-commit "$GITHUB_SHA" \
+            --build-cache-key "$REGRESSION_BUILD_CACHE_KEY" \
+            --toolchain-fingerprint "$TOOLCHAIN_FINGERPRINT" \
+            --scenario-file scripts/integration_test.py \
+            --scenario-file scripts/regression/compare_e2e_trace.py \
+            --scenario-file scripts/regression/compare_e2e_matrix.py \
+            --scenario-file scripts/regression/stage_evidence.py \
+            --scenario-file scripts/regression/x11_input.py \
+            --scenario-file scripts/regression/run_coverage_report.sh \
+            --instrumentation-file scripts/regression/apply_wire_observer.py \
+            --instrumentation-file scripts/regression/apply_prediction_observer.py \
+            --instrumentation-file scripts/regression/apply_cursor_observer.py \
+            --instrumentation-file scripts/regression/e2e_build_config.sh \
+            --workflow-file .github/workflows/amf-full-client-regression.yml
+          cp -- artifacts/smoke/baseline.json artifacts/stages/smoke/
+          cp -- artifacts/smoke/candidate.json artifacts/stages/smoke/
+
+      - name: Upload successful smoke-stage evidence
+        if: steps.live-smoke.outcome == 'success' && (github.event_name != 'workflow_dispatch' || inputs.stage == 'all' || inputs.stage == 'smoke')
+        uses: actions/upload-artifact@v6
+        with:
+          name: amf-regression-smoke
+          path: artifacts/stages/smoke/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Download and verify preceding smoke-stage evidence
+        if: github.event_name == 'workflow_dispatch' && inputs.stage == 'matrix'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVIDENCE_RUN_ID: ${{ inputs.evidence_run_id }}
+          REGRESSION_BUILD_CACHE_KEY: ${{ steps.regression-build-cache-key.outputs.key }}
+          TOOLCHAIN_FINGERPRINT: ${{ steps.toolchain.outputs.fingerprint }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$EVIDENCE_RUN_ID" ]]; then
+            echo 'matrix stage requires evidence_run_id from a successful smoke stage' >&2
+            exit 1
+          fi
+          # A later stage may have failed after the smoke artifact was uploaded.
+          # The passed manifest and exact input fingerprints below are authoritative.
+          evidence_dir="$RUNNER_TEMP/amf-smoke-evidence"
+          mkdir -p "$evidence_dir"
+          gh run download "$EVIDENCE_RUN_ID" --repo "$GITHUB_REPOSITORY" --name amf-regression-smoke --dir "$evidence_dir"
+          python3 candidate-source/scripts/regression/stage_evidence.py verify \
+            --root candidate-source \
+            --manifest "$evidence_dir/stage-provenance.txt" \
+            --stage smoke \
+            --baseline-commit eef9be9096ccea622951d28d7ad2dff9856ca6d7 \
+            --candidate-commit "$GITHUB_SHA" \
+            --build-cache-key "$REGRESSION_BUILD_CACHE_KEY" \
+            --toolchain-fingerprint "$TOOLCHAIN_FINGERPRINT" \
+            --scenario-file scripts/integration_test.py \
+            --scenario-file scripts/regression/compare_e2e_trace.py \
+            --scenario-file scripts/regression/compare_e2e_matrix.py \
+            --scenario-file scripts/regression/stage_evidence.py \
+            --scenario-file scripts/regression/x11_input.py \
+            --scenario-file scripts/regression/run_coverage_report.sh \
+            --instrumentation-file scripts/regression/apply_wire_observer.py \
+            --instrumentation-file scripts/regression/apply_prediction_observer.py \
+            --instrumentation-file scripts/regression/apply_cursor_observer.py \
+            --instrumentation-file scripts/regression/e2e_build_config.sh \
+            --workflow-file .github/workflows/amf-full-client-regression.yml
+          mkdir -p artifacts/stages/matrix
+          cp -- "$evidence_dir/stage-provenance.txt" artifacts/stages/matrix/parent-smoke-stage-provenance.txt
+
       - name: Run actual baseline client through local server
-        if: github.event_name != 'workflow_dispatch' || inputs.stage == 'all'
+        if: github.event_name != 'workflow_dispatch' || inputs.stage == 'all' || inputs.stage == 'matrix'
         env:
           SDL_AUDIODRIVER: dummy
           LIBGL_ALWAYS_SOFTWARE: '1'
@@ -212,7 +326,7 @@ jobs:
           done
 
       - name: Run actual candidate client through local server
-        if: github.event_name != 'workflow_dispatch' || inputs.stage == 'all'
+        if: github.event_name != 'workflow_dispatch' || inputs.stage == 'all' || inputs.stage == 'matrix'
         env:
           SDL_AUDIODRIVER: dummy
           LIBGL_ALWAYS_SOFTWARE: '1'
@@ -236,7 +350,7 @@ jobs:
           done
 
       - name: Compare observed stable and candidate behavior
-        if: github.event_name != 'workflow_dispatch' || inputs.stage == 'all'
+        if: github.event_name != 'workflow_dispatch' || inputs.stage == 'all' || inputs.stage == 'matrix'
         run: |
           set -euo pipefail
           python3 candidate-source/scripts/regression/compare_e2e_matrix.py \
@@ -247,133 +361,344 @@ jobs:
           printf '%s\n' 'eef9be9096ccea622951d28d7ad2dff9856ca6d7' > artifacts/baseline/source-commit.txt
           find artifacts/baseline artifacts/candidate -type f -name 'mode-*.json' -print0 | sort -z | xargs -0 sha256sum > artifacts/SHA256SUMS.txt
 
-      - name: Measure product-source coverage from the real client/server matrix
-        if: github.event_name != 'workflow_dispatch' || inputs.stage == 'all'
+      - name: Package passed matrix stage and exact coverage counters
+        id: matrix-evidence
+        if: github.event_name != 'workflow_dispatch' || inputs.stage == 'all' || inputs.stage == 'matrix'
+        env:
+          REGRESSION_BUILD_CACHE_KEY: ${{ steps.regression-build-cache-key.outputs.key }}
+          TOOLCHAIN_FINGERPRINT: ${{ steps.toolchain.outputs.fingerprint }}
         run: |
           set -euo pipefail
-          gcovr --version
-          gcovr \
-            --root "$GITHUB_WORKSPACE/baseline-source" \
-            --object-directory "$GITHUB_WORKSPACE/build/baseline" \
-            --gcov-exclude-directories '.*CompilerId(C|CXX)$' \
-            --filter "$GITHUB_WORKSPACE/baseline-source/src/" \
-            --branches --print-summary \
-            --xml-pretty --xml artifacts/baseline-coverage.xml \
-            --json-pretty --json artifacts/baseline-coverage.json \
-            2>&1 | tee artifacts/baseline-coverage.log
-          gcovr \
-            --root "$GITHUB_WORKSPACE/candidate-source" \
-            --object-directory "$GITHUB_WORKSPACE/build/candidate" \
-            --gcov-exclude-directories '.*CompilerId(C|CXX)$' \
-            --filter "$GITHUB_WORKSPACE/candidate-source/src/" \
-            --branches --print-summary \
-            --xml-pretty --xml artifacts/candidate-coverage.xml \
-            --json-pretty --json artifacts/candidate-coverage.json \
-            2>&1 | tee artifacts/candidate-coverage.log
-          {
-            printf '%s\n' '# Coverage parser observations' '' \
-              'Both test builds use GCC atomic profile-counter updates because the live matrix runs concurrent instrumented client threads. gcovr is left in strict mode and the workflow fails on malformed GCOV input. The full report logs are retained beside the XML and JSON reports.' '' \
-              'Observed parser warnings:'
-            grep -hE 'NegativeHits|negative hit|branch +[0-9]+ taken -[0-9]+' artifacts/baseline-coverage.log artifacts/candidate-coverage.log || printf '%s\n' 'None.'
-          } > artifacts/coverage-parser-observations.md
+          stage_dir=artifacts/stages/matrix
+          mkdir -p "$stage_dir"
+          cp -a artifacts/baseline artifacts/candidate "$stage_dir/"
+          cp -- artifacts/differential-summary.json artifacts/SHA256SUMS.txt "$stage_dir/"
+          cp -- artifacts/build-provenance.txt artifacts/build-binaries.sha256 "$stage_dir/"
+          if [[ -f artifacts/stages/smoke/stage-provenance.txt ]]; then
+            cp -- artifacts/stages/smoke/stage-provenance.txt "$stage_dir/parent-smoke-stage-provenance.txt"
+          fi
+          mapfile -d '' gcda_files < <(find build/baseline build/candidate -type f -name '*.gcda' -print0 | sort -z)
+          if [[ ${#gcda_files[@]} -eq 0 ]]; then
+            echo 'the 40-session matrix produced no GCOV counter files' >&2
+            exit 1
+          fi
+          sha256sum "${gcda_files[@]}" > "$stage_dir/gcda-sha256.txt"
+          tar --null --create --gzip --file="$stage_dir/coverage-data.tar.gz" \
+            --files-from=<(printf '%s\0' "${gcda_files[@]}")
+          python3 candidate-source/scripts/regression/stage_evidence.py write \
+            --root candidate-source \
+            --manifest "$stage_dir/stage-provenance.txt" \
+            --parent-manifest "$stage_dir/parent-smoke-stage-provenance.txt" \
+            --stage matrix --result passed \
+            --baseline-commit eef9be9096ccea622951d28d7ad2dff9856ca6d7 \
+            --candidate-commit "$GITHUB_SHA" \
+            --build-cache-key "$REGRESSION_BUILD_CACHE_KEY" \
+            --toolchain-fingerprint "$TOOLCHAIN_FINGERPRINT" \
+            --scenario-file scripts/integration_test.py \
+            --scenario-file scripts/regression/compare_e2e_trace.py \
+            --scenario-file scripts/regression/compare_e2e_matrix.py \
+            --scenario-file scripts/regression/stage_evidence.py \
+            --scenario-file scripts/regression/x11_input.py \
+            --scenario-file scripts/regression/run_coverage_report.sh \
+            --instrumentation-file scripts/regression/apply_wire_observer.py \
+            --instrumentation-file scripts/regression/apply_prediction_observer.py \
+            --instrumentation-file scripts/regression/apply_cursor_observer.py \
+            --instrumentation-file scripts/regression/e2e_build_config.sh \
+            --workflow-file .github/workflows/amf-full-client-regression.yml
 
-      - name: Prove the live gate rejects input and metadata regressions
-        if: github.event_name != 'workflow_dispatch' || inputs.stage == 'all'
+      - name: Upload successful matrix-stage evidence
+        if: steps.matrix-evidence.outcome == 'success' && (github.event_name != 'workflow_dispatch' || inputs.stage == 'all' || inputs.stage == 'matrix')
+        uses: actions/upload-artifact@v6
+        with:
+          name: amf-regression-matrix
+          path: artifacts/stages/matrix/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Download and verify matching matrix-stage evidence for coverage-only runs
+        if: github.event_name == 'workflow_dispatch' && inputs.stage == 'coverage'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVIDENCE_RUN_ID: ${{ inputs.evidence_run_id }}
+          REGRESSION_BUILD_CACHE_KEY: ${{ steps.regression-build-cache-key.outputs.key }}
+          TOOLCHAIN_FINGERPRINT: ${{ steps.toolchain.outputs.fingerprint }}
         run: |
           set -euo pipefail
-          mkdir -p artifacts/mutations
-          export AMF_REGRESSION_INPUT_MODE=1
-          export AMF_REGRESSION_SUBTICK_AIMING=0
-          for mutation in \
-            drop-hook-press \
-            drop-hook-release \
-            route-dummy-input-to-main \
-            freeze-cursor-x \
-            zero-fast-prediction-offset \
-            round-fast-offset-down \
-            drop-saiko-plus-extra-tick \
-            drop-amf-identity \
-            reverse-amf-metadata-order \
-            offset-clientver-string \
-            drop-input-packets; do
-            if [ "$mutation" = 'drop-saiko-plus-extra-tick' ]; then
-              export AMF_REGRESSION_INPUT_MODE=7
-            else
-              export AMF_REGRESSION_INPUT_MODE=1
+          if [[ -z "$EVIDENCE_RUN_ID" ]]; then
+            echo 'coverage stage requires evidence_run_id from a successful matrix stage' >&2
+            exit 1
+          fi
+          # Reuse this stage even if a later stage in its workflow run failed.
+          evidence_dir="$RUNNER_TEMP/amf-matrix-evidence"
+          mkdir -p "$evidence_dir"
+          gh run download "$EVIDENCE_RUN_ID" --repo "$GITHUB_REPOSITORY" --name amf-regression-matrix --dir "$evidence_dir"
+          python3 candidate-source/scripts/regression/stage_evidence.py verify \
+            --root candidate-source \
+            --manifest "$evidence_dir/stage-provenance.txt" \
+            --stage matrix \
+            --baseline-commit eef9be9096ccea622951d28d7ad2dff9856ca6d7 \
+            --candidate-commit "$GITHUB_SHA" \
+            --build-cache-key "$REGRESSION_BUILD_CACHE_KEY" \
+            --toolchain-fingerprint "$TOOLCHAIN_FINGERPRINT" \
+            --scenario-file scripts/integration_test.py \
+            --scenario-file scripts/regression/compare_e2e_trace.py \
+            --scenario-file scripts/regression/compare_e2e_matrix.py \
+            --scenario-file scripts/regression/stage_evidence.py \
+            --scenario-file scripts/regression/x11_input.py \
+            --scenario-file scripts/regression/run_coverage_report.sh \
+            --instrumentation-file scripts/regression/apply_wire_observer.py \
+            --instrumentation-file scripts/regression/apply_prediction_observer.py \
+            --instrumentation-file scripts/regression/apply_cursor_observer.py \
+            --instrumentation-file scripts/regression/e2e_build_config.sh \
+            --workflow-file .github/workflows/amf-full-client-regression.yml
+          tar --extract --gzip --file="$evidence_dir/coverage-data.tar.gz" --directory="$GITHUB_WORKSPACE"
+          (cd "$GITHUB_WORKSPACE" && sha256sum -c "$evidence_dir/gcda-sha256.txt")
+          mkdir -p artifacts/stages/coverage
+          cp -- "$evidence_dir/stage-provenance.txt" artifacts/stages/coverage/parent-matrix-stage-provenance.txt
+          if [[ -f "$evidence_dir/parent-smoke-stage-provenance.txt" ]]; then
+            cp -- "$evidence_dir/parent-smoke-stage-provenance.txt" artifacts/stages/coverage/parent-smoke-stage-provenance.txt
+          fi
+          cp -- "$evidence_dir/gcda-sha256.txt" artifacts/stages/coverage/
+
+      - name: Measure product-source coverage from the real client/server matrix
+        id: coverage-report
+        if: github.event_name != 'workflow_dispatch' || inputs.stage == 'all' || inputs.stage == 'coverage'
+        run: |
+          set -euo pipefail
+          if [[ -d artifacts/stages/matrix ]]; then
+            cp -- artifacts/stages/matrix/stage-provenance.txt artifacts/stages/coverage/parent-matrix-stage-provenance.txt
+            if [[ -f artifacts/stages/matrix/parent-smoke-stage-provenance.txt ]]; then
+              cp -- artifacts/stages/matrix/parent-smoke-stage-provenance.txt artifacts/stages/coverage/parent-smoke-stage-provenance.txt
             fi
-            source_path=''
-            case "$mutation" in
-              drop-hook-press|drop-hook-release|route-dummy-input-to-main|freeze-cursor-x) source_path='src/game/client/components/controls.cpp' ;;
-              zero-fast-prediction-offset|round-fast-offset-down|drop-saiko-plus-extra-tick) source_path='src/game/client/components/tclient/inputs.cpp' ;;
-              offset-clientver-string) source_path='src/engine/client/client.cpp' ;;
-              *) source_path='src/engine/client/client.cpp' ;;
-            esac
-            mutation_backup="$RUNNER_TEMP/amf-regression-mutation/$mutation/$source_path"
-            mkdir -p "$(dirname "$mutation_backup")"
-            cp -- "candidate-source/$source_path" "$mutation_backup"
-            find build/candidate -type f -name '*.gcda' -delete
-            if ! python3 candidate-source/scripts/regression/apply_product_mutation.py \
-              --source candidate-source --mutation "$mutation"; then
-              cp -- "$mutation_backup" "candidate-source/$source_path"
-              echo "Mutation patch failed; restored the exact instrumented source snapshot: $mutation" >&2
-              exit 1
-            fi
-            set +e
-            cmake --build build/candidate --target game-client game-server --parallel 2 \
-              > "artifacts/mutations/$mutation-build.log" 2>&1
-            build_status=$?
-            set -e
-            if [ "$build_status" -ne 0 ]; then
-              cp -- "$mutation_backup" "candidate-source/$source_path"
-              cat "artifacts/mutations/$mutation-build.log"
-              echo "Mutation $mutation did not compile; this is not a killed behavioral mutant."
-              exit 1
-            fi
-            export HOME="$RUNNER_TEMP/amf-regression-mutation/$mutation/home"
-            export XDG_CONFIG_HOME="$RUNNER_TEMP/amf-regression-mutation/$mutation/config"
-            export XDG_DATA_HOME="$RUNNER_TEMP/amf-regression-mutation/$mutation/data"
-            mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
-            set +e
-            xvfb-run -a -s '-screen 0 1280x800x24' \
-              python3 candidate-source/scripts/integration_test.py \
-                --show-full-output --keep-tmpdirs \
-                --require-regression-wire-trace \
-                --regression-trace-output "$GITHUB_WORKSPACE/artifacts/mutations/${mutation}-trace.json" \
-                "$GITHUB_WORKSPACE/build/candidate" amf_live_client_server_trace \
-              > "artifacts/mutations/$mutation.log" 2>&1
-            test_status=$?
-            set -e
-            cp -- "$mutation_backup" "candidate-source/$source_path"
-            cmake --build build/candidate --target game-client game-server --parallel 2 \
-              > "artifacts/mutations/$mutation-restore-build.log" 2>&1
-            if [ "$test_status" -eq 0 ]; then
-              echo "Mutation survived the full-client E2E gate: $mutation"
-              exit 1
-            fi
-            case "$mutation" in
-              drop-hook-press)
-                grep -Fq 'server wire capture did not contain the expected combined Input event' "artifacts/mutations/$mutation.log" ;;
-              drop-hook-release)
-                grep -Fq 'server did not observe released controls for connection' "artifacts/mutations/$mutation.log" ;;
-              route-dummy-input-to-main)
-                grep -Eq 'server wire capture did not contain the expected combined Input event for client 1|server (observed no player input|did not observe direction 1) for connection 1' "artifacts/mutations/$mutation.log" ;;
-              freeze-cursor-x)
-                grep -Fq 'server did not observe a cursor X change while the client was playing' "artifacts/mutations/$mutation.log" ;;
-              zero-fast-prediction-offset)
-                grep -Fq 'did not produce expected local prediction offset' "artifacts/mutations/$mutation.log" ;;
-              round-fast-offset-down|drop-saiko-plus-extra-tick)
-                grep -Fq 'did not produce expected local prediction offset' "artifacts/mutations/$mutation.log" ;;
-              offset-clientver-string)
-                grep -Fq 'server observed unexpected client version string' "artifacts/mutations/$mutation.log" ;;
-              drop-amf-identity)
-                grep -Fq 'AMF metadata messages were not received in the expected order' "artifacts/mutations/$mutation.log" ;;
-              reverse-amf-metadata-order)
-                grep -Fq 'AMF metadata messages were not received in the expected order' "artifacts/mutations/$mutation.log" ;;
-              drop-input-packets)
-                grep -Fq 'server wire capture did not contain the expected combined Input event' "artifacts/mutations/$mutation.log" ;;
-            esac
-            echo "KILLED: $mutation" | tee -a artifacts/mutations/results.txt
-          done
+          fi
+          bash candidate-source/scripts/regression/run_coverage_report.sh \
+            "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/baseline-source" "$GITHUB_WORKSPACE/candidate-source" \
+            "$GITHUB_WORKSPACE/artifacts/stages/coverage"
+
+      - name: Write coverage-stage evidence
+        id: coverage-evidence
+        if: (github.event_name != 'workflow_dispatch' || inputs.stage == 'all' || inputs.stage == 'coverage') && steps.coverage-report.outcome == 'success'
+        env:
+          REGRESSION_BUILD_CACHE_KEY: ${{ steps.regression-build-cache-key.outputs.key }}
+          TOOLCHAIN_FINGERPRINT: ${{ steps.toolchain.outputs.fingerprint }}
+        run: |
+          set -euo pipefail
+          parent=artifacts/stages/coverage/parent-matrix-stage-provenance.txt
+          if [[ ! -f "$parent" ]]; then
+            parent=artifacts/stages/matrix/stage-provenance.txt
+          fi
+          python3 candidate-source/scripts/regression/stage_evidence.py write \
+            --root candidate-source \
+            --manifest artifacts/stages/coverage/stage-provenance.txt \
+            --parent-manifest "$parent" \
+            --stage coverage --result passed \
+            --baseline-commit eef9be9096ccea622951d28d7ad2dff9856ca6d7 \
+            --candidate-commit "$GITHUB_SHA" \
+            --build-cache-key "$REGRESSION_BUILD_CACHE_KEY" \
+            --toolchain-fingerprint "$TOOLCHAIN_FINGERPRINT" \
+            --scenario-file scripts/integration_test.py \
+            --scenario-file scripts/regression/compare_e2e_trace.py \
+            --scenario-file scripts/regression/compare_e2e_matrix.py \
+            --scenario-file scripts/regression/stage_evidence.py \
+            --scenario-file scripts/regression/x11_input.py \
+            --scenario-file scripts/regression/run_coverage_report.sh \
+            --instrumentation-file scripts/regression/apply_wire_observer.py \
+            --instrumentation-file scripts/regression/apply_prediction_observer.py \
+            --instrumentation-file scripts/regression/apply_cursor_observer.py \
+            --instrumentation-file scripts/regression/e2e_build_config.sh \
+            --workflow-file .github/workflows/amf-full-client-regression.yml
+
+      - name: Upload successful coverage-stage evidence
+        if: steps.coverage-evidence.outcome == 'success' && (github.event_name != 'workflow_dispatch' || inputs.stage == 'all' || inputs.stage == 'coverage')
+        uses: actions/upload-artifact@v6
+        with:
+          name: amf-regression-coverage
+          path: artifacts/stages/coverage/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Download and verify matching coverage evidence for mutation-only runs
+        if: github.event_name == 'workflow_dispatch' && inputs.stage == 'mutations'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVIDENCE_RUN_ID: ${{ inputs.evidence_run_id }}
+          REGRESSION_BUILD_CACHE_KEY: ${{ steps.regression-build-cache-key.outputs.key }}
+          TOOLCHAIN_FINGERPRINT: ${{ steps.toolchain.outputs.fingerprint }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$EVIDENCE_RUN_ID" ]]; then
+            echo 'mutations stage requires evidence_run_id from a successful coverage stage' >&2
+            exit 1
+          fi
+          # Reuse this stage even if a later mutation failed in its workflow run.
+          evidence_dir="$RUNNER_TEMP/amf-coverage-evidence"
+          mkdir -p "$evidence_dir"
+          gh run download "$EVIDENCE_RUN_ID" --repo "$GITHUB_REPOSITORY" --name amf-regression-coverage --dir "$evidence_dir"
+          evidence_args=(
+            --root candidate-source
+            --baseline-commit eef9be9096ccea622951d28d7ad2dff9856ca6d7
+            --candidate-commit "$GITHUB_SHA"
+            --build-cache-key "$REGRESSION_BUILD_CACHE_KEY"
+            --toolchain-fingerprint "$TOOLCHAIN_FINGERPRINT"
+            --scenario-file scripts/integration_test.py
+            --scenario-file scripts/regression/compare_e2e_trace.py
+            --scenario-file scripts/regression/compare_e2e_matrix.py
+            --scenario-file scripts/regression/stage_evidence.py
+            --scenario-file scripts/regression/x11_input.py
+            --scenario-file scripts/regression/run_coverage_report.sh
+            --instrumentation-file scripts/regression/apply_wire_observer.py
+            --instrumentation-file scripts/regression/apply_prediction_observer.py
+            --instrumentation-file scripts/regression/apply_cursor_observer.py
+            --instrumentation-file scripts/regression/e2e_build_config.sh
+            --workflow-file .github/workflows/amf-full-client-regression.yml
+          )
+          python3 candidate-source/scripts/regression/stage_evidence.py verify \
+            "${evidence_args[@]}" --manifest "$evidence_dir/stage-provenance.txt" --stage coverage
+          python3 candidate-source/scripts/regression/stage_evidence.py verify \
+            "${evidence_args[@]}" --manifest "$evidence_dir/parent-matrix-stage-provenance.txt" --stage matrix
+          matrix_sha=$(sha256sum "$evidence_dir/parent-matrix-stage-provenance.txt" | cut -d ' ' -f 1)
+          grep -Fxq "parent_manifest_sha256=$matrix_sha" "$evidence_dir/stage-provenance.txt"
+          if [[ ! -f "$evidence_dir/parent-smoke-stage-provenance.txt" ]]; then
+            echo 'coverage evidence did not preserve its matching smoke-stage manifest' >&2
+            exit 1
+          fi
+          python3 candidate-source/scripts/regression/stage_evidence.py verify \
+            "${evidence_args[@]}" --manifest "$evidence_dir/parent-smoke-stage-provenance.txt" --stage smoke
+          mkdir -p artifacts/stages/mutations
+          cp -- "$evidence_dir/stage-provenance.txt" artifacts/stages/mutations/parent-coverage-stage-provenance.txt
+          cp -- "$evidence_dir/parent-matrix-stage-provenance.txt" artifacts/stages/mutations/parent-matrix-stage-provenance.txt
+          cp -- "$evidence_dir/parent-smoke-stage-provenance.txt" artifacts/stages/mutations/parent-smoke-stage-provenance.txt
+
+      - name: Download optional per-mutant resume evidence
+        if: github.event_name == 'workflow_dispatch' && (inputs.stage == 'mutations' || inputs.stage == 'all') && inputs.mutation_resume_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MUTATION_RESUME_RUN_ID: ${{ inputs.mutation_resume_run_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/amf-mutation-resume"
+          gh run download "$MUTATION_RESUME_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name amf-regression-mutations --dir "$RUNNER_TEMP/amf-mutation-resume"
+
+      - name: Run the independently resumable mutation suite
+        id: live-mutations
+        if: github.event_name != 'workflow_dispatch' || inputs.stage == 'all' || inputs.stage == 'mutations'
+        env:
+          REGRESSION_BUILD_CACHE_KEY: ${{ steps.regression-build-cache-key.outputs.key }}
+          REGRESSION_SCENARIO_SHA256: ${{ steps.build-provenance.outputs.scenario_sha256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/stages/mutations
+          if [[ -f artifacts/stages/coverage/stage-provenance.txt ]]; then
+            cp -- artifacts/stages/coverage/stage-provenance.txt artifacts/stages/mutations/parent-coverage-stage-provenance.txt
+            cp -- artifacts/stages/coverage/parent-matrix-stage-provenance.txt artifacts/stages/mutations/parent-matrix-stage-provenance.txt
+            cp -- artifacts/stages/coverage/parent-smoke-stage-provenance.txt artifacts/stages/mutations/parent-smoke-stage-provenance.txt
+          fi
+          if [[ -d "$RUNNER_TEMP/amf-mutation-resume/mutations" ]]; then
+            export MUTATION_RESUME_DIR="$RUNNER_TEMP/amf-mutation-resume/mutations"
+          fi
+          bash candidate-source/scripts/regression/run_live_mutations.sh
+
+      - name: Write mutation-stage evidence
+        id: mutation-evidence
+        if: steps.live-mutations.outcome == 'success' && (github.event_name != 'workflow_dispatch' || inputs.stage == 'all' || inputs.stage == 'mutations')
+        env:
+          REGRESSION_BUILD_CACHE_KEY: ${{ steps.regression-build-cache-key.outputs.key }}
+          TOOLCHAIN_FINGERPRINT: ${{ steps.toolchain.outputs.fingerprint }}
+        run: |
+          set -euo pipefail
+          python3 candidate-source/scripts/regression/stage_evidence.py write \
+            --root candidate-source \
+            --manifest artifacts/stages/mutations/stage-provenance.txt \
+            --parent-manifest artifacts/stages/mutations/parent-coverage-stage-provenance.txt \
+            --stage mutations --result passed \
+            --baseline-commit eef9be9096ccea622951d28d7ad2dff9856ca6d7 \
+            --candidate-commit "$GITHUB_SHA" \
+            --build-cache-key "$REGRESSION_BUILD_CACHE_KEY" \
+            --toolchain-fingerprint "$TOOLCHAIN_FINGERPRINT" \
+            --scenario-file scripts/integration_test.py \
+            --scenario-file scripts/regression/compare_e2e_trace.py \
+            --scenario-file scripts/regression/compare_e2e_matrix.py \
+            --scenario-file scripts/regression/stage_evidence.py \
+            --scenario-file scripts/regression/x11_input.py \
+            --scenario-file scripts/regression/run_coverage_report.sh \
+            --instrumentation-file scripts/regression/apply_wire_observer.py \
+            --instrumentation-file scripts/regression/apply_prediction_observer.py \
+            --instrumentation-file scripts/regression/apply_cursor_observer.py \
+            --instrumentation-file scripts/regression/e2e_build_config.sh \
+            --workflow-file .github/workflows/amf-full-client-regression.yml
+
+      - name: Upload mutation-stage results per mutant
+        if: always() && steps.live-mutations.outcome != 'skipped' && (github.event_name != 'workflow_dispatch' || inputs.stage == 'all' || inputs.stage == 'mutations')
+        uses: actions/upload-artifact@v6
+        with:
+          name: amf-regression-mutations
+          path: artifacts/stages/mutations/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Verify stage chain and write complete regression gate
+        id: complete-regression-gate
+        if: steps.mutation-evidence.outcome == 'success' && (github.event_name != 'workflow_dispatch' || inputs.stage == 'all' || inputs.stage == 'mutations')
+        env:
+          REGRESSION_BUILD_CACHE_KEY: ${{ steps.regression-build-cache-key.outputs.key }}
+          TOOLCHAIN_FINGERPRINT: ${{ steps.toolchain.outputs.fingerprint }}
+        run: |
+          set -euo pipefail
+          if [[ -f artifacts/stages/mutations/parent-smoke-stage-provenance.txt ]]; then
+            smoke_manifest=artifacts/stages/mutations/parent-smoke-stage-provenance.txt
+            matrix_manifest=artifacts/stages/mutations/parent-matrix-stage-provenance.txt
+            coverage_manifest=artifacts/stages/mutations/parent-coverage-stage-provenance.txt
+          else
+            smoke_manifest=artifacts/stages/smoke/stage-provenance.txt
+            matrix_manifest=artifacts/stages/matrix/stage-provenance.txt
+            coverage_manifest=artifacts/stages/coverage/stage-provenance.txt
+          fi
+          mutation_manifest=artifacts/stages/mutations/stage-provenance.txt
+          evidence_args=(
+            --root candidate-source
+            --baseline-commit eef9be9096ccea622951d28d7ad2dff9856ca6d7
+            --candidate-commit "$GITHUB_SHA"
+            --build-cache-key "$REGRESSION_BUILD_CACHE_KEY"
+            --toolchain-fingerprint "$TOOLCHAIN_FINGERPRINT"
+            --scenario-file scripts/integration_test.py
+            --scenario-file scripts/regression/compare_e2e_trace.py
+            --scenario-file scripts/regression/compare_e2e_matrix.py
+            --scenario-file scripts/regression/stage_evidence.py
+            --scenario-file scripts/regression/x11_input.py
+            --scenario-file scripts/regression/run_coverage_report.sh
+            --instrumentation-file scripts/regression/apply_wire_observer.py
+            --instrumentation-file scripts/regression/apply_prediction_observer.py
+            --instrumentation-file scripts/regression/apply_cursor_observer.py
+            --instrumentation-file scripts/regression/e2e_build_config.sh
+            --workflow-file .github/workflows/amf-full-client-regression.yml
+          )
+          python3 candidate-source/scripts/regression/stage_evidence.py verify "${evidence_args[@]}" --manifest "$smoke_manifest" --stage smoke
+          python3 candidate-source/scripts/regression/stage_evidence.py verify "${evidence_args[@]}" --manifest "$matrix_manifest" --stage matrix
+          python3 candidate-source/scripts/regression/stage_evidence.py verify "${evidence_args[@]}" --manifest "$coverage_manifest" --stage coverage
+          python3 candidate-source/scripts/regression/stage_evidence.py verify "${evidence_args[@]}" --manifest "$mutation_manifest" --stage mutations
+          smoke_sha=$(sha256sum "$smoke_manifest" | cut -d ' ' -f 1)
+          matrix_sha=$(sha256sum "$matrix_manifest" | cut -d ' ' -f 1)
+          coverage_sha=$(sha256sum "$coverage_manifest" | cut -d ' ' -f 1)
+          mutation_parent_sha=$(sed -n 's/^parent_manifest_sha256=//p' "$mutation_manifest")
+          matrix_parent_sha=$(sed -n 's/^parent_manifest_sha256=//p' "$matrix_manifest")
+          coverage_parent_sha=$(sed -n 's/^parent_manifest_sha256=//p' "$coverage_manifest")
+          [[ "$matrix_parent_sha" == "$smoke_sha" ]]
+          [[ "$coverage_parent_sha" == "$matrix_sha" ]]
+          [[ "$mutation_parent_sha" == "$coverage_sha" ]]
+          {
+            printf 'gate_result=passed\ncurrent_candidate_commit=%s\nbuild_cache_key=%s\n' "$GITHUB_SHA" "$REGRESSION_BUILD_CACHE_KEY"
+            printf 'smoke_manifest_sha256=%s\nmatrix_manifest_sha256=%s\ncoverage_manifest_sha256=%s\nmutation_manifest_sha256=%s\n' \
+              "$smoke_sha" "$matrix_sha" "$coverage_sha" "$(sha256sum "$mutation_manifest" | cut -d ' ' -f 1)"
+          } > artifacts/complete-regression-gate.txt
+      - name: Upload complete regression gate evidence
+        if: steps.complete-regression-gate.outcome == 'success'
+        uses: actions/upload-artifact@v6
+        with:
+          name: amf-regression-complete-gate
+          path: artifacts/complete-regression-gate.txt
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Upload live traces and failed integration directories
         if: always()

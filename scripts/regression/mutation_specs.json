@@ -1,0 +1,57 @@
+{
+  "drop-hook-press": {
+    "source_path": "src/game/client/components/controls.cpp",
+    "failure_kind": "fixed",
+    "expected_failure": "server wire capture did not contain the expected combined Input event"
+  },
+  "drop-hook-release": {
+    "source_path": "src/game/client/components/controls.cpp",
+    "failure_kind": "fixed",
+    "expected_failure": "server did not observe released controls for connection"
+  },
+  "route-dummy-input-to-main": {
+    "source_path": "src/game/client/components/controls.cpp",
+    "failure_kind": "regex",
+    "expected_failure": "server wire capture did not contain the expected combined Input event for client 1|server (observed no player input|did not observe direction 1) for connection 1"
+  },
+  "freeze-cursor-x": {
+    "source_path": "src/game/client/components/controls.cpp",
+    "failure_kind": "fixed",
+    "expected_failure": "server did not observe a cursor X change while the client was playing"
+  },
+  "zero-fast-prediction-offset": {
+    "source_path": "src/game/client/components/tclient/inputs.cpp",
+    "failure_kind": "fixed",
+    "expected_failure": "did not produce expected local prediction offset"
+  },
+  "round-fast-offset-down": {
+    "source_path": "src/game/client/components/tclient/inputs.cpp",
+    "failure_kind": "fixed",
+    "expected_failure": "did not produce expected local prediction offset"
+  },
+  "drop-saiko-plus-extra-tick": {
+    "source_path": "src/game/client/components/tclient/inputs.cpp",
+    "failure_kind": "fixed",
+    "expected_failure": "did not produce expected local prediction offset"
+  },
+  "drop-amf-identity": {
+    "source_path": "src/engine/client/client.cpp",
+    "failure_kind": "fixed",
+    "expected_failure": "AMF metadata messages were not received in the expected order"
+  },
+  "reverse-amf-metadata-order": {
+    "source_path": "src/engine/client/client.cpp",
+    "failure_kind": "fixed",
+    "expected_failure": "AMF metadata messages were not received in the expected order"
+  },
+  "offset-clientver-string": {
+    "source_path": "src/engine/client/client.cpp",
+    "failure_kind": "fixed",
+    "expected_failure": "server observed unexpected client version string"
+  },
+  "drop-input-packets": {
+    "source_path": "src/engine/client/client.cpp",
+    "failure_kind": "fixed",
+    "expected_failure": "server wire capture did not contain the expected combined Input event"
+  }
+}
