@@ -4,6 +4,14 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      stage:
+        description: Regression stage to run
+        type: choice
+        options:
+          - all
+          - smoke
+        default: all
 
 permissions:
   contents: read
@@ -154,6 +162,7 @@ jobs:
           key: ${{ steps.regression-build-cache-key.outputs.key }}
 
       - name: Run one live smoke scenario before the expanded matrix
+        if: github.event_name != 'workflow_dispatch' || inputs.stage == 'all' || inputs.stage == 'smoke'
         env:
           SDL_AUDIODRIVER: dummy
           LIBGL_ALWAYS_SOFTWARE: '1'
@@ -179,6 +188,7 @@ jobs:
             --candidate artifacts/smoke/candidate.json
 
       - name: Run actual baseline client through local server
+        if: github.event_name != 'workflow_dispatch' || inputs.stage == 'all'
         env:
           SDL_AUDIODRIVER: dummy
           LIBGL_ALWAYS_SOFTWARE: '1'
@@ -202,6 +212,7 @@ jobs:
           done
 
       - name: Run actual candidate client through local server
+        if: github.event_name != 'workflow_dispatch' || inputs.stage == 'all'
         env:
           SDL_AUDIODRIVER: dummy
           LIBGL_ALWAYS_SOFTWARE: '1'
@@ -225,6 +236,7 @@ jobs:
           done
 
       - name: Compare observed stable and candidate behavior
+        if: github.event_name != 'workflow_dispatch' || inputs.stage == 'all'
         run: |
           set -euo pipefail
           python3 candidate-source/scripts/regression/compare_e2e_matrix.py \
@@ -236,6 +248,7 @@ jobs:
           find artifacts/baseline artifacts/candidate -type f -name 'mode-*.json' -print0 | sort -z | xargs -0 sha256sum > artifacts/SHA256SUMS.txt
 
       - name: Measure product-source coverage from the real client/server matrix
+        if: github.event_name != 'workflow_dispatch' || inputs.stage == 'all'
         run: |
           set -euo pipefail
           gcovr --version
@@ -265,6 +278,7 @@ jobs:
           } > artifacts/coverage-parser-observations.md
 
       - name: Prove the live gate rejects input and metadata regressions
+        if: github.event_name != 'workflow_dispatch' || inputs.stage == 'all'
         run: |
           set -euo pipefail
           mkdir -p artifacts/mutations

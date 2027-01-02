@@ -30,7 +30,7 @@ from regression.teehistorian_trace import (
 	parse_teehistorian,
 	parse_wire_observations,
 )
-from regression.x11_input import move_pointer_relative
+from regression.x11_input import move_pointer_relative, move_pointer_to_window
 
 
 def urlopen_anystatus(url):
@@ -959,6 +959,9 @@ def amf_live_client_server_trace(test_env):
 	height = int(geometry_values["HEIGHT"])
 	if width < 4 or height < 4:
 		raise AssertionError(f"client window has unusable dimensions {width}x{height}")
+	# Relative pointer deltas are part of the fixed action plan. Establish the
+	# same absolute starting point for each baseline/candidate integration run.
+	move_pointer_to_window(window_id, width // 2, height // 2)
 
 	def hold_keysyms(*keysyms, duration=0.55, pointer_deltas=None):
 		if pointer_deltas is None:
