@@ -13,7 +13,7 @@ configure_amf_e2e_build() {
 		-DDOWNLOAD_GTEST=OFF \
 		-DDEV=ON \
 		-DCMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG="$build_dir" \
-		-DCMAKE_C_FLAGS=--coverage \
-		-DCMAKE_CXX_FLAGS='--coverage -DAMF_REGRESSION_TRACE=1' \
+		-DCMAKE_C_FLAGS='--coverage -fprofile-update=atomic' \
+		-DCMAKE_CXX_FLAGS='--coverage -fprofile-update=atomic -DAMF_REGRESSION_TRACE=1' \
 		-DCMAKE_EXE_LINKER_FLAGS=--coverage
 }

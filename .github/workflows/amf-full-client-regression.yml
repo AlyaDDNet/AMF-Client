@@ -245,14 +245,22 @@ jobs:
             --filter "$GITHUB_WORKSPACE/baseline-source/src/" \
             --branches --print-summary \
             --xml-pretty --xml artifacts/baseline-coverage.xml \
-            --json-pretty --json artifacts/baseline-coverage.json
+            --json-pretty --json artifacts/baseline-coverage.json \
+            2>&1 | tee artifacts/baseline-coverage.log
           gcovr \
             --root "$GITHUB_WORKSPACE/candidate-source" \
             --object-directory "$GITHUB_WORKSPACE/build/candidate" \
             --filter "$GITHUB_WORKSPACE/candidate-source/src/" \
             --branches --print-summary \
             --xml-pretty --xml artifacts/candidate-coverage.xml \
-            --json-pretty --json artifacts/candidate-coverage.json
+            --json-pretty --json artifacts/candidate-coverage.json \
+            2>&1 | tee artifacts/candidate-coverage.log
+          {
+            printf '%s\n' '# Coverage parser observations' '' \
+              'Both test builds use GCC atomic profile-counter updates because the live matrix runs concurrent instrumented client threads. gcovr is left in strict mode and the workflow fails on malformed GCOV input. The full report logs are retained beside the XML and JSON reports.' '' \
+              'Observed parser warnings:'
+            grep -hE 'NegativeHits|negative hit|branch +[0-9]+ taken -[0-9]+' artifacts/baseline-coverage.log artifacts/candidate-coverage.log || printf '%s\n' 'None.'
+          } > artifacts/coverage-parser-observations.md
 
       - name: Prove the live gate rejects input and metadata regressions
         run: |
