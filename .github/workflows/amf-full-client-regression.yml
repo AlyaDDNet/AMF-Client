@@ -294,15 +294,23 @@ jobs:
               offset-clientver-string) source_path='src/engine/client/client.cpp' ;;
               *) source_path='src/engine/client/client.cpp' ;;
             esac
-            python3 candidate-source/scripts/regression/apply_product_mutation.py \
-              --source candidate-source --mutation "$mutation"
+            mutation_backup="$RUNNER_TEMP/amf-regression-mutation/$mutation/$source_path"
+            mkdir -p "$(dirname "$mutation_backup")"
+            cp -- "candidate-source/$source_path" "$mutation_backup"
+            find build/candidate -type f -name '*.gcda' -delete
+            if ! python3 candidate-source/scripts/regression/apply_product_mutation.py \
+              --source candidate-source --mutation "$mutation"; then
+              cp -- "$mutation_backup" "candidate-source/$source_path"
+              echo "Mutation patch failed; restored the exact instrumented source snapshot: $mutation" >&2
+              exit 1
+            fi
             set +e
             cmake --build build/candidate --target game-client game-server --parallel 2 \
               > "artifacts/mutations/$mutation-build.log" 2>&1
             build_status=$?
             set -e
-            git -C candidate-source restore -- "$source_path"
             if [ "$build_status" -ne 0 ]; then
+              cp -- "$mutation_backup" "candidate-source/$source_path"
               cat "artifacts/mutations/$mutation-build.log"
               echo "Mutation $mutation did not compile; this is not a killed behavioral mutant."
               exit 1
@@ -321,6 +329,7 @@ jobs:
               > "artifacts/mutations/$mutation.log" 2>&1
             test_status=$?
             set -e
+            cp -- "$mutation_backup" "candidate-source/$source_path"
             cmake --build build/candidate --target game-client game-server --parallel 2 \
               > "artifacts/mutations/$mutation-restore-build.log" 2>&1
             if [ "$test_status" -eq 0 ]; then

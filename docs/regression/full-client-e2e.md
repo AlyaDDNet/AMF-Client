@@ -18,7 +18,7 @@ The test checks the generated 32-character revision against the server-observed 
 
 ## Integration mutation probes
 
-After the stable and candidate live traces compare successfully, CI creates eleven temporary source mutations in its disposable candidate checkout and rebuilds the actual client:
+After the stable and candidate live traces compare successfully, CI creates eleven temporary source mutations in its disposable candidate checkout and rebuilds the actual client. It snapshots and restores each exact instrumented source file, so restoring a product mutation cannot remove the compile-time-only observers needed by later mutants. Candidate gcov data is cleared before each mutant so runs cannot merge coverage counters across different instrumented source checksums:
 
 - Skip a real Hook press in `CControls::ConKeyInputState`.
 - Skip the Hook release in `CControls::ConKeyInputState`.
