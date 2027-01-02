@@ -13,6 +13,14 @@ class EvidenceError(RuntimeError):
 	pass
 
 
+STAGE_WORKFLOW_END_STEPS = {
+	"smoke": "Upload successful smoke-stage evidence",
+	"matrix": "Upload successful matrix-stage evidence",
+	"coverage": "Upload successful coverage-stage evidence",
+	"mutations": "Upload complete regression gate evidence",
+}
+
+
 def file_set_sha256(root: Path, relative_paths: list[str]) -> str:
 	digest = hashlib.sha256()
 	for relative_path in sorted(relative_paths):
@@ -24,6 +32,27 @@ def file_set_sha256(root: Path, relative_paths: list[str]) -> str:
 		digest.update(hashlib.sha256(path.read_bytes()).digest())
 		digest.update(b"\n")
 	return digest.hexdigest()
+
+
+def stage_workflow_sha256(root: Path, workflow_file: str, stage: str) -> str:
+	if stage not in STAGE_WORKFLOW_END_STEPS:
+		raise EvidenceError(f"unknown workflow evidence stage: {stage}")
+	path = root / workflow_file
+	if not path.is_file():
+		raise EvidenceError(f"workflow evidence input is missing: {workflow_file}")
+	lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+	step_starts = [index for index, line in enumerate(lines) if line.startswith("      - name: ")]
+	end_step = STAGE_WORKFLOW_END_STEPS[stage]
+	matching_steps = [index for index in step_starts if lines[index].removeprefix("      - name: ").strip() == end_step]
+	if len(matching_steps) != 1:
+		raise EvidenceError(f"expected one workflow step named {end_step!r}, found {len(matching_steps)}")
+	step_index = matching_steps[0]
+	next_steps = [index for index in step_starts if index > step_index]
+	end_index = next_steps[0] if next_steps else len(lines)
+	# The prefix includes the workflow trigger, job setup, and all prior stages. This
+	# keeps earlier evidence stable when only a later-stage block changes.
+	payload = (workflow_file + "\0" + "".join(lines[:end_index])).encode("utf-8")
+	return hashlib.sha256(payload).hexdigest()
 
 
 def manifest_values(
@@ -49,6 +78,7 @@ def manifest_values(
 		"scenario_sha256": file_set_sha256(root, scenario_files),
 		"instrumentation_sha256": file_set_sha256(root, instrumentation_files),
 		"workflow_sha256": file_set_sha256(root, [workflow_file]),
+		"workflow_stage_sha256": stage_workflow_sha256(root, workflow_file, stage),
 	}
 	if parent_manifest is not None:
 		if not parent_manifest.is_file():
@@ -149,7 +179,10 @@ def main() -> int:
 			args.instrumentation_file,
 			args.workflow_file,
 		)
-		actual = verify_manifest(args.manifest, {key: value for key, value in expected.items() if key != "candidate_commit"})
+		actual = verify_manifest(
+			args.manifest,
+			{key: value for key, value in expected.items() if key not in {"candidate_commit", "workflow_sha256"}},
+		)
 		print(f"verified {args.stage} evidence from candidate commit {actual['candidate_commit']}")
 	except EvidenceError as error:
 		print(f"FAIL: {error}", file=sys.stderr)

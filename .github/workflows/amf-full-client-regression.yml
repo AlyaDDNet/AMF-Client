@@ -465,6 +465,7 @@ jobs:
         if: github.event_name != 'workflow_dispatch' || inputs.stage == 'all' || inputs.stage == 'coverage'
         run: |
           set -euo pipefail
+          mkdir -p artifacts/stages/coverage
           if [[ -d artifacts/stages/matrix ]]; then
             cp -- artifacts/stages/matrix/stage-provenance.txt artifacts/stages/coverage/parent-matrix-stage-provenance.txt
             if [[ -f artifacts/stages/matrix/parent-smoke-stage-provenance.txt ]]; then

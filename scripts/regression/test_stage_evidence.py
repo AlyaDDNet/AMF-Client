@@ -17,7 +17,24 @@ class StageEvidenceTest(unittest.TestCase):
 		for path, contents in (
 			("scenario.py", "scenario-v1"),
 			("observer.py", "observer-v1"),
-			("workflow.yml", "workflow-v1"),
+			(
+				"workflow.yml",
+				"name: regression\n"
+				"on: workflow_dispatch\n"
+				"jobs:\n"
+			"  test:\n"
+			"    steps:\n"
+			"      - name: Setup\n"
+			"        run: setup-v1\n"
+			"      - name: Run actual baseline client through local server\n"
+			"        run: matrix-v1\n"
+			"      - name: Upload successful matrix-stage evidence\n"
+			"        run: upload-matrix-v1\n"
+			"      - name: Measure product-source coverage from the real client/server matrix\n"
+			"        run: coverage-v1\n"
+			"      - name: Upload successful coverage-stage evidence\n"
+			"        run: upload-coverage-v1\n",
+			),
 		):
 			(self.root / path).write_text(contents, encoding="utf-8")
 
@@ -57,10 +74,21 @@ class StageEvidenceTest(unittest.TestCase):
 	def test_changed_workflow_input_is_rejected(self) -> None:
 		path = self.root / "matrix-evidence.txt"
 		write_manifest(path, self._manifest())
-		(self.root / "workflow.yml").write_text("workflow-v2", encoding="utf-8")
+		workflow = self.root / "workflow.yml"
+		workflow.write_text(workflow.read_text(encoding="utf-8").replace("matrix-v1", "matrix-v2"), encoding="utf-8")
 
-		with self.assertRaisesRegex(EvidenceError, "workflow_sha256"):
-			verify_manifest(path, {"workflow_sha256": self._manifest()["workflow_sha256"]})
+		with self.assertRaisesRegex(EvidenceError, "workflow_stage_sha256"):
+			verify_manifest(path, {"workflow_stage_sha256": self._manifest()["workflow_stage_sha256"]})
+
+	def test_later_stage_workflow_change_does_not_invalidate_matrix_evidence(self) -> None:
+		path = self.root / "matrix-evidence.txt"
+		write_manifest(path, self._manifest())
+		workflow = self.root / "workflow.yml"
+		workflow.write_text(workflow.read_text(encoding="utf-8").replace("coverage-v1", "coverage-v2"), encoding="utf-8")
+
+		actual = verify_manifest(path, {"workflow_stage_sha256": self._manifest()["workflow_stage_sha256"]})
+
+		self.assertEqual(actual["stage"], "matrix")
 
 	def test_failed_stage_is_rejected(self) -> None:
 		path = self.root / "matrix-evidence.txt"
