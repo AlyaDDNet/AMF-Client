@@ -242,6 +242,7 @@ jobs:
           gcovr \
             --root "$GITHUB_WORKSPACE/baseline-source" \
             --object-directory "$GITHUB_WORKSPACE/build/baseline" \
+            --gcov-exclude-directories '.*CompilerId(C|CXX)$' \
             --filter "$GITHUB_WORKSPACE/baseline-source/src/" \
             --branches --print-summary \
             --xml-pretty --xml artifacts/baseline-coverage.xml \
@@ -250,6 +251,7 @@ jobs:
           gcovr \
             --root "$GITHUB_WORKSPACE/candidate-source" \
             --object-directory "$GITHUB_WORKSPACE/build/candidate" \
+            --gcov-exclude-directories '.*CompilerId(C|CXX)$' \
             --filter "$GITHUB_WORKSPACE/candidate-source/src/" \
             --branches --print-summary \
             --xml-pretty --xml artifacts/candidate-coverage.xml \
