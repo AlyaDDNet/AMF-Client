@@ -342,7 +342,7 @@ jobs:
               drop-hook-release)
                 grep -Fq 'server did not observe released controls for connection' "artifacts/mutations/$mutation.log" ;;
               route-dummy-input-to-main)
-                grep -Eq 'server (observed no player input|did not observe direction 1) for connection 1' "artifacts/mutations/$mutation.log" ;;
+                grep -Eq 'server wire capture did not contain the expected combined Input event for client 1|server (observed no player input|did not observe direction 1) for connection 1' "artifacts/mutations/$mutation.log" ;;
               freeze-cursor-x)
                 grep -Fq 'server did not observe a cursor X change while the client was playing' "artifacts/mutations/$mutation.log" ;;
               zero-fast-prediction-offset)
